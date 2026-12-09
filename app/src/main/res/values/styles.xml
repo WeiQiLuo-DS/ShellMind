@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="ShellMindTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/sm_bg</item>
+        <item name="android:statusBarColor">@color/sm_surface</item>
+        <item name="android:navigationBarColor">@color/sm_surface</item>
+        <item name="android:colorPrimary">@color/sm_accent</item>
+        <item name="android:colorAccent">@color/sm_accent</item>
+        <item name="android:textColorPrimary">@color/sm_text</item>
+        <item name="android:textColorSecondary">@color/sm_muted</item>
+    </style>
+</resources>

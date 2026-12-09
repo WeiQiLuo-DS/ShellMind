@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ShellMind</string>
+    <string name="shortcut_voice_short">语音指令</string>
+    <string name="shortcut_voice_long">呼出无抢焦胶囊并启动语音直听</string>
+    <string name="shortcut_shield_short">素机净空护盾</string>
+    <string name="shortcut_shield_long">一键关闭无障碍与无线调试进入素机态</string>
+    <string name="shortcut_doctor_short">6缝全链路体检</string>
+    <string name="shortcut_doctor_long">打开鲁班台面执行 6 缝全链路体检</string>
+    <string name="a11y_service_label">ShellMind 脉冲语义感知</string>
+    <string name="a11y_service_desc">仅在执行跨应用指令瞬间毫秒级脉冲开启，读取控件语义树并支持音量下键物理急停，平时保持零驻留关闭状态。</string>
+    <string name="tile_voice_label">ShellMind 语音</string>
+    <string name="tile_shield_label">素机净空护盾</string>
+    <string name="notif_listener_label">ShellMind 通知感知与免解锁快回</string>
+</resources>

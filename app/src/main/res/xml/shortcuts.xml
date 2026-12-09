@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="voice_trigger"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_mic"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="io.github.shellmind.ACTION_VOICE_TRIGGER"
+            android:targetPackage="io.github.shellmind"
+            android:targetClass="io.github.shellmind.VoiceTriggerActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="clean_shield"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_shield"
+        android:shortcutShortLabel="@string/shortcut_shield_short"
+        android:shortcutLongLabel="@string/shortcut_shield_long">
+        <intent
+            android:action="io.github.shellmind.ACTION_CLEAN_SHIELD"
+            android:targetPackage="io.github.shellmind"
+            android:targetClass="io.github.shellmind.VoiceTriggerActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_doctor"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_doctor_short"
+        android:shortcutLongLabel="@string/shortcut_doctor_long">
+        <intent
+            android:action="io.github.shellmind.ACTION_OPEN_TAB"
+            android:targetPackage="io.github.shellmind"
+            android:targetClass="io.github.shellmind.MainActivity">
+            <extra android:name="tab" android:value="doctor" />
+        </intent>
+    </shortcut>
+</shortcuts>

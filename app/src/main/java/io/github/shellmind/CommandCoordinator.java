@@ -1,0 +1,706 @@
+package io.github.shellmind;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 鲁班统一指令协调中枢 (CommandCoordinator)：
+ * 同时服务 L0/L1 无抢焦悬浮窗与 L2 全景工作台面：
+ * 1. 第 0 层：<1ms 端侧 AC 自动机快反射直连拦截（0 云端耗时、自动快照支持 [↩ 撤回]）；
+ * 2. 第 1 层：云端多步 Agent 循环（支持 10 大模块化工具、敏感界面物理收束、中途 [✋ 插话纠偏] <sync-pulse> 注入、
+ *    以及悬浮窗 [⏹ 急停] / 物理音量下键硬件急停断路器）。
+ */
+public class CommandCoordinator {
+
+    public interface UiSink {
+        void onUserTurn(String text);
+        void onFastReflexHit(FastNluEngine.FastResult result);
+        void onSystemNote(String note);
+        void onThought(String thought);
+        void onAssistantMessage(String markdown, String modelTag);
+        void onToolAudit(boolean approved, String title, String detail);
+        void onThemeUpdated();
+        void onConfigUpdated();
+        boolean requestHighRiskApproval(String purpose, String cmd, String expectedChange);
+        void onBusyStateChanged(boolean busy);
+        default String requestCredentialCard(String slot, String title, String presetProvider, String reason) {
+            return "当前无交互界面，请打开 ShellMind 主台面进行安全配置。";
+        }
+        default android.app.Activity getHostActivity() {
+            return UiLayoutInspector.getForegroundActivity();
+        }
+    }
+
+    private static volatile UiSink activeSink;
+    private static volatile boolean agentLoopRunning = false;
+    private static volatile boolean emergencyStopRequested = false;
+    private static final JSONArray SESSION_HISTORY = new JSONArray();
+
+    public static void attachSink(UiSink sink) {
+        activeSink = sink;
+    }
+
+    public static void detachSink(UiSink sink) {
+        if (activeSink == sink) activeSink = null;
+    }
+
+    public static boolean isAgentLoopRunning() {
+        return agentLoopRunning;
+    }
+
+    public static synchronized void clearSessionHistory() {
+        while (SESSION_HISTORY.length() > 0) {
+            SESSION_HISTORY.remove(SESSION_HISTORY.length() - 1);
+        }
+        DeviceAssetCard.resetFrozenSessionCache();
+        DualMemoryVault.resetFrozenSessionCache();
+    }
+
+    public static void injectUserSteer(Context ctx, String steerText) {
+        if (steerText == null || steerText.trim().isEmpty()) return;
+        DualMemoryVault.enqueuePulse("机主中途插话纠偏：" + steerText.trim());
+        FeedbackController.pulseListen(ctx);
+        OverlayHudManager.updateStatus(ctx, "✋ 已注入插话", steerText.trim());
+        UiSink sink = activeSink;
+        if (sink != null) sink.onSystemNote("✋ 已向下一轮推理尾部注入插话纠偏：" + steerText.trim());
+    }
+
+    public static void requestEmergencyStop(Context ctx, String reason) {
+        emergencyStopRequested = true;
+        PrivilegeSeedManager.forceDisableOwnAccessibility(ctx);
+        FeedbackController.pulseWarn(ctx);
+        String msg = "⏹ 已紧急制动：" + (reason != null ? reason : "人工中止");
+        OverlayHudManager.updateStatus(ctx, "⏹ 已急停", msg);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onSystemNote(msg);
+    }
+
+    public static void dispatchAsync(Context ctx, String rawInput, boolean fromVoiceWake) {
+        dispatchMultimodalAsync(ctx, rawInput, null, null, fromVoiceWake);
+    }
+
+    public static void dispatchMultimodalAsync(
+            Context ctx,
+            String rawInput,
+            String imageJpegB64,
+            byte[] audioWavBytes,
+            boolean fromVoiceWake
+    ) {
+        boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
+        boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
+        if (ctx == null || (!hasImage && !hasAudio && (rawInput == null || rawInput.trim().isEmpty()))) return;
+
+        final Context app = ctx.getApplicationContext();
+        final String text = (rawInput != null && !rawInput.trim().isEmpty())
+                ? rawInput.trim()
+                : (hasImage ? "请帮我查看并处理这张图片里的内容" : "请听取并执行语音指令");
+
+        if (agentLoopRunning && !hasImage && !hasAudio) {
+            injectUserSteer(app, text);
+            return;
+        }
+
+        String displayTurn = text;
+        if (hasImage) displayTurn = "🖼 [附图片] " + text;
+        else if (hasAudio) displayTurn = "🎙 [原生语音直听直调]";
+
+        UiSink sink = activeSink;
+        if (sink != null) sink.onUserTurn(displayTurn);
+
+        new Thread(() -> {
+            // Stage 0: <1ms 端侧脊髓快反射拦截（仅纯文本直达；图片/语音直听直接进多模态或转写闭环）
+            if (!hasImage && !hasAudio) {
+                FastNluEngine.FastResult fast = FastNluEngine.tryExecuteLocal(app, text);
+                if (fast.matched) {
+                    OverlayHudManager.updateStatus(app, fast.badge, fast.summary);
+                    FeedbackController.speakIfAllowed(app, fast.badge, fromVoiceWake);
+                    UiSink s0 = activeSink;
+                    if (s0 != null) s0.onFastReflexHit(fast);
+                    return;
+                }
+            }
+
+            // Stage 1: 云端多步智能体规划循环
+            ModelProfileManager.syncPrimaryFromPrefs(app);
+            final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
+            if (apiKey.isEmpty()) {
+                String warn = "⚠ 本地快反射未命中，且尚未配置云端大模型 API Key。请打开 ShellMind 台面右上角 ⚙ 或向导完成配置。";
+                OverlayHudManager.updateStatus(app, "⚠ 需配 API Key", warn);
+                UiSink s0 = activeSink;
+                if (s0 != null) s0.onSystemNote(warn);
+                return;
+            }
+
+            agentLoopRunning = true;
+            emergencyStopRequested = false;
+            UiSink sStart = activeSink;
+            if (sStart != null) sStart.onBusyStateChanged(true);
+            OverlayHudManager.updateStatus(app, hasAudio ? "🎙 正在原生听声规划..." : "🧠 思考规划中...",
+                    hasImage ? "正在分析图片并调度工具..." : text);
+
+            try {
+                org.json.JSONObject primarySlot = ModelProfileManager.getSlot(app, "primary");
+                String baseUrl = primarySlot.optString("baseUrl",
+                        ConfigManager.prefs(app).getString("base_url", "https://generativelanguage.googleapis.com/v1beta"));
+                String preferredModel = primarySlot.optString("model",
+                        ConfigManager.prefs(app).getString("preferred_model", "gemini-4-hydrogen"));
+                String[] levels = {"LOW", "HIGH", "XHIGH"};
+                int thinkIdx = Math.max(0, Math.min(2, ConfigManager.prefs(app).getInt("think_idx", 1)));
+                String thinkLevel = levels[thinkIdx];
+                String modeDesc = PrivilegeSeedManager.describeBestPrivilegeSummary(app);
+
+                String pulseTail = DualMemoryVault.drainTailPulseBlock();
+                JSONArray userParts = new JSONArray();
+                if (hasImage) {
+                    android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
+                    VisionGateway.VisionPartsResult vr = VisionGateway.buildMultimodalUserParts(app, fg, text + pulseTail, imageJpegB64);
+                    userParts = vr.parts;
+                } else if (hasAudio) {
+                    userParts.put(new JSONObject().put("text", text + pulseTail));
+                    userParts.put(new JSONObject().put("inlineData", new JSONObject()
+                            .put("mimeType", "audio/wav")
+                            .put("data", android.util.Base64.encodeToString(audioWavBytes, android.util.Base64.NO_WRAP))));
+                } else {
+                    userParts.put(new JSONObject().put("text", text + pulseTail));
+                }
+
+                synchronized (CommandCoordinator.class) {
+                    SESSION_HISTORY.put(new JSONObject()
+                            .put("role", "user")
+                            .put("parts", userParts));
+                }
+
+                int stepGuard = 0;
+                while (!emergencyStopRequested && stepGuard++ < 10) {
+                    boolean sensitive = ShellMindAccessibilityService.isLastScreenSensitive();
+                    String themeJson = ThemeManager.load(app).toJson().toString();
+
+                    AiRouterClient.RouteResponse routeResp;
+                    try {
+                        routeResp = AiRouterClient.generateWithFailover(
+                                app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
+                                themeJson, SESSION_HISTORY, sensitive, text);
+                    } catch (AiRouterClient.UnsupportedModalityException ume) {
+                        if ("image".equals(ume.modality) && hasImage) {
+                            android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
+                            VisionGateway.VisionPartsResult fallbackVr = VisionGateway.buildMultimodalUserParts(
+                                    app, fg, text + pulseTail, imageJpegB64);
+                            synchronized (CommandCoordinator.class) {
+                                int lastIdx = SESSION_HISTORY.length() - 1;
+                                if (lastIdx >= 0) {
+                                    SESSION_HISTORY.put(lastIdx, new JSONObject()
+                                            .put("role", "user").put("parts", fallbackVr.parts));
+                                }
+                            }
+                            UiSink sNote = activeSink;
+                            if (sNote != null) sNote.onSystemNote("⚡ 已自动探测到当前主模型不支持直传图片，已无感降级为 `" + fallbackVr.tierNote + "` 重试。");
+                            routeResp = AiRouterClient.generateWithFailover(
+                                    app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
+                                    themeJson, SESSION_HISTORY, sensitive, text);
+                        } else if ("audio".equals(ume.modality) && hasAudio) {
+                            String transcribed = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
+                            if (transcribed != null && !transcribed.trim().isEmpty()) {
+                                String cleanVoice = transcribed.trim();
+                                synchronized (CommandCoordinator.class) {
+                                    int lastIdx = SESSION_HISTORY.length() - 1;
+                                    if (lastIdx >= 0) {
+                                        SESSION_HISTORY.put(lastIdx, new JSONObject().put("role", "user")
+                                                .put("parts", new JSONArray().put(new JSONObject().put("text", cleanVoice))));
+                                    }
+                                }
+                                FastNluEngine.FastResult voiceFast = FastNluEngine.tryExecuteLocal(app, cleanVoice);
+                                if (voiceFast.matched) {
+                                    OverlayHudManager.updateStatus(app, voiceFast.badge, voiceFast.summary);
+                                    UiSink s0 = activeSink;
+                                    if (s0 != null) s0.onFastReflexHit(voiceFast);
+                                    break;
+                                }
+                                routeResp = AiRouterClient.generateWithFailover(
+                                        app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
+                                        themeJson, SESSION_HISTORY, sensitive, cleanVoice);
+                            } else {
+                                UiSink sNote = activeSink;
+                                if (sNote != null) sNote.onSystemNote("⚠ 当前模型不支持原生语音直听，且未配转写副手。亮屏请用输入法语音键，或在台面让大管家弹出配 Key 卡。");
+                                break;
+                            }
+                        } else {
+                            throw ume;
+                        }
+                    }
+
+                    if (emergencyStopRequested) break;
+
+                    if (routeResp.degraded) {
+                        UiSink s = activeSink;
+                        if (s != null) {
+                            s.onSystemNote("⚡ 主模型响应拥塞，已 6s 无感切换至备用模型 `" + routeResp.actualModelUsed + "`");
+                        }
+                    }
+
+                    JSONArray cands = routeResp.normalizedGeminiResponse.optJSONArray("candidates");
+                    if (cands == null || cands.length() == 0) break;
+
+                    JSONObject content = cands.getJSONObject(0).getJSONObject("content");
+                    synchronized (CommandCoordinator.class) {
+                        SESSION_HISTORY.put(content);
+                    }
+
+                    JSONArray parts = content.optJSONArray("parts");
+                    List<JSONObject> calls = new ArrayList<>();
+                    StringBuilder thoughts = new StringBuilder();
+                    StringBuilder answers = new StringBuilder();
+
+                    if (parts != null) {
+                        for (int i = 0; i < parts.length(); i++) {
+                            JSONObject p = parts.getJSONObject(i);
+                            if (p.has("text")) {
+                                if (p.optBoolean("thought", false)) thoughts.append(p.getString("text")).append("\n");
+                                else answers.append(p.getString("text")).append("\n");
+                            }
+                            if (p.has("functionCall")) calls.add(p.getJSONObject("functionCall"));
+                        }
+                    }
+
+                    String th = thoughts.toString().trim();
+                    String an = answers.toString().trim();
+                    UiSink s = activeSink;
+                    if (!th.isEmpty() && s != null) s.onThought(th);
+                    if (!an.isEmpty()) {
+                        if (s != null) s.onAssistantMessage(an, routeResp.actualModelUsed);
+                        String plainPreview = an.replaceAll("[#*`]", "").trim();
+                        OverlayHudManager.updateStatus(app, "✅ " + routeResp.actualModelUsed,
+                                plainPreview.length() > 110 ? plainPreview.substring(0, 110) + "…" : plainPreview);
+                        FeedbackController.speakIfAllowed(app, plainPreview, fromVoiceWake);
+                    }
+
+                    if (calls.isEmpty()) {
+                        FeedbackController.pulseSuccess(app);
+                        break;
+                    }
+
+                    JSONArray replyParts = new JSONArray();
+                    for (int cIdx = 0; cIdx < calls.size(); cIdx++) {
+                        if (emergencyStopRequested) break;
+                        JSONObject fc = calls.get(cIdx);
+                        String callId = fc.optString("id", "call_" + stepGuard + "_" + cIdx);
+                        String name = fc.getString("name");
+                        JSONObject args = fc.optJSONObject("args");
+                        if (args == null) args = new JSONObject();
+
+                        String plainStep = describeToolInPlainChinese(name, args);
+                        OverlayHudManager.updateStatus(app, plainStep, "第 " + stepGuard + " 步执行中");
+                        String toolOut = executeSingleTool(app, name, args);
+
+                        JSONObject fr = new JSONObject()
+                                .put("id", callId)
+                                .put("name", name)
+                                .put("response", new JSONObject().put("output",
+                                        toolOut.length() > 6000 ? toolOut.substring(0, 6000) + "\n...(截断)" : toolOut));
+                        replyParts.put(new JSONObject().put("functionResponse", fr));
+                    }
+
+                    String midPulse = DualMemoryVault.drainTailPulseBlock();
+                    if (!midPulse.isEmpty()) {
+                        replyParts.put(new JSONObject().put("text", midPulse));
+                    }
+                    synchronized (CommandCoordinator.class) {
+                        SESSION_HISTORY.put(new JSONObject().put("role", "user").put("parts", replyParts));
+                    }
+                }
+            } catch (Throwable e) {
+                String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                OverlayHudManager.updateStatus(app, "❌ 执行异常", msg);
+                UiSink s = activeSink;
+                if (s != null) s.onSystemNote("❌ 请求异常: " + msg);
+            } finally {
+                agentLoopRunning = false;
+                PrivilegeSeedManager.forceDisableOwnAccessibility(app);
+                UiSink s = activeSink;
+                if (s != null) s.onBusyStateChanged(false);
+            }
+        }).start();
+    }
+
+    private static String describeToolInPlainChinese(String name, JSONObject args) {
+        if ("inspect_self_diagnostics".equals(name)) {
+            return "🩺 正在查看自身运行状态...";
+        } else if ("inspect_ui_layout".equals(name)) {
+            return "📐 正在零流量自检界面排版与裁切...";
+        } else if ("probe_model_capabilities".equals(name)) {
+            return "🔬 正在实测模型接口与多模态能力...";
+        } else if ("request_credential_card".equals(name)) {
+            return "🔐 正在为您弹出本地安全配置卡...";
+        } else if ("launch_companion_ai".equals(name)) {
+            return "📞 正在拉起第三方协同 AI 应用...";
+        } else if ("install_apk_update".equals(name)) {
+            return "📦 正在校验证书并准备无损覆盖安装...";
+        } else if ("record_asset_route".equals(name)) {
+            return "🧠 正在把学到的捷径写回本机资产卡...";
+        } else if ("manage_pocket_ledger".equals(name) || "manage_memory_vault".equals(name)) {
+            return "📒 正在整理本地双账本记忆...";
+        } else if ("notif_quick_reply".equals(name)) {
+            return "💬 正在处理通知快捷消息...";
+        } else if ("update_config".equals(name) || "update_theme".equals(name)) {
+            return "⚙ 正在实时调整工作台配置...";
+        } else if ("query_ui_tree".equals(name) || "ui_action_batch".equals(name)) {
+            return "👁 正在执行脉冲无障碍界面协同...";
+        } else if ("run_shell".equals(name)) {
+            String cmd = args != null ? args.optString("command", "") : "";
+            if (cmd.contains("dumpsys") || cmd.contains("getprop")) {
+                return "🔍 正在读取系统真实状态...";
+            }
+            return "⚡ 正在调用系统底层执行命令...";
+        } else if ("delegate_stock_assistant".equals(name) || "invoke_oem_capability".equals(name)) {
+            return "🤖 正在调度原厂高权限组件协同处理...";
+        } else if ("launch_app_freeform".equals(name)) {
+            return "🪟 正在用并行小窗打开目标应用...";
+        } else if ("manage_shizuku_hub".equals(name)) {
+            return "🔌 正在查看/管理 Shizuku 隐身供血中枢...";
+        } else if ("luban_remote".equals(name)) {
+            return "🖥 正在连接桌面鲁班协同执行...";
+        }
+        return "🤖 大管家正在处理...";
+    }
+
+    private static String executeSingleTool(Context app, String name, JSONObject args) {
+        UiSink sink = activeSink;
+        try {
+            if ("inspect_self_diagnostics".equals(name)) {
+                if (args.optBoolean("refresh_assets", false)) {
+                    DeviceAssetCard.rescanAndPersist(app);
+                    DeviceAssetCard.resetFrozenSessionCache();
+                }
+                String out = SelfDiagnostics.runFullSelfInspection(app).toString(2);
+                if (sink != null) sink.onToolAudit(true, "🩺 自检自身权限家底与内部遥测日志", out);
+                return out;
+            }
+
+            if ("inspect_ui_layout".equals(name)) {
+                android.app.Activity fg = sink != null ? sink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
+                String out = UiLayoutInspector.inspectCurrentActivityJson(fg).toString(2);
+                if (sink != null) sink.onToolAudit(true, "📐 本机界面 L0 几何排版自检", out);
+                return out;
+            }
+
+            if ("probe_model_capabilities".equals(name)) {
+                String slot = args.optString("slot", "primary");
+                boolean fetchModels = args.optBoolean("fetch_models", false);
+                JSONObject res = "status".equalsIgnoreCase(slot)
+                        ? ModelProfileManager.buildPublicSummaryJson(app)
+                        : ModelProfileManager.probeCapabilities(app, slot);
+                if (fetchModels) {
+                    String targetSlot = "helper".equals(slot) ? "helper" : "primary";
+                    JSONObject sObj = ModelProfileManager.getSlot(app, targetSlot);
+                    String bUrl = sObj.optString("baseUrl", "");
+                    String proto = sObj.optString("wireProtocol", ModelProfileManager.PROTO_OPENAI);
+                    String k = ModelProfileManager.getApiKeyForSlot(app, targetSlot);
+                    try {
+                        List<String> remote = ModelProfileManager.fetchRemoteModels(app, bUrl, k, proto);
+                        JSONArray arr = new JSONArray();
+                        for (int i = 0; i < Math.min(30, remote.size()); i++) arr.put(remote.get(i));
+                        res.put("remoteModels", arr);
+                    } catch (Throwable fe) {
+                        res.put("fetchModelsError", fe.getMessage());
+                    }
+                }
+                String out = res.toString(2);
+                if (sink != null) sink.onToolAudit(true, "🔬 模型能力实测 [" + slot + "]", out);
+                return out;
+            }
+
+            if ("request_credential_card".equals(name)) {
+                String slot = args.optString("slot", "primary");
+                String title = args.optString("title", "配置模型凭证");
+                String preset = args.optString("preset_provider", "doubao");
+                String reason = args.optString("reason", "本地安全填写 API 信息");
+                String out = sink != null
+                        ? sink.requestCredentialCard(slot, title, preset, reason)
+                        : "当前无交互界面，请打开 ShellMind 主台面进行本地配置。";
+                if (sink != null) sink.onToolAudit(true, "🔐 本地安全配置卡 [" + slot + "]", out);
+                return out;
+            }
+
+            if ("launch_companion_ai".equals(name)) {
+                String appOrPkg = args.optString("app_or_pkg", "");
+                String kw = args.optString("feature_keyword", "");
+                boolean ff = args.optBoolean("freeform", false);
+                String out = OemPrivilegeDiscovery.launchCompanionAi(app, appOrPkg, kw, ff);
+                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "📞 协同 AI [" + appOrPkg + "]", out);
+                return out;
+            }
+
+            if ("install_apk_update".equals(name)) {
+                String apkPath = args.optString("apk_path", "").trim();
+                java.io.File apkFile = new java.io.File(apkPath);
+                if (apkPath.isEmpty() || !apkFile.exists()) {
+                    return "❌ 更新失败：APK 文件不存在 (" + apkPath + ")";
+                }
+                String sigCheck = verifySameSignature(app, apkPath);
+                if (sigCheck != null) {
+                    if (sink != null) sink.onToolAudit(false, "📦 签名校验拦截", sigCheck);
+                    return sigCheck;
+                }
+                String cmd = "pm install -r \"" + apkPath + "\"";
+                boolean approved = sink != null && sink.requestHighRiskApproval(
+                        "无损覆盖更新 ShellMind（证书签名校验通过，保留全部数据与永久火种）",
+                        cmd,
+                        "覆盖安装 " + apkFile.getName());
+                String out = approved
+                        ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
+                        : "已取消覆盖更新。";
+                if (sink != null) sink.onToolAudit(approved, "📦 APK 覆盖更新", out);
+                return out;
+            }
+
+            if ("update_theme".equals(name)) {
+                ThemeManager updated = ThemeManager.applyPatchAndSave(app, args);
+                if (sink != null) {
+                    sink.onThemeUpdated();
+                    sink.onToolAudit(true, "🎨 热换肤 [" + updated.name + "]", updated.toJsonString());
+                }
+                return "主题已实时生效: " + updated.toJson().toString();
+            }
+
+            if ("update_config".equals(name)) {
+                JSONObject patch = new JSONObject(args.optString("patch_json", "{}"));
+                String out = ConfigManager.applyConfigPatch(app, patch);
+                if (sink != null) {
+                    sink.onConfigUpdated();
+                    sink.onToolAudit(true, "⚙ 热修改配置", out);
+                }
+                return "配置已实时生效: " + out;
+            }
+
+            if ("query_ui_tree".equals(name)) {
+                int maxNodes = args.optInt("max_nodes", 50);
+                ShellMindAccessibilityService.SemanticDump dump =
+                        PrivilegeSeedManager.withAccessibilityPulse(app, 850, svc -> svc.dumpSemanticTree(maxNodes));
+                String out = dump.toJson().toString();
+                if (sink != null) sink.onToolAudit(true, "👁 脉冲读屏 (" + dump.packageName + ")", out);
+                return out;
+            }
+
+            if ("ui_action_batch".equals(name)) {
+                String expectedPkg = args.optString("expected_package", "").trim();
+                JSONArray steps = new JSONArray(args.optString("steps_json", "[]"));
+                String out = PrivilegeSeedManager.withAccessibilityPulse(app, 1000, svc -> {
+                    StringBuilder log = new StringBuilder();
+                    for (int i = 0; i < steps.length() && !emergencyStopRequested; i++) {
+                        JSONObject st = steps.getJSONObject(i);
+                        String op = st.optString("op", "");
+                        if (!expectedPkg.isEmpty()) {
+                            ShellMindAccessibilityService.SemanticDump check = svc.dumpSemanticTree(10);
+                            if (check.sensitive) {
+                                log.append("Step ").append(i + 1).append(" 触发敏感界面物理收束，已安全停机。\n");
+                                break;
+                            }
+                            if (!check.packageName.isEmpty() && !check.packageName.equals(expectedPkg)) {
+                                log.append("Step ").append(i + 1).append(" 窗口跳变为 ").append(check.packageName)
+                                        .append(" (!=").append(expectedPkg).append(")，已中止剩余批处理重新对齐。\n");
+                                break;
+                            }
+                        }
+                        String stepTag = "批处理 " + (i + 1) + "/" + steps.length();
+                        boolean ok = true;
+                        if ("click_text".equals(op)) {
+                            ok = svc.clickNodeByText(st.optString("target"), stepTag);
+                        } else if ("click_xy".equals(op)) {
+                            ok = svc.dispatchTap(st.optInt("x"), st.optInt("y"), null, "坐标点击", stepTag);
+                        } else if ("paste_text".equals(op)) {
+                            String txt = st.optString("target", st.optString("text", ""));
+                            ok = svc.inputTextIntoEditable(txt);
+                            if (!ok) PrivilegeSeedManager.pasteTextZeroFlicker(app, txt);
+                            ok = true;
+                        } else if ("back".equals(op)) {
+                            ok = svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                        } else if ("home".equals(op)) {
+                            ok = svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+                        } else if ("wait".equals(op)) {
+                            Thread.sleep(Math.min(3000, Math.max(100, st.optInt("ms", 400))));
+                        }
+                        log.append("Step ").append(i + 1).append(" [").append(op).append("]: ").append(ok ? "OK" : "MISS").append('\n');
+                        Thread.sleep(260);
+                    }
+                    return log.toString();
+                });
+                if (sink != null) sink.onToolAudit(true, "⚡ 批量 UI 步进 (" + steps.length() + "步)", out);
+                return out;
+            }
+
+            if ("invoke_oem_capability".equals(name)) {
+                String role = args.optString("role", OemPrivilegeDiscovery.ROLE_AGENT_GUI);
+                String payload = args.optString("payload_text", "");
+                String out = OemPrivilegeDiscovery.invokeByRole(app, role, payload);
+                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "🤖 OEM 特权调度 [" + role + "]", out);
+                return out;
+            }
+
+            if ("launch_app_freeform".equals(name)) {
+                String target = args.optString("package_or_component", "");
+                String preset = args.optString("bounds_preset", "center");
+                String out = ParallelWindowRunner.launchFreeform(app, target, preset);
+                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "🪟 并行小窗 [" + target + "]", out);
+                return out;
+            }
+
+            if ("manage_shizuku_hub".equals(name)) {
+                String act = args.optString("action", "status");
+                String targetPkg = args.optString("target_pkg", "").trim();
+                String out;
+                if ("boot_cmd".equalsIgnoreCase(act)) {
+                    out = ShizukuCompatHub.buildAppProcessBootCommand(app);
+                } else if ("allow_client".equalsIgnoreCase(act) && !targetPkg.isEmpty()) {
+                    ShizukuCompatHub.setClientAllowed(app, targetPkg, true);
+                    out = "✅ 已将 `" + targetPkg + "` 加入 Shizuku 隐身供血白名单。";
+                } else if ("revoke_client".equalsIgnoreCase(act) && !targetPkg.isEmpty()) {
+                    ShizukuCompatHub.setClientAllowed(app, targetPkg, false);
+                    out = "🛡 已撤销 `" + targetPkg + "` 的 Shizuku 供血白名单权限。";
+                } else {
+                    boolean alive = ShizukuCompatHub.isHubAlive();
+                    java.util.List<ShizukuCompatHub.ClientAppInfo> clients = ShizukuCompatHub.scanShizukuClientApps(app);
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("hub_alive=").append(alive)
+                            .append(", mode=").append(PrivilegeExecutor.detectBestMode().name())
+                            .append(", clients=").append(clients.size()).append("\n");
+                    for (ShizukuCompatHub.ClientAppInfo c : clients) {
+                        sb.append("- ").append(c.label).append(" (").append(c.packageName)
+                                .append("): allowed=").append(c.allowed).append('\n');
+                    }
+                    out = sb.toString();
+                }
+                if (sink != null) sink.onToolAudit(true, "🔌 隐身供血中枢 [" + act + "]", out);
+                return out;
+            }
+
+            if ("delegate_stock_assistant".equals(name)) {
+                String atomic = args.optString("atomic_command", "");
+                String out = StockAssistantScaffold.delegateAndSupervise(app, atomic);
+                if (sink != null) sink.onToolAudit(true, "🤖 委派原厂助手: " + atomic, out);
+                return out;
+            }
+
+            if ("record_asset_route".equals(name)) {
+                String k = args.optString("intent_key");
+                String spec = args.optString("action_spec");
+                String note = args.optString("note");
+                DeviceAssetCard.writebackVerifiedRoute(app, k, spec, note);
+                if (sink != null) sink.onToolAudit(true, "🗂 写回本机资产卡: " + k, spec);
+                return "已持久化写回本机资产卡: " + k + " -> " + spec;
+            }
+
+            if ("manage_pocket_ledger".equals(name)) {
+                String act = args.optString("action", "list");
+                String out;
+                if ("add".equalsIgnoreCase(act)) {
+                    JSONObject item = DualMemoryVault.addPocketItem(app, "errand",
+                            args.optString("topic", "临时事项"),
+                            args.optString("note", ""),
+                            args.optInt("ttl_hours", 24));
+                    out = "已记入跑腿账本: " + item.toString();
+                } else if ("done".equalsIgnoreCase(act)) {
+                    boolean ok = DualMemoryVault.markPocketDone(app, args.optString("topic"));
+                    out = ok ? "已划掉完成事项" : "未找到匹配的活跃跑腿事项";
+                } else {
+                    out = DualMemoryVault.loadPocketItems(app, true).toString(2);
+                }
+                if (sink != null) sink.onToolAudit(true, "📒 跑腿账本 [" + act + "]", out);
+                return out;
+            }
+
+            if ("manage_memory_vault".equals(name)) {
+                String act = args.optString("action", "search");
+                String qt = args.optString("query_or_title", "");
+                String out;
+                if ("remember".equalsIgnoreCase(act)) {
+                    out = DualMemoryVault.appendDreamingMemory(app, "correction", qt,
+                            args.optString("body", qt), args.optBoolean("pin_to_user_md", true));
+                } else {
+                    out = DualMemoryVault.searchMemoryFts(app, qt, 8).toString(2);
+                }
+                if (sink != null) sink.onToolAudit(true, "🧠 长期记忆库 [" + act + "]", out);
+                return out;
+            }
+
+            if ("notif_quick_reply".equals(name)) {
+                String act = args.optString("action", "list");
+                String out = "reply".equalsIgnoreCase(act)
+                        ? ShellMindNotificationService.replyDirect(app, args.optString("target"), args.optString("message"))
+                        : ShellMindNotificationService.getRecentNotificationsJson().toString(2);
+                if (sink != null) sink.onToolAudit(true, "💬 通知快回 [" + act + "]", out);
+                return out;
+            }
+
+            if ("luban_remote".equals(name)) {
+                String act = args.optString("action", "state");
+                String out;
+                if ("decide".equalsIgnoreCase(act)) {
+                    out = LubanRemoteClient.decideQuestion(app,
+                            args.optString("question_id"), args.optInt("option_index", 1));
+                } else if ("command".equalsIgnoreCase(act)) {
+                    out = LubanRemoteClient.sendRemoteCommand(app, args.optString("command"), null);
+                } else {
+                    LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(app, false);
+                    out = ps.message + (ps.statePayload != null ? ("\n" + ps.statePayload.toString()) : "");
+                }
+                if (sink != null) sink.onToolAudit(true, "🖥 桌面鲁班 [" + act + "]", out);
+                return out;
+            }
+
+            // 默认：run_shell
+            String purpose = args.optString("purpose", "执行命令");
+            String cmd = args.optString("command", "");
+            String change = args.optString("expected_change", "无写入改动");
+            boolean risky = PrivilegeExecutor.isHighRisk(cmd);
+            boolean approved = !risky || (sink != null && sink.requestHighRiskApproval(purpose, cmd, change));
+            String out = approved
+                    ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
+                    : "高危命令已被拦截（需机主在工作台面当面确认）。";
+            if (sink != null) sink.onToolAudit(approved, cmd, out);
+            return out;
+        } catch (Throwable t) {
+            return "工具执行错误 (" + name + "): " + t.getMessage();
+        }
+    }
+
+    private static String verifySameSignature(Context ctx, String apkPath) {
+        try {
+            android.content.pm.PackageManager pm = ctx.getPackageManager();
+            int flags = android.os.Build.VERSION.SDK_INT >= 28
+                    ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    : android.content.pm.PackageManager.GET_SIGNATURES;
+            android.content.pm.PackageInfo curPi = pm.getPackageInfo(ctx.getPackageName(), flags);
+            android.content.pm.PackageInfo newPi = pm.getPackageArchiveInfo(apkPath, flags);
+            if (newPi == null) {
+                return "❌ 无法解析 APK 包体，已中止安装：" + apkPath;
+            }
+            if (!ctx.getPackageName().equals(newPi.packageName)) {
+                return "❌ 包名不匹配（预期 `" + ctx.getPackageName() + "`，实际 `" + newPi.packageName + "`），已拦截！";
+            }
+            String curSig = extractPrimarySignerHex(curPi);
+            String newSig = extractPrimarySignerHex(newPi);
+            if (curSig.isEmpty() || !curSig.equals(newSig)) {
+                return "❌ 安全拦截：目标 APK 证书签名与本机已装 ShellMind 不一致，禁止覆盖安装以防损坏永久火种与本地数据！";
+            }
+            return null;
+        } catch (Throwable t) {
+            return "❌ 签名校验异常：" + t.getMessage();
+        }
+    }
+
+    private static String extractPrimarySignerHex(android.content.pm.PackageInfo pi) {
+        if (pi == null) return "";
+        if (android.os.Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
+            android.content.pm.Signature[] sigs = pi.signingInfo.getApkContentsSigners();
+            if (sigs != null && sigs.length > 0) return sigs[0].toCharsString();
+        }
+        if (pi.signatures != null && pi.signatures.length > 0) {
+            return pi.signatures[0].toCharsString();
+        }
+        return "";
+    }
+}
