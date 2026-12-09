@@ -116,10 +116,11 @@ gradle assembleDebug --console=plain
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-#### 2. GitHub Actions 同签名云端编译（可选）
+#### 2. GitHub Actions 同签名云端编译与全自动发版（可选）
 
 - 仓库内置 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)，任意 `main` / `master` 推送或手动触发即自动产出一个 `ShellMind-debug-apk`。
-- 若希望不同仓库或多次云端打包保持固定 Release 签名（配合软件内 `install_apk_update` 证书校验实现无损覆盖更新），在仓库 **Settings → Secrets and variables → Actions** 配置 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`，工作流会自动追加产出一个 `ShellMind-release-apk`。
+- 在仓库 **Settings → Secrets and variables → Actions** 配好 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD` 后：
+  - 推送任意 `v*` 标签（如 `git tag v2.4.1 && git push origin v2.4.1`），或在 **Actions → Build ShellMind APK → Run workflow** 填写 `release_tag`，云端会自动编译、通过 `apksigner` 验签并把固定签名 `.apk` 与 `SHA256SUMS.txt` 直接发布到 **GitHub Releases**（无损覆盖升级且免登录直下）。
 
 #### 3. 首次永久火种权限过户（连电脑只需一次）
 

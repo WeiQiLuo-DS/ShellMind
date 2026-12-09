@@ -3,7 +3,17 @@ name: Build ShellMind APK
 on:
   push:
     branches: [ "main", "master" ]
+    tags: [ "v*" ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "填写版本号（如 v2.4.1）即自动发布正式 GitHub Release；留空则仅执行构建检查"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -32,33 +42,121 @@ jobs:
           name: ShellMind-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      # 可选：若仓库 Secrets 配齐 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD，自动编译同签名 Release 包供无损覆盖更新
-      - name: Build Signed Release APK (Optional)
+      - name: Determine Release Mode
+        id: release_ctx
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_INPUT="${{ github.event.inputs.release_tag }}"
+            TAG_INPUT="$(echo "$TAG_INPUT" | xargs)"
+            if [ -n "$TAG_INPUT" ]; then
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+              echo "tag=${TAG_INPUT}" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "tag=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & Verify Signed Release APK
         id: build_release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SHOULD_RELEASE: ${{ steps.release_ctx.outputs.should_release }}
+          RELEASE_TAG: ${{ steps.release_ctx.outputs.tag }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            if [ "$SHOULD_RELEASE" = "true" ]; then
+              echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Cannot publish an unsigned/debug APK to GitHub Releases."
+              exit 1
+            fi
             echo "Optional release signing secrets not configured; skipping signed release APK."
             echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
           trap 'rm -f app/release.jks' EXIT
+
           gradle assembleRelease \
             -Pandroid.injected.signing.store.file="$PWD/app/release.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
             --stacktrace
+
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected signed APK not found at $RAW_APK"
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            echo "Verifying APK signature with $APKSIGNER"
+            "$APKSIGNER" verify --print-certs "$RAW_APK"
+          else
+            echo "::warning::apksigner not found under $SDK_ROOT/build-tools; skipping apksigner verify"
+          fi
+
+          TAG_LABEL="${RELEASE_TAG:-ci-${GITHUB_SHA::7}}"
+          mkdir -p dist
+          OUT_APK="dist/ShellMind-${TAG_LABEL}.apk"
+          cp "$RAW_APK" "$OUT_APK"
+          (cd dist && sha256sum "ShellMind-${TAG_LABEL}.apk" > SHA256SUMS.txt)
+
           echo "built=true" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "sha_path=dist/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK Artifact
         if: steps.build_release.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ShellMind-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: steps.release_ctx.outputs.should_release == 'true' && steps.build_release.outputs.built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_ctx.outputs.tag }}
+          APK_PATH: ${{ steps.build_release.outputs.apk_path }}
+          SHA_PATH: ${{ steps.build_release.outputs.sha_path }}
+        run: |
+          cat > dist/release-notes.md <<'EOF'
+          ## ShellMind 正式版安装包（免 Root 安卓随身 AI 大管家）
+
+          - **直接安装**：在下方 Assets 直接点击 `.apk` 文件下载并安装到 Android 8.0+ 手机（无需登录 GitHub、无需解压源码包）。
+          - **同签名无损升级**：本安装包由仓库配置固定 Release 证书在 GitHub Actions 自动签名验证生成，后续新版本直接覆盖安装即可保留本地 API Key、记忆账本与永久火种权限（**切勿先卸载或清数据**）。
+          - **新手帮助**：
+            - [纯小白避坑详细指南](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
+            - [AI 自动安装与永久火种授权剧本](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/AI_SETUP.md)
+
+          ### 校验信息
+          ```text
+          EOF
+          cat "$SHA_PATH" >> dist/release-notes.md
+          echo '```' >> dist/release-notes.md
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "ShellMind $RELEASE_TAG" \
+              --notes-file dist/release-notes.md \
+              --latest
+          fi
