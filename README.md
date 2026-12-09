@@ -44,6 +44,14 @@
 
 ---
 
+## v2.9.0 更新了什么？
+
+- **免数据线按需 RSA + TLS 本地自复活 (`SelfAdbReviver` & `BgVirtualDisplayManager`)**：补全 Android 标准 524 字节小端序 `RSAPublicKey` 编码与 SHA-1 DigestInfo PKCS#1 签名，新增 `autoEnsureShizukuHub` 同时兼容经典 `127.0.0.1:5555` (`A_AUTH`) 与无线调试 (`A_STLS` TLSv1.3)；`bg_open` / `bg_search` 在未授权或建屏失败时自动唤醒隐身供血中枢后无缝重试；
+- **反向免防火墙伴侣通道 (`MobileCompanionServer :8953` & `LubanRemoteClient`)**：新增纯 Java `:8953` HTTP 伴侣服务（含 `:8954` UDP 发现与 `_shellmind._tcp.` mDNS 广播）与 `6` 位随机配对码（`/companion/ping`、`/companion/pair`、`/companion/exec`、`/companion/outbox`、`/companion/inbox`），支持桌面端主动反连手机绕过电脑入站防火墙；手机向 `:8952` 直连失败时自动经 `:8953` 反向队列完成请求与回执（开启「防检测隐身模式」时同步静默关停）；
+- **面板升级 (`MainActivity`)**：内置权限共享卡片「⚡ 本机无线调试唤醒」升级为 `autoEnsureShizukuHub` 双栈唤醒；「🖥 桌面鲁班」卡片新增 `:8953` 伴侣端口状态与 `6` 位配对码一键刷新。
+
+---
+
 ## v2.8.2 更新了什么？
 
 - **手机 VPN 共存物理 Wi-Fi 直连绕过 (`LubanRemoteClient`)**：新增纯 Java IPv4 CIDR 匹配 (`ipv4InCidr`) 与 `ConnectivityManager` 物理局域网绑定 (`openLanAwareConnection`)；当手机开启全局 TUN VPN 但桌面端位于同物理 Wi-Fi / 有线 / USB 子网时，自动通过非 VPN 物理网卡 `Network.openConnection(url)` 直连，绕过 VPN 隧道黑洞，同时保留 `127.0.0.1` ADB 反向端口与跨网段虚拟局域网的默认回退路由；

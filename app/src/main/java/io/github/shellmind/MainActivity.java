@@ -538,9 +538,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         reviveRow.setOrientation(LinearLayout.HORIZONTAL);
         reviveRow.setPadding(0, dp(2), 0, dp(8));
         addFlexBtn(reviveRow, "⚡ 本机无线调试唤醒", "#152936", "#38BDF8", v -> {
-            Toast.makeText(this, "正在扫描本机无线调试端口并唤醒共享权限...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "正在扫描本机调试端口并唤醒共享权限...", Toast.LENGTH_SHORT).show();
             new Thread(() -> {
-                SelfAdbReviver.ReviveResult r = SelfAdbReviver.reviveShizukuHubOverLocalTls(getApplicationContext());
+                SelfAdbReviver.ReviveResult r = SelfAdbReviver.autoEnsureShizukuHub(getApplicationContext(), true);
                 runOnUiThread(() -> {
                     Toast.makeText(MainActivity.this, r.detail, Toast.LENGTH_LONG).show();
                     updateModeButton();
@@ -735,8 +735,40 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         tvStatus.setText("⏳ 正在探测桌面端 dsh-luban (:8952)...");
         tvStatus.setTextColor(Color.parseColor("#FBBF24"));
         tvStatus.setTextSize(12.5f);
-        tvStatus.setPadding(0, dp(6), 0, dp(8));
+        tvStatus.setPadding(0, dp(6), 0, dp(6));
         card.addView(tvStatus);
+
+        if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+            MobileCompanionServer.ensureStarted(getApplicationContext());
+        }
+        LinearLayout companionRow = new LinearLayout(this);
+        companionRow.setOrientation(LinearLayout.HORIZONTAL);
+        companionRow.setGravity(Gravity.CENTER_VERTICAL);
+        companionRow.setPadding(0, dp(2), 0, dp(8));
+
+        final TextView tvCompanion = new TextView(this);
+        String companionStatus = MobileCompanionServer.isRunning() ? "运行中" : "待命";
+        String pairCode = ConfigManager.getOrCreateLubanPairCode(this);
+        tvCompanion.setText("📡 反向免防火墙伴侣端口 :8953（" + companionStatus + "） · 🔑 6位配对码: " + pairCode);
+        tvCompanion.setTextColor(Color.parseColor(MobileCompanionServer.isRunning() ? "#38BDF8" : "#94A3B8"));
+        tvCompanion.setTextSize(12f);
+        tvCompanion.setTypeface(null, Typeface.BOLD);
+        tvCompanion.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnRefreshCode = makeActionBtn("刷新", "#1E293B", "#38BDF8");
+        btnRefreshCode.setTextSize(11.5f);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(58), dp(30));
+        rlp.setMarginStart(dp(6));
+        btnRefreshCode.setLayoutParams(rlp);
+        btnRefreshCode.setOnClickListener(v -> {
+            String nextCode = ConfigManager.regenerateLubanPairCode(MainActivity.this);
+            String st = MobileCompanionServer.isRunning() ? "运行中" : "待命";
+            tvCompanion.setText("📡 反向免防火墙伴侣端口 :8953（" + st + "） · 🔑 6位配对码: " + nextCode);
+            Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
+        });
+        companionRow.addView(tvCompanion);
+        companionRow.addView(btnRefreshCode);
+        card.addView(companionRow);
 
         card.addView(makeFieldLabel("桌面端 API Base URL（插线 adb reverse 默认 127.0.0.1:8952，无线填电脑局域网 IP）"));
         EditText etUrl = makeStyledEdit(ConfigManager.getLubanUrl(this), "http://127.0.0.1:8952/api/workbench-v2", false);

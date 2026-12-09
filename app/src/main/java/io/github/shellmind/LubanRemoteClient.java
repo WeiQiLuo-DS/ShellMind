@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -521,7 +522,7 @@ public class LubanRemoteClient {
         String ws = ConfigManager.getLubanWorkspace(ctx);
 
         DelegateResult firstAttempt = postCommandToBase(base, token, ws, command,
-                contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+                contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
         if (firstAttempt.accepted) {
             FeedbackController.pulseSuccess(ctx);
             return firstAttempt;
@@ -531,12 +532,51 @@ public class LubanRemoteClient {
             if (disc.startsWith("✅")) {
                 String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
                 DelegateResult retry = postCommandToBase(newBase, token, ws, command,
-                        contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+                        contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, true);
                 if (retry.accepted) FeedbackController.pulseSuccess(ctx);
                 return retry;
             }
+            if (MobileCompanionServer.isRunning()) {
+                JSONObject payload = buildContractV2CommandPayload(
+                        command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+                DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
+                if (rev != null) {
+                    if (rev.accepted) FeedbackController.pulseSuccess(ctx);
+                    return rev;
+                }
+            }
         }
         return firstAttempt;
+    }
+
+    private static DelegateResult formatCommandSuccess(
+            String command, String tier, boolean escalateToMainBrain, JSONObject obj, String rawFallback) {
+        String shown = rawFallback != null ? rawFallback : "";
+        String respTier = tier;
+        if (obj != null) {
+            respTier = obj.optString("tier", tier);
+            String txt = obj.optString("reply", obj.optString("answer",
+                    obj.optString("summary", obj.optString("message", ""))));
+            if (!txt.isEmpty()) shown = txt;
+        }
+        String prefix = escalateToMainBrain
+                ? "✅ 已升维并发送至桌面鲁班高智商主脑：\n"
+                : "✅ 桌面鲁班已接收 `" + command.trim() + "`：\n";
+        return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier);
+    }
+
+    private static DelegateResult tryReverseRelay(
+            JSONObject payload, String command, String tier, boolean escalateToMainBrain) {
+        if (!MobileCompanionServer.isRunning()) return null;
+        JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(payload, 15000L);
+        if (revResp == null) return null;
+        String err = revResp.optString("error", "").trim();
+        String status = revResp.optString("status", "").trim();
+        if (!err.isEmpty() || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
+            return new DelegateResult(false,
+                    "⚠ 桌面鲁班反向通道返回错误: " + (err.isEmpty() ? status : err), tier);
+        }
+        return formatCommandSuccess(command, tier, escalateToMainBrain, revResp, "");
     }
 
     private static DelegateResult postCommandToBase(
@@ -548,13 +588,16 @@ public class LubanRemoteClient {
             String tier,
             boolean escalateToMainBrain,
             boolean stripL1DraftAdvice,
-            String idempotencyKey
+            String idempotencyKey,
+            boolean allowReverseRelay
     ) {
         StringBuilder urlSb = new StringBuilder(base).append("/remote/command");
         if (!ws.isEmpty()) {
             urlSb.append("?workspaceDir=").append(Uri.encode(ws));
         }
 
+        JSONObject payload = buildContractV2CommandPayload(
+                command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
         HttpURLConnection conn = null;
         try {
             conn = openLanAwareConnection(new URL(urlSb.toString()));
@@ -568,8 +611,6 @@ public class LubanRemoteClient {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }
 
-            JSONObject payload = buildContractV2CommandPayload(
-                    command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
@@ -577,21 +618,19 @@ public class LubanRemoteClient {
             int code = conn.getResponseCode();
             String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code >= 200 && code < 300) {
-                String shown = body;
-                String respTier = tier;
+                JSONObject obj = null;
                 try {
-                    JSONObject obj = new JSONObject(body);
-                    respTier = obj.optString("tier", tier);
-                    String txt = obj.optString("reply", obj.optString("answer",
-                            obj.optString("summary", obj.optString("message", ""))));
-                    if (!txt.isEmpty()) shown = txt;
+                    obj = new JSONObject(body);
                 } catch (Throwable ignored) {}
-                String prefix = escalateToMainBrain
-                        ? "✅ 已升维并发送至桌面鲁班高智商主脑：\n"
-                        : "✅ 桌面鲁班已接收 `" + command.trim() + "`：\n";
-                return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier);
+                return formatCommandSuccess(command, tier, escalateToMainBrain, obj, body);
             }
             return new DelegateResult(false, "⚠ 桌面鲁班返回 HTTP " + code + ": " + body, tier);
+        } catch (IOException ioe) {
+            if (allowReverseRelay && MobileCompanionServer.isRunning()) {
+                DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
+                if (rev != null) return rev;
+            }
+            return new DelegateResult(false, "❌ 桌面鲁班连接失败: " + ioe.getMessage(), tier);
         } catch (Throwable e) {
             return new DelegateResult(false, "❌ 桌面鲁班连接失败: " + e.getMessage(), tier);
         } finally {
@@ -602,11 +641,12 @@ public class LubanRemoteClient {
     public static void startOrEnsureMobileWorkerLoop(Context ctx) {
         captureAppContext(ctx);
         if (ctx == null || !ConfigManager.isPartEnabled(ctx, "luban-remote")) return;
+        final Context app = ctx.getApplicationContext();
+        MobileCompanionServer.ensureStarted(app);
         String token = ConfigManager.getLubanToken(ctx);
         if (token.isEmpty()) return;
         if (!workerLoopStarted.compareAndSet(false, true)) return;
 
-        final Context app = ctx.getApplicationContext();
         Thread t = new Thread(() -> {
             int backoffMs = 4000;
             while (ConfigManager.isPartEnabled(app, "luban-remote")) {

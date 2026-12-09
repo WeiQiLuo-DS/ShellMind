@@ -4,10 +4,25 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.math.BigInteger;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -575,6 +590,172 @@ public class ShellMindCoreTest {
         assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.1.189", 24));
         assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.1.189", 24));
         assertTrue(LubanRemoteClient.ipv4InCidr("192.168.70.22", "192.168.70.242", 24));
+    }
+
+    @Test
+    public void selfAdbReviverRsaEncodingAndTokenSigning() throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048, new SecureRandom());
+        KeyPair kp = kpg.generateKeyPair();
+        RSAPublicKey pub = (RSAPublicKey) kp.getPublic();
+
+        byte[] rawKey = SelfAdbReviver.encodeAndroidRsaPublicKeyBytes(pub);
+        assertEquals(524, rawKey.length);
+
+        ByteBuffer bb = ByteBuffer.wrap(rawKey).order(ByteOrder.LITTLE_ENDIAN);
+        int words = bb.getInt();
+        assertEquals(64, words);
+
+        long n0inv = bb.getInt() & 0xFFFFFFFFL;
+        BigInteger two32 = BigInteger.ONE.shiftLeft(32);
+        long nLow = pub.getModulus().mod(two32).longValue();
+        long modProduct = BigInteger.valueOf(n0inv).multiply(BigInteger.valueOf(nLow)).mod(two32).longValue();
+        assertEquals(two32.subtract(BigInteger.ONE).longValue(), modProduct);
+
+        bb.position(8 + 256 + 256);
+        int exponent = bb.getInt();
+        assertEquals(pub.getPublicExponent().intValue(), exponent);
+
+        byte[] payload = SelfAdbReviver.encodeAndroidAdbPublicKeyPayload(pub);
+        String payloadStr = new String(payload, StandardCharsets.UTF_8);
+        assertTrue(payloadStr.endsWith(" shellmind@local\0"));
+
+        byte[] challenge = "shellmind-adb-challenge-v290".getBytes(StandardCharsets.UTF_8);
+        byte[] sha1Token20 = MessageDigest.getInstance("SHA-1").digest(challenge);
+        assertEquals(20, sha1Token20.length);
+
+        byte[] sig = SelfAdbReviver.signAdbAuthToken(kp.getPrivate(), sha1Token20);
+        Signature verifier = Signature.getInstance("SHA1withRSA");
+        verifier.initVerify(pub);
+        verifier.update(challenge);
+        assertTrue(verifier.verify(sig));
+    }
+
+    @Test
+    public void mobileCompanionServerPairingAndReverseRelay() throws Exception {
+        final String[] savedUrl = {""};
+        final String[] savedToken = {""};
+        MobileCompanionServer.ConfigBridge bridge = new MobileCompanionServer.ConfigBridge() {
+            @Override public String getPairCode() { return "482915"; }
+            @Override public String getLubanToken() { return savedToken[0]; }
+            @Override public void savePairing(String lubanUrl, String lubanToken, String desktopName) {
+                savedUrl[0] = lubanUrl;
+                savedToken[0] = lubanToken;
+            }
+            @Override public String getDeviceId() { return "dev_test_01"; }
+            @Override public String getDeviceName() { return "TestPhone"; }
+            @Override public JSONArray getCapabilities() { return new JSONArray().put("reverse_companion"); }
+            @Override public boolean isVirtualDisplayReady() { return false; }
+            @Override public JSONObject executeMobileOp(String op, JSONObject params) {
+                try {
+                    return new JSONObject().put("ok", true).put("op", op);
+                } catch (Exception e) {
+                    return new JSONObject();
+                }
+            }
+        };
+
+        MobileCompanionServer server = new MobileCompanionServer(0, false, bridge);
+        server.start();
+        try {
+            int port = server.getPort();
+            assertTrue(port > 0);
+            String base = "http://127.0.0.1:" + port;
+
+            HttpResult ping = httpRequest("GET", base + "/companion/ping", null, null);
+            assertEquals(200, ping.code);
+            JSONObject pingJson = new JSONObject(ping.body);
+            assertTrue(pingJson.getBoolean("ok"));
+            assertEquals("shellmind-mobile", pingJson.getString("service"));
+            assertEquals(port, pingJson.getInt("port"));
+            assertFalse(pingJson.getBoolean("paired"));
+
+            HttpResult badPair = httpRequest("POST", base + "/companion/pair", null,
+                    new JSONObject().put("pairingCode", "000000")
+                            .put("lubanUrl", "http://127.0.0.1:8952/api/workbench-v2")
+                            .put("lubanToken", "tok_test_123").toString());
+            assertEquals(403, badPair.code);
+
+            HttpResult goodPair = httpRequest("POST", base + "/companion/pair", null,
+                    new JSONObject().put("pairingCode", "482915")
+                            .put("lubanUrl", "http://127.0.0.1:8952/api/workbench-v2")
+                            .put("lubanToken", "tok_test_123")
+                            .put("desktopName", "Desktop-PC").toString());
+            assertEquals(200, goodPair.code);
+            assertEquals("tok_test_123", savedToken[0]);
+            assertEquals("http://127.0.0.1:8952/api/workbench-v2", savedUrl[0]);
+
+            Thread desktopSim = new Thread(() -> {
+                try {
+                    long deadline = System.currentTimeMillis() + 4000L;
+                    while (System.currentTimeMillis() < deadline) {
+                        HttpResult ob = httpRequest("GET", base + "/companion/outbox", "tok_test_123", null);
+                        if (ob.code == 200) {
+                            JSONArray reqs = new JSONObject(ob.body).optJSONArray("requests");
+                            if (reqs != null && reqs.length() > 0) {
+                                String reqId = reqs.getJSONObject(0).getString("reqId");
+                                JSONObject inboxBody = new JSONObject()
+                                        .put("reqId", reqId)
+                                        .put("status", "ok")
+                                        .put("reply", "反向通道执行完成")
+                                        .put("tier", "l2_hydrogen");
+                                httpRequest("POST", base + "/companion/inbox", "tok_test_123", inboxBody.toString());
+                                return;
+                            }
+                        }
+                        Thread.sleep(40L);
+                    }
+                } catch (Throwable ignored) {}
+            });
+            desktopSim.start();
+
+            JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(
+                    new JSONObject().put("text", "/status"), 5000L);
+            desktopSim.join(2000L);
+            assertNotNull(revResp);
+            assertEquals("ok", revResp.getString("status"));
+            assertEquals("反向通道执行完成", revResp.getString("reply"));
+            assertEquals("l2_hydrogen", revResp.getString("tier"));
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static final class HttpResult {
+        final int code;
+        final String body;
+        HttpResult(int code, String body) { this.code = code; this.body = body; }
+    }
+
+    private static HttpResult httpRequest(String method, String urlStr, String bearer, String body) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        try {
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(4000);
+            if (bearer != null && !bearer.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + bearer);
+            }
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+            }
+            return new HttpResult(code, sb.toString());
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static HarnessSessionStore.SessionMeta findSessionById(

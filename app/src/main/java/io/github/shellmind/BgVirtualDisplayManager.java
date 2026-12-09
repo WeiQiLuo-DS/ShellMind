@@ -615,7 +615,18 @@ public class BgVirtualDisplayManager {
                 int w = safeArgs.optInt("width", 720);
                 int h = safeArgs.optInt("height", 1600);
                 int dpi = safeArgs.optInt("dpi", 320);
-                int displayId = PrivilegeExecutor.ensureBgDisplay(w, h, dpi);
+                int resolvedDisplayId = PrivilegeExecutor.isShizukuGranted()
+                        ? PrivilegeExecutor.ensureBgDisplay(w, h, dpi)
+                        : -1;
+                if (resolvedDisplayId <= 0) {
+                    SelfAdbReviver.autoEnsureShizukuHub(app, false);
+                    if (PrivilegeExecutor.isShizukuGranted()) {
+                        PrivilegeExecutor.ensureUserServiceAsync();
+                        try { Thread.sleep(350); } catch (InterruptedException ignored) {}
+                    }
+                    resolvedDisplayId = PrivilegeExecutor.ensureBgDisplay(w, h, dpi);
+                }
+                final int displayId = resolvedDisplayId;
                 String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
                 if (displayId <= 0) {
                     out.put("ok", false);

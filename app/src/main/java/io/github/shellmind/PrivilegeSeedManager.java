@@ -269,6 +269,7 @@ public class PrivilegeSeedManager {
      */
     public static String enterCleanShieldMode(Context ctx, boolean forceDisableUsbAndDevOpts) {
         PrivilegeExecutor.releaseBgDisplay();
+        MobileCompanionServer.stopQuietly();
         forceDisableOwnAccessibility(ctx);
         putGlobal(ctx, "adb_wifi_enabled", "0");
 

@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.security.SecureRandom;
 import java.util.Iterator;
 
 /**
@@ -17,6 +18,7 @@ import java.util.Iterator;
 public class ConfigManager {
 
     public static final String PREFS_NAME = "shellmind_cfg";
+    private static final SecureRandom PAIR_RNG = new SecureRandom();
 
     public static final String[][] PARTS = {
             {"overlay-hud", "悬浮球与语音小窗", "贴边悬浮球、语音小窗与屏幕操作指示"},
@@ -156,6 +158,22 @@ public class ConfigManager {
 
     public static void saveLubanCandidates(Context ctx, String csvUrls) {
         prefs(ctx).edit().putString("luban_candidates", csvUrls != null ? csvUrls.trim() : "").apply();
+    }
+
+    public static synchronized String getOrCreateLubanPairCode(Context ctx) {
+        if (ctx == null) return "000000";
+        String cur = prefs(ctx).getString("luban_pair_code", "").trim();
+        if (cur.matches("^[1-9]\\d{5}$")) {
+            return cur;
+        }
+        return regenerateLubanPairCode(ctx);
+    }
+
+    public static synchronized String regenerateLubanPairCode(Context ctx) {
+        if (ctx == null) return "000000";
+        String code = String.valueOf(100000 + PAIR_RNG.nextInt(900000));
+        prefs(ctx).edit().putString("luban_pair_code", code).apply();
+        return code;
     }
 
     public static String applyConfigPatch(Context ctx, JSONObject patch) {
