@@ -9,7 +9,7 @@
 ## 给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v2.6.0.apk`**（https://github.com/WeiQiLuo-DS/ShellMind/releases）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v2.6.1.apk`**（https://github.com/WeiQiLuo-DS/ShellMind/releases）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -21,7 +21,7 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v2.6.0.apk
+adb install -r ShellMind-v2.6.1.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 

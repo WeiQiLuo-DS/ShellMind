@@ -14,6 +14,16 @@ import org.json.JSONObject;
  */
 public class BgVirtualDisplayManager {
 
+    static String firstNonEmptyArg(JSONObject obj, String... keys) {
+        if (obj == null || keys == null) return "";
+        for (String key : keys) {
+            if (key == null) continue;
+            String val = obj.optString(key, "").trim();
+            if (!val.isEmpty()) return val;
+        }
+        return "";
+    }
+
     public static JSONObject executeMobileOp(Context ctx, String op, JSONObject args) {
         JSONObject out = new JSONObject();
         if (ctx == null || op == null) {
@@ -37,7 +47,7 @@ public class BgVirtualDisplayManager {
                     return out;
                 }
 
-                String pkg = safeArgs.optString("pkg", safeArgs.optString("package", "")).trim();
+                String pkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName");
                 String uri = safeArgs.optString("uri", "").trim();
                 String launchOut = "";
                 PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
@@ -78,7 +88,7 @@ public class BgVirtualDisplayManager {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                String preferPkg = safeArgs.optString("prefer_pkg", safeArgs.optString("package", "")).trim();
+                final String preferPkg = firstNonEmptyArg(safeArgs, "prefer_pkg", "package", "packageName");
                 int maxNodes = safeArgs.optInt("max_nodes", 70);
                 boolean includeImage = safeArgs.optBoolean("include_image", false);
 
@@ -109,7 +119,7 @@ public class BgVirtualDisplayManager {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                String preferPkg = safeArgs.optString("prefer_pkg", safeArgs.optString("package", "")).trim();
+                final String preferPkg = firstNonEmptyArg(safeArgs, "prefer_pkg", "package", "packageName");
                 JSONArray steps = safeArgs.optJSONArray("steps");
                 if (steps == null) {
                     steps = new JSONArray(safeArgs.optString("steps_json", "[]"));
@@ -188,14 +198,17 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_recipe".equals(op)) {
-                String action = safeArgs.optString("action", "list");
+                String targetPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "recipeId");
+                String defaultAction = safeArgs.has("recipe") ? "save" : (!targetPkg.isEmpty() ? "get" : "list");
+                String action = safeArgs.optString("action", defaultAction);
+                if (action.trim().isEmpty()) action = defaultAction;
                 if ("save".equalsIgnoreCase(action)) {
                     JSONObject saved = AppRecipeVault.saveRecipe(app, safeArgs.optJSONObject("recipe") != null
                             ? safeArgs.optJSONObject("recipe") : safeArgs);
                     out.put("ok", saved != null);
                     if (saved != null) out.put("recipe", saved);
                 } else if ("get".equalsIgnoreCase(action)) {
-                    JSONObject found = AppRecipeVault.getRecipe(app, safeArgs.optString("pkg", safeArgs.optString("package", "")));
+                    JSONObject found = AppRecipeVault.getRecipe(app, targetPkg);
                     out.put("ok", found != null);
                     if (found != null) out.put("recipe", found);
                 } else {
@@ -206,7 +219,7 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_handoff_human".equals(op)) {
-                String pkg = safeArgs.optString("pkg", safeArgs.optString("package", "")).trim();
+                String pkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName");
                 String reason = safeArgs.optString("reason", "遇到登录或验证界面，请顺手操作一下").trim();
                 if (PrivilegeSeedManager.hasWriteSecureSettings(app)) {
                     PrivilegeSeedManager.putGlobal(app, "enable_freeform_support", "1");

@@ -322,8 +322,21 @@ public class LubanRemoteClient {
         return res.replyMarkdown;
     }
 
+    static String inferRequestedTier(String prompt, boolean escalateToMainBrain) {
+        if (escalateToMainBrain) return "l3_main";
+        String p = prompt == null ? "" : prompt;
+        String[] keywords = new String[]{
+                "美团", "携程", "小红书", "闲鱼", "拼多多", "淘宝", "京东",
+                "大众点评", "飞猪", "小程序", "后台查", "去App", "查价格", "查房态", "券后价"
+        };
+        for (String kw : keywords) {
+            if (p.contains(kw)) return "errand_no_qa";
+        }
+        return "auto";
+    }
+
     public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
-        String tier = escalateToMainBrain ? "l3_main" : "auto";
+        String tier = inferRequestedTier(prompt, escalateToMainBrain);
         return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, escalateToMainBrain, null);
     }
 
@@ -457,8 +470,28 @@ public class LubanRemoteClient {
     private static boolean pollAndExecuteOnce(Context app) throws Exception {
         String base = trimSlash(ConfigManager.getLubanUrl(app));
         String token = ConfigManager.getLubanToken(app);
+        String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
+                ? android.os.Build.MODEL.trim() : "Android-Phone";
+        String deviceId = "";
+        try {
+            deviceId = android.provider.Settings.Secure.getString(
+                    app.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+        } catch (Throwable ignored) {
+        }
+        if (deviceId == null || deviceId.trim().isEmpty()) {
+            deviceId = "shellmind-" + Math.abs(deviceName.hashCode());
+        }
+        JSONArray capList = new JSONArray();
+        if (PrivilegeExecutor.isShizukuGranted()) capList.put("virtual_display");
+        capList.put("a11y_enhanced_web");
+        capList.put("app_recipes");
+        capList.put("handoff_human");
+
         JSONObject caps = new JSONObject()
                 .put("contractVersion", 2)
+                .put("deviceId", deviceId)
+                .put("deviceName", deviceName)
+                .put("capabilities", capList)
                 .put("virtualDisplayReady", PrivilegeExecutor.isShizukuGranted())
                 .put("activeBgDisplayId", PrivilegeExecutor.getActiveBgDisplayId())
                 .put("a11yEnhancedWebReady", true)
@@ -474,6 +507,7 @@ public class LubanRemoteClient {
             conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-workbench-remote", "1");
             if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
 
             try (OutputStream os = conn.getOutputStream()) {
@@ -494,11 +528,18 @@ public class LubanRemoteClient {
 
             String actionId = action.optString("actionId", "");
             String taskId = action.optString("taskId", "");
+            String ticketId = action.optString("ticketId", "");
             String op = action.optString("op", "");
-            JSONObject args = action.optJSONObject("args");
+            JSONObject args = action.optJSONObject("params");
+            if (args == null) args = action.optJSONObject("args");
+            if (args == null) args = action;
             JSONObject res = BgVirtualDisplayManager.executeMobileOp(app, op, args);
             res.put("actionId", actionId);
             if (!taskId.isEmpty()) res.put("taskId", taskId);
+            if (!ticketId.isEmpty()) res.put("ticketId", ticketId);
+            String currentApp = res.optString("currentApp",
+                    res.optString("packageName", res.optString("pkg", "")));
+            if (!currentApp.isEmpty()) res.put("currentApp", currentApp);
             postMobileResult(base, token, res);
             return true;
         } finally {
@@ -515,6 +556,7 @@ public class LubanRemoteClient {
             conn.setReadTimeout(6000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-workbench-remote", "1");
             if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(resultPayload.toString().getBytes(StandardCharsets.UTF_8));
@@ -552,9 +594,24 @@ public class LubanRemoteClient {
         return null;
     }
 
+    static String normalizeLubanBaseUrl(String url) {
+        if (url == null) return "http://127.0.0.1:8952/api/workbench-v2";
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return "http://127.0.0.1:8952/api/workbench-v2";
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (trimmed.endsWith("/remote")) {
+            trimmed = trimmed.substring(0, trimmed.length() - "/remote".length());
+        }
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed.isEmpty() ? "http://127.0.0.1:8952/api/workbench-v2" : trimmed;
+    }
+
     private static String trimSlash(String url) {
-        if (url == null || url.isEmpty()) return "http://127.0.0.1:8952/api/workbench-v2";
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        return normalizeLubanBaseUrl(url);
     }
 
     private static String readFileTextQuietly(String path) {

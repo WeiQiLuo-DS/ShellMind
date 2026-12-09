@@ -44,6 +44,15 @@
 
 ---
 
+## v2.6.1 更新了什么？
+
+- **双端无线联调协议 (Joint Contract v2) 全面对齐 `dsh-luban`**：
+  - 修复手机端后台轮询 (`/remote/mobile/poll`) 与结果回传 (`/remote/mobile/result`) 缺少 `x-workbench-remote: 1` 请求头及 `deviceId` / `capabilities` / `ticketId` / `currentApp` 字段问题；
+  - 自动剥离桌面端候选地址末尾的 `/remote` 后缀，避免 `/remote/remote/...` 拼错路径；
+  - 兼容桌面 `wb_mobile` 工具的 `params`、`packageName`、`recipeId` 字段及免参数自动推导查询动作，并将查价格/查房态等外勤任务直通免质检快执行层级 (`errand_no_qa`)。
+
+---
+
 ## v2.6.0 更新了什么？
 
 - **隐身后台副屏引擎**：在 `uid=2000` 权限在线时创建不可见的离屏副屏打开第三方应用查实时信息（不抢占手机主屏幕），支持通用 App 经验配方 (`app-recipes`) 自动沉淀、遇到验证码/登录切小窗请人类顺手处理、遇到支付/密码页面物理冻结点击。

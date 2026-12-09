@@ -199,4 +199,28 @@ public class ShellMindCoreTest {
         assertEquals("com.example.travel", valid.getString("pkg"));
         assertTrue(valid.has("dismissHints"));
     }
+
+    @Test
+    public void lubanJointContractV2WireSeamAlignment() throws Exception {
+        assertEquals("http://192.168.1.8:8952/api/workbench-v2",
+                LubanRemoteClient.normalizeLubanBaseUrl("http://192.168.1.8:8952/api/workbench-v2/remote/"));
+        assertEquals("http://10.0.0.2:8952/api/workbench-v2",
+                LubanRemoteClient.normalizeLubanBaseUrl("http://10.0.0.2:8952/api/workbench-v2/remote"));
+        assertEquals("errand_no_qa", LubanRemoteClient.inferRequestedTier("帮我去美团查价格", false));
+        assertEquals("l3_main", LubanRemoteClient.inferRequestedTier("查房态", true));
+        assertEquals("auto", LubanRemoteClient.inferRequestedTier("今天天气怎么样", false));
+
+        JSONObject v2Payload = LubanRemoteClient.buildContractV2CommandPayload(
+                "去美团后台查价格", "life", "errand_no_qa", false, false, "k1");
+        assertEquals(2, v2Payload.getInt("contractVersion"));
+        assertEquals("errand_no_qa", v2Payload.getString("tier"));
+        assertEquals("life", v2Payload.getString("contextMode"));
+
+        assertEquals("com.example.meituan", BgVirtualDisplayManager.firstNonEmptyArg(
+                new JSONObject().put("packageName", "com.example.meituan"),
+                "pkg", "package", "packageName"));
+        assertEquals("recipe_hot_spring", BgVirtualDisplayManager.firstNonEmptyArg(
+                new JSONObject().put("pkg", "").put("recipeId", "recipe_hot_spring"),
+                "pkg", "package", "packageName", "recipeId"));
+    }
 }
