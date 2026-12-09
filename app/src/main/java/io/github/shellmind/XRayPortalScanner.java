@@ -255,7 +255,17 @@ public class XRayPortalScanner {
             }
             if (spec.startsWith("intent:")) {
                 Intent parsed = Intent.parseUri(spec, Intent.URI_INTENT_SCHEME);
-                parsed.setComponent(null);
+                ComponentName targetComp = parsed.getComponent();
+                if (targetComp != null && "io.github.shellmind".equals(targetComp.getPackageName())) {
+                    try {
+                        android.content.pm.ActivityInfo ai = ctx.getPackageManager().getActivityInfo(targetComp, 0);
+                        if (ai == null || !ai.exported) {
+                            return false;
+                        }
+                    } catch (Throwable ignored) {
+                        return false;
+                    }
+                }
                 parsed.setSelector(null);
                 int strip = Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION

@@ -94,26 +94,47 @@ public class StockAssistantScaffold {
 
         // 2. 回落至用户已学习的自定义助手包（直传 Intent extra，不再用无障碍弹窗键入）
         JSONObject profile = detectProfileJson(ctx);
+        String pkg = profile.optString("pkg", "none");
+        if (profile.optBoolean("installed", false)) {
+            String label = profile.optString("brandLabel");
+            String entryAct = profile.optString("entryActivity");
+            try {
+                Intent ext = !entryAct.isEmpty()
+                        ? new Intent().setClassName(pkg, entryAct)
+                        : ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+                if (ext != null) {
+                    ext.putExtra("query", atomic);
+                    ext.putExtra("command", atomic);
+                    ext.putExtra("text", atomic);
+                    ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(ext);
+                    return "✅ 已调度「" + label + "」处理原子指令：`" + atomic + "`";
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. 标准系统语音/助理隐式 Intent 兜底 (ACTION_VOICE_COMMAND / ACTION_ASSIST)
+        for (String action : new String[]{Intent.ACTION_VOICE_COMMAND, Intent.ACTION_ASSIST}) {
+            try {
+                Intent sysAssist = new Intent(action);
+                android.content.pm.ResolveInfo ri = ctx.getPackageManager().resolveActivity(sysAssist, 0);
+                if (ri != null && ri.activityInfo != null && !"io.github.shellmind".equals(ri.activityInfo.packageName)) {
+                    if (!atomic.isEmpty()) {
+                        sysAssist.putExtra("query", atomic);
+                        sysAssist.putExtra("command", atomic);
+                        sysAssist.putExtra("text", atomic);
+                        sysAssist.putExtra(Intent.EXTRA_TEXT, atomic);
+                    }
+                    sysAssist.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(sysAssist);
+                    return "✅ 已通过系统助理通道 (" + action + ") 唤醒原厂助手处理：`" + atomic + "`";
+                }
+            } catch (Throwable ignored) {}
+        }
+
         if (!profile.optBoolean("installed", false)) {
             return res + " 已自动回落至 ShellMind 底层直控通道。";
         }
-
-        String pkg = profile.optString("pkg");
-        String label = profile.optString("brandLabel");
-        String entryAct = profile.optString("entryActivity");
-        try {
-            Intent ext = !entryAct.isEmpty()
-                    ? new Intent().setClassName(pkg, entryAct)
-                    : ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-            if (ext != null) {
-                ext.putExtra("query", atomic);
-                ext.putExtra("command", atomic);
-                ext.putExtra("text", atomic);
-                ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(ext);
-                return "✅ 已调度「" + label + "」处理原子指令：`" + atomic + "`";
-            }
-        } catch (Throwable ignored) {}
         return "无法直接拉起原厂助手 (" + pkg + ")，已建议改用 P0/P1/Freeform 通道执行。";
     }
 

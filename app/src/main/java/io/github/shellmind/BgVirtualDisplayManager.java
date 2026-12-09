@@ -1,18 +1,53 @@
 package io.github.shellmind;
 
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
 /**
- * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v2.6)：
- * 为桌面鲁班（氢外勤子脑）与本地大模型提供统一的 6 项隐身后台原子操作：
- * bg_open / bg_snapshot / bg_act_batch / bg_recipe / bg_handoff_human / bg_close。
+ * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v2.7)：
+ * 支持应用名自动解析、开屏/弹窗自动清理、一步 bg_search、紧凑 pageDigest 摘要与扁平单步动作。
  */
 public class BgVirtualDisplayManager {
+
+    private static final Map<String, String> CHINESE_APP_ALIASES;
+    static {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("美团", "com.sankuai.meituan");
+        m.put("大众点评", "com.dianping.v1");
+        m.put("携程", "ctrip.android.view");
+        m.put("携程旅行", "ctrip.android.view");
+        m.put("小红书", "com.xingin.xhs");
+        m.put("淘宝", "com.taobao.taobao");
+        m.put("京东", "com.jingdong.app.mall");
+        m.put("拼多多", "com.xunmeng.pinduoduo");
+        m.put("闲鱼", "com.taobao.idlefish");
+        m.put("高德", "com.autonavi.minimap");
+        m.put("高德地图", "com.autonavi.minimap");
+        m.put("飞猪", "com.taobao.trip");
+        m.put("飞猪旅行", "com.taobao.trip");
+        m.put("饿了么", "me.ele");
+        m.put("12306", "com.MobileTicket");
+        m.put("铁路12306", "com.MobileTicket");
+        m.put("去哪儿", "com.Qunar");
+        m.put("去哪儿旅行", "com.Qunar");
+        CHINESE_APP_ALIASES = Collections.unmodifiableMap(m);
+    }
+
+    private static final String PAYMENT_BLOCKED_MSG =
+            "已拦截最终付款扣款点击（价格与页面信息可正常读取），如需付款请调用 handoff_human 交由机主本人确认";
 
     static String firstNonEmptyArg(JSONObject obj, String... keys) {
         if (obj == null || keys == null) return "";
@@ -24,9 +59,395 @@ public class BgVirtualDisplayManager {
         return "";
     }
 
-    public static JSONObject executeMobileOp(Context ctx, String op, JSONObject args) {
+    static String normalizeOp(String rawOp) {
+        if (rawOp == null) return "";
+        String low = rawOp.trim().toLowerCase(Locale.ROOT);
+        switch (low) {
+            case "open":
+            case "bg_open":
+                return "bg_open";
+            case "search":
+            case "bg_search":
+                return "bg_search";
+            case "snapshot":
+            case "bg_snapshot":
+                return "bg_snapshot";
+            case "act":
+            case "act_batch":
+            case "bg_act_batch":
+                return "bg_act_batch";
+            case "recipe":
+            case "bg_recipe":
+                return "bg_recipe";
+            case "handoff":
+            case "handoff_human":
+            case "bg_handoff_human":
+                return "bg_handoff_human";
+            case "close":
+            case "bg_close":
+                return "bg_close";
+            default:
+                return low;
+        }
+    }
+
+    static String resolveAliasCandidate(String rawAppName) {
+        if (rawAppName == null) return "";
+        String t = rawAppName.trim();
+        if (t.isEmpty()) return "";
+        String exact = CHINESE_APP_ALIASES.get(t);
+        if (exact != null) return exact;
+        String low = t.toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, String> e : CHINESE_APP_ALIASES.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(low)) return e.getValue();
+        }
+        return "";
+    }
+
+    /**
+     * 解析应用包名或中文应用名：含 '.' 视为包名直接返回；否则先校验常见中文别名是否在本机可启动，
+     * 再回退到本机已安装应用列表的精确/子串匹配。
+     */
+    public static String resolvePackageOrAppName(Context app, String rawAppOrPkg) {
+        if (rawAppOrPkg == null) return "";
+        String trimmed = rawAppOrPkg.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.contains(".")) {
+            return trimmed;
+        }
+        if (app == null) return "";
+        PackageManager pm = app.getPackageManager();
+        if (pm == null) return "";
+
+        Map<String, String> installed = DeviceAssetCard.getInstalledAppMap(app);
+        for (Map.Entry<String, String> e : installed.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(trimmed)) {
+                String p = e.getValue();
+                if (p != null && pm.getLaunchIntentForPackage(p) != null) {
+                    return p;
+                }
+            }
+        }
+
+        String aliasPkg = resolveAliasCandidate(trimmed);
+        if (!aliasPkg.isEmpty() && pm.getLaunchIntentForPackage(aliasPkg) != null) {
+            return aliasPkg;
+        }
+
+        Map.Entry<String, String> subHit = FastNluEngine.resolveAppMatch(installed, trimmed);
+        if (subHit != null && subHit.getValue() != null
+                && pm.getLaunchIntentForPackage(subHit.getValue()) != null) {
+            return subHit.getValue();
+        }
+
+        try {
+            String low = trimmed.toLowerCase(Locale.ROOT);
+            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+            for (ApplicationInfo ai : apps) {
+                if (ai == null || ai.packageName == null) continue;
+                if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                CharSequence labelCs = pm.getApplicationLabel(ai);
+                String label = labelCs != null ? labelCs.toString().trim() : "";
+                if (!label.isEmpty() && label.toLowerCase(Locale.ROOT).contains(low)) {
+                    return ai.packageName;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    /**
+     * 从全量快照节点构建紧凑去重的页面摘要（最多约 45 条有意义的文本/交互项及坐标）。
+     */
+    static JSONArray buildCompactPageDigest(JSONObject snap) {
+        JSONArray digest = new JSONArray();
+        if (snap == null) return digest;
+        JSONArray nodes = snap.optJSONArray("nodes");
+        if (nodes == null || nodes.length() == 0) return digest;
+
+        Set<String> seen = new LinkedHashSet<>();
+        for (int i = 0; i < nodes.length() && digest.length() < 45; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String text = n.optString("text", "").trim();
+            String desc = n.optString("desc", "").trim();
+            String id = n.optString("id", "").trim();
+            boolean click = n.optBoolean("click", false);
+            boolean edit = n.optBoolean("edit", false);
+            int cx = n.optInt("cx", -1);
+            int cy = n.optInt("cy", -1);
+
+            String label = !text.isEmpty() ? text : desc;
+            if (label.isEmpty() && edit) {
+                label = !id.isEmpty() ? ("输入框(" + id + ")") : "输入框";
+            } else if (!text.isEmpty() && !desc.isEmpty() && !desc.equals(text) && desc.length() <= 24) {
+                label = text + "/" + desc;
+            }
+            if (label.isEmpty()) continue;
+
+            String dedupKey = label + "|" + click + "|" + edit;
+            if (!seen.add(dedupKey)) continue;
+
+            StringBuilder sb = new StringBuilder(label);
+            if (edit) sb.append(" [输入]");
+            else if (click) sb.append(" [可点]");
+            if (cx >= 0 && cy >= 0) {
+                sb.append(" [").append(cx).append(",").append(cy).append("]");
+            }
+            digest.put(sb.toString());
+        }
+        return digest;
+    }
+
+    private static JSONArray buildConciseNodes(JSONObject snap, int maxCount) {
+        JSONArray out = new JSONArray();
+        if (snap == null) return out;
+        JSONArray nodes = snap.optJSONArray("nodes");
+        if (nodes == null) return out;
+        int limit = Math.min(maxCount, nodes.length());
+        for (int i = 0; i < limit; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            try {
+                JSONObject c = new JSONObject();
+                String text = n.optString("text", "").trim();
+                String desc = n.optString("desc", "").trim();
+                String id = n.optString("id", "").trim();
+                if (!text.isEmpty()) c.put("text", text);
+                if (!desc.isEmpty()) c.put("desc", desc);
+                if (!id.isEmpty()) c.put("id", id);
+                if (n.optBoolean("click", false)) c.put("click", true);
+                if (n.optBoolean("edit", false)) c.put("edit", true);
+                c.put("cx", n.optInt("cx", -1));
+                c.put("cy", n.optInt("cy", -1));
+                out.put(c);
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private static void attachSnapshotSummary(JSONObject target, JSONObject snap, String fallbackPkg) {
+        if (target == null || snap == null) return;
+        try {
+            String snapPkg = snap.optString("package", "").trim();
+            if (!snapPkg.isEmpty()) target.put("packageName", snapPkg);
+            else if (fallbackPkg != null && !fallbackPkg.isEmpty()) target.put("packageName", fallbackPkg);
+
+            String guardState = snap.optString("guardState", "normal");
+            target.put("guardState", guardState);
+            if (snap.has("guardReason")) target.put("guardReason", snap.optString("guardReason"));
+            target.put("loginOrCaptchaHint", snap.optBoolean("loginOrCaptchaHint", false));
+            target.put("hasPaymentButton", snap.optBoolean("hasPaymentButton", false));
+            target.put("nodeCount", snap.optInt("nodeCount", 0));
+            target.put("pageDigest", buildCompactPageDigest(snap));
+            target.put("nodes", buildConciseNodes(snap, 45));
+        } catch (Throwable ignored) {}
+    }
+
+    private static JSONObject waitAndAutoCleanBgPage(
+            ShellMindAccessibilityService svc,
+            int displayId,
+            String preferPkg,
+            JSONObject recipe,
+            PrivilegeExecutor.Mode mode,
+            int initialWaitMs
+    ) throws InterruptedException {
+        if (initialWaitMs > 0) {
+            Thread.sleep(initialWaitMs);
+        }
+        JSONObject snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
+        for (int r = 0; r < 5; r++) {
+            if (snap.optInt("nodeCount", 0) > 0 || "payment_blocked".equals(snap.optString("guardState"))) {
+                break;
+            }
+            Thread.sleep(350);
+            snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
+        }
+
+        if ("payment_blocked".equals(snap.optString("guardState"))) {
+            return snap;
+        }
+
+        int autoClicks = 0;
+        JSONArray ads = snap.optJSONArray("adCandidates");
+        if (ads != null && ads.length() > 0) {
+            for (int i = 0; i < Math.min(2, ads.length()) && autoClicks < 2; i++) {
+                JSONObject ad = ads.optJSONObject(i);
+                if (ad == null) continue;
+                String adText = ad.optString("text", ad.optString("desc", "")).trim();
+                if (ShellMindAccessibilityService.isPaymentConfirmText(adText)) continue;
+                int cx = ad.optInt("cx", -1);
+                int cy = ad.optInt("cy", -1);
+                if (cx >= 0 && cy >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, cx, cy)) {
+                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy);
+                    autoClicks++;
+                    Thread.sleep(450);
+                    snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
+                    if ("payment_blocked".equals(snap.optString("guardState"))) return snap;
+                }
+            }
+        }
+
+        JSONArray dismissHints = recipe != null ? recipe.optJSONArray("dismissHints") : null;
+        if (dismissHints != null && dismissHints.length() > 0) {
+            for (int h = 0; h < dismissHints.length() && autoClicks < 3; h++) {
+                String hint = dismissHints.optString(h, "").trim();
+                if (hint.isEmpty() || hint.length() > 6 || ShellMindAccessibilityService.isPaymentConfirmText(hint)) {
+                    continue;
+                }
+                JSONObject hitNode = findMatchingNode(snap.optJSONArray("nodes"), hint);
+                if (hitNode == null) continue;
+                boolean clicked = svc.clickNodeByTextOnDisplay(displayId, hint);
+                if (!clicked) {
+                    int cx = hitNode.optInt("cx", -1);
+                    int cy = hitNode.optInt("cy", -1);
+                    if (cx >= 0 && cy >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, cx, cy)) {
+                        PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy);
+                        clicked = true;
+                    }
+                }
+                if (clicked) {
+                    autoClicks++;
+                    Thread.sleep(450);
+                    snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
+                    if ("payment_blocked".equals(snap.optString("guardState"))) return snap;
+                }
+            }
+        }
+        return snap;
+    }
+
+    private static JSONObject findMatchingNode(JSONArray nodes, String hint) {
+        if (nodes == null || hint == null || hint.isEmpty()) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String text = n.optString("text", "").trim();
+            String desc = n.optString("desc", "").trim();
+            if (hint.length() == 1) {
+                if (hint.equals(text) || hint.equals(desc)) return n;
+            } else {
+                if (text.contains(hint) || desc.contains(hint)) return n;
+            }
+        }
+        return null;
+    }
+
+    private static JSONObject findSearchTriggerNode(JSONArray nodes) {
+        if (nodes == null) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            if (n.optBoolean("edit", false)) return n;
+        }
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String text = n.optString("text", "").trim();
+            String desc = n.optString("desc", "").trim();
+            String id = n.optString("id", "").toLowerCase(Locale.ROOT);
+            if (ShellMindAccessibilityService.isPaymentConfirmText(text)
+                    || ShellMindAccessibilityService.isPaymentConfirmText(desc)) {
+                continue;
+            }
+            if (text.contains("搜索") || text.equals("搜") || desc.contains("搜索")
+                    || id.contains("search")) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    private static JSONObject findExactClickableButton(JSONArray nodes, String targetText) {
+        if (nodes == null || targetText == null) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null || n.optBoolean("edit", false)) continue;
+            String text = n.optString("text", "").trim();
+            String desc = n.optString("desc", "").trim();
+            if (n.optBoolean("click", false) && (targetText.equals(text) || targetText.equals(desc))) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    private static String launchOnBgDisplay(
+            Context app,
+            PrivilegeExecutor.Mode mode,
+            int displayId,
+            String pkg,
+            String uri
+    ) {
+        if (uri != null && !uri.isEmpty()
+                && uri.indexOf('\n') < 0 && uri.indexOf('\r') < 0 && uri.indexOf('\0') < 0) {
+            String pkgFlag = (!pkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(pkg))
+                    ? (" -p " + PrivilegeExecutor.shQuote(pkg)) : "";
+            String cmd = "am start --user 0 --display " + displayId + pkgFlag
+                    + " -a android.intent.action.VIEW -d " + PrivilegeExecutor.shQuote(uri);
+            return PrivilegeExecutor.execute(mode, cmd);
+        }
+        if (!pkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(pkg)) {
+            String comp = pkg;
+            if (!pkg.contains("/") && app.getPackageManager() != null) {
+                Intent li = app.getPackageManager().getLaunchIntentForPackage(pkg);
+                if (li != null && li.getComponent() != null) {
+                    comp = li.getComponent().flattenToShortString();
+                }
+            }
+            String startArg = comp.contains("/")
+                    ? ("-n " + PrivilegeExecutor.shQuote(comp))
+                    : ("-p " + PrivilegeExecutor.shQuote(pkg)
+                            + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
+            String cmd = "am start --user 0 --display " + displayId + " " + startArg;
+            return PrivilegeExecutor.execute(mode, cmd);
+        }
+        return "Error: missing package or uri";
+    }
+
+    static JSONArray resolveActionSteps(JSONObject safeArgs) {
+        JSONArray steps = safeArgs.optJSONArray("steps");
+        if (steps == null) {
+            try {
+                String raw = safeArgs.optString("steps_json", "").trim();
+                if (!raw.isEmpty()) steps = new JSONArray(raw);
+            } catch (Throwable ignored) {}
+        }
+        if (steps != null && steps.length() > 0) {
+            return steps;
+        }
+        JSONArray synth = new JSONArray();
+        try {
+            String clickText = safeArgs.optString("click_text", "").trim();
+            if (!clickText.isEmpty()) {
+                synth.put(new JSONObject().put("op", "click_text").put("target", clickText));
+            }
+            String inputText = safeArgs.optString("input_text", "").trim();
+            if (!inputText.isEmpty()) {
+                synth.put(new JSONObject().put("op", "set_text").put("text", inputText));
+            }
+            String keyAction = safeArgs.optString("key_action", "").trim().toLowerCase(Locale.ROOT);
+            if (!keyAction.isEmpty()) {
+                if ("back".equals(keyAction)) {
+                    synth.put(new JSONObject().put("op", "back"));
+                } else if ("enter".equals(keyAction)) {
+                    synth.put(new JSONObject().put("op", "enter"));
+                } else if ("scroll_down".equals(keyAction)) {
+                    synth.put(new JSONObject().put("op", "swipe")
+                            .put("x1", 360).put("y1", 1200).put("x2", 360).put("y2", 420).put("ms", 350));
+                } else if ("scroll_up".equals(keyAction)) {
+                    synth.put(new JSONObject().put("op", "swipe")
+                            .put("x1", 360).put("y1", 420).put("x2", 360).put("y2", 1200).put("ms", 350));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return synth;
+    }
+
+    public static JSONObject executeMobileOp(Context ctx, String rawOp, JSONObject args) {
         JSONObject out = new JSONObject();
-        if (ctx == null || op == null) {
+        String op = normalizeOp(rawOp);
+        if (ctx == null || op.isEmpty()) {
             try { out.put("ok", false).put("error", "invalid_args"); } catch (Throwable ignored) {}
             return out;
         }
@@ -34,7 +455,20 @@ public class BgVirtualDisplayManager {
         JSONObject safeArgs = args != null ? args : new JSONObject();
 
         try {
-            if ("bg_open".equals(op)) {
+            if ("bg_open".equals(op) || "bg_search".equals(op)) {
+                boolean isSearch = "bg_search".equals(op);
+                String rawApp = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app");
+                String pkg = resolvePackageOrAppName(app, rawApp);
+                String query = firstNonEmptyArg(safeArgs, "query", "keyword", "text", "q");
+                String uri = safeArgs.optString("uri", "").trim();
+
+                if ((pkg.isEmpty() || !PrivilegeExecutor.isValidPackageOrComponent(pkg)) && uri.isEmpty()) {
+                    out.put("ok", false);
+                    out.put("error", "app_not_found");
+                    out.put("message", "未在本机找到应用: " + rawApp);
+                    return out;
+                }
+
                 int w = safeArgs.optInt("width", 720);
                 int h = safeArgs.optInt("height", 1600);
                 int dpi = safeArgs.optInt("dpi", 320);
@@ -47,38 +481,101 @@ public class BgVirtualDisplayManager {
                     return out;
                 }
 
-                String pkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName");
-                String uri = safeArgs.optString("uri", "").trim();
-                String launchOut = "";
-                PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
-                if (!uri.isEmpty() && uri.indexOf('\n') < 0 && uri.indexOf('\r') < 0 && uri.indexOf('\0') < 0) {
-                    String pkgFlag = (!pkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(pkg))
-                            ? (" -p " + PrivilegeExecutor.shQuote(pkg)) : "";
-                    String cmd = "am start --user 0 --display " + displayId + pkgFlag
-                            + " -a android.intent.action.VIEW -d " + PrivilegeExecutor.shQuote(uri);
-                    launchOut = PrivilegeExecutor.execute(mode, cmd);
-                } else if (!pkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(pkg)) {
-                    String comp = pkg;
-                    if (!pkg.contains("/")) {
-                        Intent li = app.getPackageManager().getLaunchIntentForPackage(pkg);
-                        if (li != null && li.getComponent() != null) {
-                            comp = li.getComponent().flattenToShortString();
-                        }
+                JSONObject recipe = !pkg.isEmpty() ? AppRecipeVault.getRecipe(app, pkg) : null;
+                boolean launchedViaSearchUri = false;
+                if (!uri.isEmpty()) {
+                    if (!query.isEmpty() && (uri.contains("{query}") || uri.contains("%s"))) {
+                        uri = AppRecipeVault.renderEntryUri(uri, query);
+                        launchedViaSearchUri = !uri.isEmpty();
                     }
-                    String startArg = comp.contains("/")
-                            ? ("-n " + PrivilegeExecutor.shQuote(comp))
-                            : ("-p " + PrivilegeExecutor.shQuote(pkg) + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
-                    String cmd = "am start --user 0 --display " + displayId + " " + startArg;
-                    launchOut = PrivilegeExecutor.execute(mode, cmd);
+                } else if (recipe != null && !query.isEmpty()) {
+                    String tpl = recipe.optString("entryUriTemplate", "").trim();
+                    if (!tpl.isEmpty()) {
+                        uri = AppRecipeVault.renderEntryUri(tpl, query);
+                        launchedViaSearchUri = !uri.isEmpty();
+                    }
                 }
-                Thread.sleep(750);
-                out.put("ok", !launchOut.contains("Error") && !launchOut.contains("Exception"));
+
+                PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
+                String launchOut = launchOnBgDisplay(app, mode, displayId, pkg, uri);
+                boolean launchOk = !launchOut.contains("Error") && !launchOut.contains("Exception");
+                out.put("ok", launchOk);
                 out.put("virtualDisplayReady", true);
                 out.put("displayId", displayId);
                 out.put("packageName", pkg);
                 out.put("launchOutput", launchOut);
-                JSONObject recipe = !pkg.isEmpty() ? AppRecipeVault.getRecipe(app, pkg) : null;
                 if (recipe != null) out.put("recipe", recipe);
+
+                if (launchOk) {
+                    final String finalPkg = pkg;
+                    final String finalQuery = query;
+                    final boolean needUiSearch = isSearch && !finalQuery.isEmpty() && !launchedViaSearchUri;
+                    JSONObject snap = PrivilegeSeedManager.withAccessibilityPulse(app, 2500, svc -> {
+                        JSONObject firstSnap = waitAndAutoCleanBgPage(svc, displayId, finalPkg, recipe, mode, 700);
+                        if (!needUiSearch || "payment_blocked".equals(firstSnap.optString("guardState"))) {
+                            return firstSnap;
+                        }
+
+                        JSONArray nodes = firstSnap.optJSONArray("nodes");
+                        boolean hasEditable = false;
+                        if (nodes != null) {
+                            for (int i = 0; i < nodes.length(); i++) {
+                                JSONObject n = nodes.optJSONObject(i);
+                                if (n != null && n.optBoolean("edit", false)) {
+                                    hasEditable = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hasEditable) {
+                            JSONObject trigger = findSearchTriggerNode(nodes);
+                            if (trigger != null) {
+                                int tx = trigger.optInt("cx", -1);
+                                int ty = trigger.optInt("cy", -1);
+                                if (tx >= 0 && ty >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, tx, ty)) {
+                                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    Thread.sleep(500);
+                                }
+                            } else if (svc.clickNodeByTextOnDisplay(displayId, "搜索")) {
+                                Thread.sleep(500);
+                            }
+                        }
+
+                        boolean typed = svc.inputTextOnDisplay(displayId, finalQuery);
+                        if (!typed) {
+                            JSONObject midSnap = svc.dumpDisplaySnapshotJson(displayId, finalPkg, 45);
+                            JSONObject trigger = findSearchTriggerNode(midSnap.optJSONArray("nodes"));
+                            if (trigger != null && trigger.optBoolean("edit", false)) {
+                                int tx = trigger.optInt("cx", -1);
+                                int ty = trigger.optInt("cy", -1);
+                                if (tx >= 0 && ty >= 0) {
+                                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    Thread.sleep(250);
+                                    typed = svc.inputTextOnDisplay(displayId, finalQuery);
+                                }
+                            }
+                        }
+                        Thread.sleep(250);
+
+                        JSONObject afterInputSnap = svc.dumpDisplaySnapshotJson(displayId, finalPkg, 35);
+                        JSONObject submitBtn = findExactClickableButton(afterInputSnap.optJSONArray("nodes"), "搜索");
+                        boolean submitted = false;
+                        if (submitBtn != null) {
+                            int bx = submitBtn.optInt("cx", -1);
+                            int by = submitBtn.optInt("cy", -1);
+                            if (bx >= 0 && by >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, bx, by)) {
+                                PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + bx + " " + by);
+                                submitted = true;
+                            }
+                        }
+                        if (!submitted && !svc.clickNodeByTextOnDisplay(displayId, "搜索")) {
+                            PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 66");
+                        }
+                        return waitAndAutoCleanBgPage(svc, displayId, finalPkg, recipe, mode, 1400);
+                    });
+                    attachSnapshotSummary(out, snap, pkg);
+                    if (isSearch && !query.isEmpty()) out.put("query", query);
+                }
                 return out;
             }
 
@@ -88,20 +585,18 @@ public class BgVirtualDisplayManager {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                final String preferPkg = firstNonEmptyArg(safeArgs, "prefer_pkg", "package", "packageName");
+                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
+                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
                 int maxNodes = safeArgs.optInt("max_nodes", 70);
                 boolean includeImage = safeArgs.optBoolean("include_image", false);
 
-                JSONObject tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1000,
+                JSONObject tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1200,
                         svc -> svc.dumpDisplaySnapshotJson(displayId, preferPkg, maxNodes));
                 String guardState = tree.optString("guardState", "normal");
 
                 out.put("ok", true);
                 out.put("displayId", displayId);
-                out.put("packageName", tree.optString("package", preferPkg));
-                out.put("guardState", guardState);
-                if (tree.has("guardReason")) out.put("guardReason", tree.optString("guardReason"));
-                out.put("adCandidates", tree.optJSONArray("adCandidates"));
+                attachSnapshotSummary(out, tree, preferPkg);
                 out.put("uiTree", tree);
 
                 if (includeImage && !"payment_blocked".equals(guardState)) {
@@ -119,64 +614,73 @@ public class BgVirtualDisplayManager {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                final String preferPkg = firstNonEmptyArg(safeArgs, "prefer_pkg", "package", "packageName");
-                JSONArray steps = safeArgs.optJSONArray("steps");
-                if (steps == null) {
-                    steps = new JSONArray(safeArgs.optString("steps_json", "[]"));
-                }
+                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
+                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
+                final JSONArray finalSteps = resolveActionSteps(safeArgs);
+                final JSONObject recipe = !preferPkg.isEmpty() ? AppRecipeVault.getRecipe(app, preferPkg) : null;
 
-                final JSONArray finalSteps = steps;
                 PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
-                JSONObject actResult = PrivilegeSeedManager.withAccessibilityPulse(app, 1100, svc -> {
+                JSONObject actResult = PrivilegeSeedManager.withAccessibilityPulse(app, 1600, svc -> {
                     JSONObject res = new JSONObject();
-                    JSONObject pre = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 12);
-                    String guard = pre.optString("guardState", "normal");
-                    if (!"normal".equals(guard)) {
-                        res.put("ok", false);
-                        res.put("guardState", guard);
-                        res.put("guardReason", pre.optString("guardReason", "安全状态拦截"));
-                        res.put("message", "payment_blocked".equals(guard)
-                                ? "检测到支付/密码界面，已物理冻结点击"
-                                : "检测到滑块或登录验证，请先调用 bg_handoff_human 请机主顺手处理");
-                        return res;
-                    }
-
                     StringBuilder log = new StringBuilder();
                     int limit = Math.min(8, finalSteps.length());
                     for (int i = 0; i < limit; i++) {
                         JSONObject st = finalSteps.optJSONObject(i);
                         if (st == null) continue;
-                        String actOp = st.optString("op", "");
+                        String actOp = st.optString("op", "").trim().toLowerCase(Locale.ROOT);
                         boolean stepOk = false;
 
-                        JSONObject midGuardCheck = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 6);
+                        JSONObject midGuardCheck = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 8);
                         String midGuard = midGuardCheck.optString("guardState", "normal");
-                        if (!"normal".equals(midGuard)) {
+                        if ("payment_blocked".equals(midGuard) && !"back".equals(actOp)) {
                             res.put("ok", false);
-                            res.put("guardState", midGuard);
-                            res.put("guardReason", midGuardCheck.optString("guardReason"));
+                            res.put("guardState", "payment_blocked");
+                            res.put("guardReason", midGuardCheck.optString("guardReason", "支付/密码界面安全冻结"));
+                            res.put("message", PAYMENT_BLOCKED_MSG);
                             res.put("log", log.toString());
+                            attachSnapshotSummary(res, midGuardCheck, preferPkg);
                             return res;
                         }
 
                         if ("click_text".equals(actOp)) {
-                            stepOk = svc.clickNodeByTextOnDisplay(displayId, st.optString("target"));
+                            String target = st.optString("target", "");
+                            if (ShellMindAccessibilityService.isPaymentConfirmText(target)) {
+                                res.put("ok", false);
+                                res.put("guardState", "payment_blocked");
+                                res.put("message", PAYMENT_BLOCKED_MSG);
+                                res.put("log", log.toString());
+                                attachSnapshotSummary(res, midGuardCheck, preferPkg);
+                                return res;
+                            }
+                            stepOk = svc.clickNodeByTextOnDisplay(displayId, target);
                         } else if ("tap_xy".equals(actOp) || "click_xy".equals(actOp)) {
                             int x = st.optInt("x", -1);
                             int y = st.optInt("y", -1);
                             if (x >= 0 && y >= 0) {
+                                if (svc.isPointOnPaymentConfirmButton(displayId, x, y)) {
+                                    res.put("ok", false);
+                                    res.put("guardState", "payment_blocked");
+                                    res.put("message", PAYMENT_BLOCKED_MSG);
+                                    res.put("log", log.toString());
+                                    attachSnapshotSummary(res, midGuardCheck, preferPkg);
+                                    return res;
+                                }
                                 String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + x + " " + y);
                                 stepOk = !r.contains("失败") && !r.contains("Error");
                             }
-                        } else if ("swipe".equals(actOp)) {
-                            int x1 = st.optInt("x1", 360), y1 = st.optInt("y1", 1100);
-                            int x2 = st.optInt("x2", 360), y2 = st.optInt("y2", 420);
-                            int ms = Math.min(1800, Math.max(120, st.optInt("ms", 320)));
+                        } else if ("swipe".equals(actOp) || "scroll_down".equals(actOp) || "scroll_up".equals(actOp)) {
+                            boolean isUp = "scroll_up".equals(actOp);
+                            int x1 = st.optInt("x1", 360), y1 = st.optInt("y1", isUp ? 420 : 1200);
+                            int x2 = st.optInt("x2", 360), y2 = st.optInt("y2", isUp ? 1200 : 420);
+                            int ms = Math.min(1800, Math.max(120, st.optInt("ms", 340)));
                             String r = PrivilegeExecutor.execute(mode,
                                     "input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
                             stepOk = !r.contains("失败") && !r.contains("Error");
-                        } else if ("set_text".equals(actOp) || "paste_text".equals(actOp)) {
+                        } else if ("set_text".equals(actOp) || "paste_text".equals(actOp) || "input_text".equals(actOp)) {
                             stepOk = svc.inputTextOnDisplay(displayId, st.optString("text", st.optString("target", "")));
+                        } else if ("enter".equals(actOp)) {
+                            String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 66");
+                            stepOk = !r.contains("失败") && !r.contains("Error");
                         } else if ("back".equals(actOp)) {
                             String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 4");
                             stepOk = !r.contains("失败") && !r.contains("Error");
@@ -188,23 +692,34 @@ public class BgVirtualDisplayManager {
                                 .append(stepOk ? "OK" : "MISS").append('\n');
                         Thread.sleep(240);
                     }
+                    JSONObject postSnap = waitAndAutoCleanBgPage(svc, displayId, preferPkg, recipe, mode, 350);
                     res.put("ok", true);
                     res.put("displayId", displayId);
-                    res.put("guardState", "normal");
                     res.put("log", log.toString());
+                    attachSnapshotSummary(res, postSnap, preferPkg);
                     return res;
                 });
                 return actResult;
             }
 
             if ("bg_recipe".equals(op)) {
-                String targetPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "recipeId");
+                String rawPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app", "recipeId");
+                String targetPkg = (!rawPkg.isEmpty() && !rawPkg.startsWith("recipe_"))
+                        ? resolvePackageOrAppName(app, rawPkg) : rawPkg;
+                if (targetPkg.isEmpty()) targetPkg = rawPkg;
+
                 String defaultAction = safeArgs.has("recipe") ? "save" : (!targetPkg.isEmpty() ? "get" : "list");
                 String action = safeArgs.optString("action", defaultAction);
                 if (action.trim().isEmpty()) action = defaultAction;
                 if ("save".equalsIgnoreCase(action)) {
-                    JSONObject saved = AppRecipeVault.saveRecipe(app, safeArgs.optJSONObject("recipe") != null
-                            ? safeArgs.optJSONObject("recipe") : safeArgs);
+                    JSONObject rawRecipe = safeArgs.optJSONObject("recipe") != null
+                            ? new JSONObject(safeArgs.optJSONObject("recipe").toString())
+                            : new JSONObject(safeArgs.toString());
+                    if (!targetPkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(targetPkg)
+                            && rawRecipe.optString("pkg", "").trim().isEmpty()) {
+                        rawRecipe.put("pkg", targetPkg);
+                    }
+                    JSONObject saved = AppRecipeVault.saveRecipe(app, rawRecipe);
                     out.put("ok", saved != null);
                     if (saved != null) out.put("recipe", saved);
                 } else if ("get".equalsIgnoreCase(action)) {
@@ -219,8 +734,9 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_handoff_human".equals(op)) {
-                String pkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName");
-                String reason = safeArgs.optString("reason", "遇到登录或验证界面，请顺手操作一下").trim();
+                String rawPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app");
+                String pkg = resolvePackageOrAppName(app, rawPkg);
+                String reason = safeArgs.optString("reason", "遇到登录、验证或最终确认支付界面，请顺手操作一下").trim();
                 if (PrivilegeSeedManager.hasWriteSecureSettings(app)) {
                     PrivilegeSeedManager.putGlobal(app, "enable_freeform_support", "1");
                 }
@@ -241,7 +757,7 @@ public class BgVirtualDisplayManager {
                 return out;
             }
 
-            out.put("ok", false).put("error", "unsupported_op: " + op);
+            out.put("ok", false).put("error", "unsupported_op: " + rawOp);
         } catch (Throwable t) {
             try { out.put("ok", false).put("error", t.getMessage()); } catch (Throwable ignored) {}
         }

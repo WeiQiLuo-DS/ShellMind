@@ -18,12 +18,14 @@ import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -74,9 +76,31 @@ public class LubanRemoteClient {
     }
 
     static boolean isPrivateLanOrLoopbackHost(String host) {
+        return isLocalOrVirtualLanHost(host);
+    }
+
+    static boolean isLocalOrVirtualLanHost(String host) {
         if (host == null) return false;
         String h = host.trim().toLowerCase(java.util.Locale.ROOT);
+        if (h.isEmpty()) return false;
+        if (h.startsWith("[") && h.endsWith("]") && h.length() > 2) {
+            h = h.substring(1, h.length() - 1);
+        }
+        int zoneIdx = h.indexOf('%');
+        if (zoneIdx > 0) {
+            h = h.substring(0, zoneIdx);
+        }
+        if (h.endsWith(".")) {
+            h = h.substring(0, h.length() - 1);
+        }
         if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h)) return true;
+        if (h.contains(":")) {
+            return "::1".equals(h) || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:");
+        }
+        if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home")
+                || h.endsWith(".internal") || h.endsWith(".ts.net")) {
+            return true;
+        }
         String[] parts = h.split("\\.");
         if (parts.length != 4) return false;
         try {
@@ -85,9 +109,11 @@ public class LubanRemoteClient {
             int c = Integer.parseInt(parts[2]);
             int d = Integer.parseInt(parts[3]);
             if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
-            if (a == 127 || a == 10) return true;
+            if (a == 127 || a == 10 || a == 25 || a == 26) return true;
             if (a == 192 && b == 168) return true;
             if (a == 172 && b >= 16 && b <= 31) return true;
+            if (a == 100 && b >= 64 && b <= 127) return true;
+            if (a == 169 && b == 254) return true;
         } catch (NumberFormatException ignored) {
             return false;
         }
@@ -107,7 +133,7 @@ public class LubanRemoteClient {
                 Matcher m = IPV4_PATTERN.matcher(trimmed);
                 if (m.find()) {
                     String ip = m.group(1);
-                    if (!"0.0.0.0".equals(ip) && isPrivateLanOrLoopbackHost(ip)) {
+                    if (!"0.0.0.0".equals(ip) && isLocalOrVirtualLanHost(ip)) {
                         ips.add(ip);
                     }
                 }
@@ -147,33 +173,43 @@ public class LubanRemoteClient {
     public static String discoverDesktopLubanUrl(Context ctx) {
         if (ctx == null) return "未找到有效上下文";
         Set<String> candidateBases = new LinkedHashSet<>();
+        Set<String> explicitSavedBases = new LinkedHashSet<>();
         String saved = trimSlash(ConfigManager.getLubanUrl(ctx));
-        if (!saved.isEmpty()) candidateBases.add(saved);
+        if (!saved.isEmpty()) {
+            candidateBases.add(saved);
+            explicitSavedBases.add(saved);
+        }
 
         String savedCandidates = ConfigManager.getLubanCandidates(ctx);
         if (!savedCandidates.isEmpty()) {
             for (String u : savedCandidates.split(",")) {
                 String clean = trimSlash(u.trim());
-                if (!clean.isEmpty()) candidateBases.add(clean);
+                if (!clean.isEmpty()) {
+                    candidateBases.add(clean);
+                    explicitSavedBases.add(clean);
+                }
             }
         }
 
-        // 1. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（重点针对手机开热点给电脑）
+        // 1. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（优先 via uid=2000 突破非 root 应用对 ip neigh 的权限限制）
         String arpProc = readFileTextQuietly("/proc/net/arp");
-        String ipNeighOut = ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", "ip neigh 2>/dev/null"}, 3);
+        PrivilegeExecutor.Mode m = PrivilegeExecutor.detectBestMode();
+        String ipNeighOut = (m == PrivilegeExecutor.Mode.SHIZUKU || m == PrivilegeExecutor.Mode.ROOT)
+                ? PrivilegeExecutor.execute(m, "ip neigh 2>/dev/null")
+                : ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", "ip neigh 2>/dev/null"}, 2);
         List<String> neighborIps = parseNeighborIpsFromArpAndIpNeigh(arpProc, ipNeighOut);
         for (String ip : neighborIps) {
             candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
         }
 
-        // 2. USB adb reverse 默认回环地址 + 当前局域网同网段常用探测
+        // 2. USB adb reverse 默认回环地址 + 当前局域网/热点全网段分层探测
         candidateBases.add("http://127.0.0.1:" + DEFAULT_PORT + "/api/workbench-v2");
-        List<String> subnetIps = enumerateLocalSubnetCandidates(64);
+        List<String> subnetIps = enumerateLocalSubnetCandidates(260);
         for (String ip : subnetIps) {
             candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
         }
 
-        String winner = probeFirstReachableBase(new ArrayList<>(candidateBases));
+        String winner = probeFirstReachableBase(new ArrayList<>(candidateBases), explicitSavedBases);
         if (winner != null && !winner.isEmpty()) {
             ConfigManager.saveLubanPairing(ctx, winner, null, null);
             startOrEnsureMobileWorkerLoop(ctx);
@@ -183,21 +219,34 @@ public class LubanRemoteClient {
     }
 
     private static String probeFirstReachableBase(List<String> bases) {
-        if (bases.isEmpty()) return null;
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(24, bases.size()));
-        List<Future<String>> futures = new ArrayList<>();
+        return probeFirstReachableBase(bases, Collections.emptySet());
+    }
+
+    private static String probeFirstReachableBase(List<String> bases, Set<String> explicitSavedBases) {
+        if (bases == null || bases.isEmpty()) return null;
+        int poolSize = Math.max(1, Math.min(36, bases.size()));
+        ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+        CompletionService<String> ecs = new ExecutorCompletionService<>(pool);
         try {
             for (final String base : bases) {
-                futures.add(pool.submit((Callable<String>) () -> checkLubanPingOrState(base) ? base : null));
+                final boolean allowAny = explicitSavedBases != null && explicitSavedBases.contains(base);
+                ecs.submit(() -> checkLubanPingOrState(base, allowAny) ? base : null);
             }
-            long deadline = System.currentTimeMillis() + 3200;
-            for (Future<String> f : futures) {
-                long remain = Math.max(50, deadline - System.currentTimeMillis());
+            long deadline = System.currentTimeMillis() + 3500L;
+            int remaining = bases.size();
+            while (remaining > 0) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) break;
+                Future<String> f = ecs.poll(remain, TimeUnit.MILLISECONDS);
+                if (f == null) break;
+                remaining--;
                 try {
-                    String hit = f.get(remain, TimeUnit.MILLISECONDS);
+                    String hit = f.get();
                     if (hit != null) return hit;
                 } catch (Throwable ignored) {}
             }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         } finally {
             pool.shutdownNow();
         }
@@ -205,61 +254,96 @@ public class LubanRemoteClient {
     }
 
     private static boolean checkLubanPingOrState(String base) {
-        for (String path : new String[]{"/remote/ping", "/remote/state?sinceSeq=0"}) {
-            HttpURLConnection conn = null;
-            try {
-                URL u = new URL(base + path);
-                String host = u.getHost();
-                if (!isPrivateLanOrLoopbackHost(host)) return false;
-                conn = (HttpURLConnection) u.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(420);
-                conn.setReadTimeout(600);
-                int code = conn.getResponseCode();
-                if (code == 200) {
-                    String body = readStream(conn.getInputStream());
-                    if (body.contains("dsh-luban") || body.contains("seq") || body.contains("contractVersion")) {
-                        return true;
-                    }
-                } else if (code == 401 || code == 403) {
-                    return true;
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
+        return checkLubanPingOrState(base, false);
+    }
+
+    private static boolean checkLubanPingOrState(String base, boolean allowAnyExplicitUrl) {
+        int pingCode = probeSingleEndpoint(base + "/remote/ping", allowAnyExplicitUrl);
+        if (pingCode == 200 || pingCode == 401 || pingCode == 403) {
+            return true;
+        }
+        // Only fall back to /remote/state when /remote/ping explicitly returned 404 (never double-wait on timeout)
+        if (pingCode == 404) {
+            int stateCode = probeSingleEndpoint(base + "/remote/state?sinceSeq=0", allowAnyExplicitUrl);
+            return stateCode == 200 || stateCode == 401 || stateCode == 403;
         }
         return false;
     }
 
+    private static int probeSingleEndpoint(String urlStr, boolean allowAnyExplicitUrl) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL(urlStr);
+            String proto = u.getProtocol();
+            if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+                return -1;
+            }
+            String host = u.getHost();
+            if (!allowAnyExplicitUrl && !isLocalOrVirtualLanHost(host)) {
+                return -1;
+            }
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(320);
+            conn.setReadTimeout(450);
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                String body = readStream(conn.getInputStream());
+                if (body.contains("dsh-luban") || body.contains("seq") || body.contains("contractVersion")) {
+                    return 200;
+                }
+                return -1;
+            }
+            return code;
+        } catch (Throwable ignored) {
+            return -1;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private static List<String> enumerateLocalSubnetCandidates(int cap) {
-        List<String> out = new ArrayList<>();
+        Set<String> out = new LinkedHashSet<>();
+        List<String[]> subnets = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements() && out.size() < cap) {
+            while (ifaces != null && ifaces.hasMoreElements()) {
                 NetworkInterface nif = ifaces.nextElement();
                 if (!nif.isUp() || nif.isLoopback()) continue;
                 Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs.hasMoreElements() && out.size() < cap) {
+                while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
                     if (!(addr instanceof Inet4Address)) continue;
                     String ip = addr.getHostAddress();
-                    if (!isPrivateLanOrLoopbackHost(ip)) continue;
+                    if (!isLocalOrVirtualLanHost(ip)) continue;
                     int lastDot = ip.lastIndexOf('.');
                     if (lastDot <= 0) continue;
-                    String prefix = ip.substring(0, lastDot + 1);
-                    String selfLast = ip.substring(lastDot + 1);
-                    // 先扫常见网关/电脑分配前段 IP (1~30, 100~135)
-                    for (int h = 1; h <= 25 && out.size() < cap; h++) {
-                        if (!String.valueOf(h).equals(selfLast)) out.add(prefix + h);
-                    }
-                    for (int h = 100; h <= 140 && out.size() < cap; h++) {
-                        if (!String.valueOf(h).equals(selfLast)) out.add(prefix + h);
-                    }
+                    subnets.add(new String[]{ip.substring(0, lastDot + 1), ip.substring(lastDot + 1)});
                 }
             }
         } catch (Throwable ignored) {}
-        return out;
+
+        // Pass 1: priority hosts (1..30, 100..145) across active interfaces
+        for (String[] sn : subnets) {
+            if (out.size() >= cap) break;
+            emitRange(out, sn[0], sn[1], 1, 30, cap);
+            emitRange(out, sn[0], sn[1], 100, 145, cap);
+        }
+        // Pass 2: remaining hosts (31..99, 146..254) so 100% of .1..254 DHCP leases are covered
+        for (String[] sn : subnets) {
+            if (out.size() >= cap) break;
+            emitRange(out, sn[0], sn[1], 31, 99, cap);
+            emitRange(out, sn[0], sn[1], 146, 254, cap);
+        }
+        return new ArrayList<>(out);
+    }
+
+    private static void emitRange(Set<String> out, String prefix, String selfLast, int start, int end, int cap) {
+        for (int h = start; h <= end && out.size() < cap; h++) {
+            if (!String.valueOf(h).equals(selfLast)) {
+                out.add(prefix + h);
+            }
+        }
     }
 
     public static ProbeStatus probeAndFetchState(Context ctx, boolean resetSeq) {
@@ -323,21 +407,12 @@ public class LubanRemoteClient {
     }
 
     static String inferRequestedTier(String prompt, boolean escalateToMainBrain) {
-        if (escalateToMainBrain) return "l3_main";
-        String p = prompt == null ? "" : prompt;
-        String[] keywords = new String[]{
-                "美团", "携程", "小红书", "闲鱼", "拼多多", "淘宝", "京东",
-                "大众点评", "飞猪", "小程序", "后台查", "去App", "查价格", "查房态", "券后价"
-        };
-        for (String kw : keywords) {
-            if (p.contains(kw)) return "errand_no_qa";
-        }
-        return "auto";
+        return escalateToMainBrain ? "l3_main" : "auto";
     }
 
     public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
         String tier = inferRequestedTier(prompt, escalateToMainBrain);
-        return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, escalateToMainBrain, null);
+        return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, false, null);
     }
 
     private static DelegateResult sendContractCommandInternal(

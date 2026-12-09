@@ -36,7 +36,7 @@ public class AppRecipeVault {
 
     static JSONObject parseAndValidateRecipe(JSONObject raw) {
         if (raw == null) return null;
-        String pkg = raw.optString("pkg", raw.optString("package", "")).trim();
+        String pkg = raw.optString("pkg", raw.optString("package", raw.optString("packageName", ""))).trim();
         if (pkg.isEmpty() || !PrivilegeExecutor.isValidPackageOrComponent(pkg)) {
             return null;
         }
@@ -109,5 +109,21 @@ public class AppRecipeVault {
             } catch (Throwable ignored) {}
         }
         return arr;
+    }
+
+    public static String renderEntryUri(String template, String query) {
+        if (template == null) return "";
+        String cleanTpl = template.trim();
+        if (cleanTpl.isEmpty()) return "";
+        String q = query != null ? query.trim() : "";
+        String encoded = "";
+        if (!q.isEmpty()) {
+            try {
+                encoded = java.net.URLEncoder.encode(q, "UTF-8").replace("+", "%20");
+            } catch (Throwable ignored) {
+                encoded = q;
+            }
+        }
+        return cleanTpl.replace("{query}", encoded).replace("%s", encoded).trim();
     }
 }

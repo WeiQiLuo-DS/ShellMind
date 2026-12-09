@@ -152,8 +152,11 @@ public class ShellMindCoreTest {
     @Test
     public void accessibilityGuardAndAdSkipClassification() {
         assertEquals("payment_blocked", ShellMindAccessibilityService.classifyGuardState(true, "普通文本"));
-        assertEquals("payment_blocked", ShellMindAccessibilityService.classifyGuardState(false, "立即支付 ¥199"));
-        assertEquals("captcha_or_login", ShellMindAccessibilityService.classifyGuardState(false, "请完成拖动滑块验证"));
+        assertEquals("payment_blocked", ShellMindAccessibilityService.classifyGuardState(false, "请输入支付密码"));
+        assertEquals("normal", ShellMindAccessibilityService.classifyGuardState(false, "立即支付 ¥199"));
+        assertTrue(ShellMindAccessibilityService.isPaymentConfirmText("立即支付 ¥199"));
+        assertEquals("normal", ShellMindAccessibilityService.classifyGuardState(false, "请完成拖动滑块验证"));
+        assertTrue(ShellMindAccessibilityService.isCaptchaOrLoginText("请完成拖动滑块验证"));
         assertEquals("normal", ShellMindAccessibilityService.classifyGuardState(false, "酒店房型价格详情"));
 
         assertTrue(ShellMindAccessibilityService.isAdSkipCandidate("跳过 3s", "", "", true));
@@ -206,7 +209,7 @@ public class ShellMindCoreTest {
                 LubanRemoteClient.normalizeLubanBaseUrl("http://192.168.1.8:8952/api/workbench-v2/remote/"));
         assertEquals("http://10.0.0.2:8952/api/workbench-v2",
                 LubanRemoteClient.normalizeLubanBaseUrl("http://10.0.0.2:8952/api/workbench-v2/remote"));
-        assertEquals("errand_no_qa", LubanRemoteClient.inferRequestedTier("帮我去美团查价格", false));
+        assertEquals("auto", LubanRemoteClient.inferRequestedTier("帮我去美团查价格", false));
         assertEquals("l3_main", LubanRemoteClient.inferRequestedTier("查房态", true));
         assertEquals("auto", LubanRemoteClient.inferRequestedTier("今天天气怎么样", false));
 
@@ -233,5 +236,114 @@ public class ShellMindCoreTest {
         assertTrue(FastNluEngine.scanTags("退出隐身模式").contains("RESTORE_DEV"));
         assertTrue(FastNluEngine.scanTags("恢复开发者选项").contains("RESTORE_DEV"));
         assertTrue(FastNluEngine.scanTags("打开USB调试").contains("RESTORE_DEV"));
+    }
+
+    @Test
+    public void fastNluDoesNotHijackQuestionsOrLookups() {
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("为什么开启防检测隐身模式后连不上电脑？"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("抖音怎么设置默认静音？"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("去美团查一下温泉今晚多少钱"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("帮我看看 https://xhslink.com/o/1Y8Nd8iSlVT"));
+        assertFalse(FastNluEngine.shouldBypassLocalReflex("退出隐身模式"));
+        assertTrue(FastNluEngine.scanTags("退出隐身模式").contains("RESTORE_DEV"));
+
+        // Portal search only matches explicit foreground commands without lookup/price words
+        assertNull(FastNluEngine.matchForegroundPortalSearch("去美团查一下温泉今晚多少钱"));
+        assertNull(FastNluEngine.matchForegroundPortalSearch("美团搜温泉"));
+        String[] explicit = FastNluEngine.matchForegroundPortalSearch("打开美团搜索温泉");
+        assertNotNull(explicit);
+        assertEquals("美团", explicit[0]);
+        assertEquals("温泉", explicit[1]);
+
+        // Long-term preference statements must not be swallowed into 24h PocketLedger
+        assertTrue(FastNluEngine.isLongTermPreferenceStatement("记一下以后我不喜欢住一楼"));
+        assertFalse(FastNluEngine.isLongTermPreferenceStatement("记一下取件码 5-2-1088"));
+
+        // Learned route matching must be anchored (no substring hijack)
+        assertTrue(FastNluEngine.isLearnedRouteMatch("打开支付宝乘车码", "支付宝乘车码"));
+        assertFalse(FastNluEngine.isLearnedRouteMatch("为什么支付宝乘车码打不开", "支付宝乘车码"));
+    }
+
+    @Test
+    public void shareLinkExtractorAndHtmlSummary() {
+        String extracted = ShareLinkResolver.extractFirstUrl("推荐 https://xhslink.com/o/1Y8Nd8iSlVT 【小红书】");
+        assertEquals("https://xhslink.com/o/1Y8Nd8iSlVT", extracted);
+
+        String punctStripped = ShareLinkResolver.extractFirstUrl("看这个链接：https://v.douyin.com/abc123/，超划算！");
+        assertEquals("https://v.douyin.com/abc123/", punctStripped);
+
+        String sampleHtml = "<html><head><title>温泉攻略 - 小红书</title>"
+                + "<meta property=\"og:description\" content=\"周末泡温泉人均198\"/></head>"
+                + "<body><style>.x{color:red}</style><script>window.__STATE__={\"price\":\"198元\"};</script>"
+                + "<p>环境很好，支持免费停车</p></body></html>";
+        JSONObject parsed = ShareLinkResolver.parseHtmlSummary(sampleHtml);
+        assertEquals("温泉攻略 - 小红书", parsed.optString("title"));
+        assertEquals("周末泡温泉人均198", parsed.optString("description"));
+        assertTrue(parsed.optString("snippet").contains("环境很好，支持免费停车"));
+        assertFalse(parsed.optString("snippet").contains("color:red"));
+    }
+
+    @Test
+    public void lubanVirtualLanHostsAndTier() {
+        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("192.168.70.22"));
+        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("26.26.26.1"));
+        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("100.88.1.5"));
+        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("my-pc.local"));
+        assertFalse(LubanRemoteClient.isLocalOrVirtualLanHost("8.8.8.8"));
+        assertEquals("auto", LubanRemoteClient.inferRequestedTier("分析美团财报", false));
+    }
+
+    @Test
+    public void paymentConfirmTextRedLine() {
+        assertTrue(ShellMindAccessibilityService.isPaymentConfirmText("立即支付"));
+        assertTrue(ShellMindAccessibilityService.isPaymentConfirmText("确认付款"));
+        assertFalse(ShellMindAccessibilityService.isPaymentConfirmText("查看详情"));
+        assertFalse(ShellMindAccessibilityService.isPaymentConfirmText("领券减20"));
+    }
+
+    @Test
+    public void pickupCodeExtractionIgnoresPromoVip() {
+        assertNull(ShellMindNotificationService.extractPickupCode("凭券立减 VIP888"));
+        assertEquals("5-2-1088", ShellMindNotificationService.extractPickupCode("您的包裹已到驿站，取件码 5-2-1088 请及时领取"));
+    }
+
+    @Test
+    public void bgScaffoldAliasesDigestAndFlatArgs() throws Exception {
+        assertEquals("bg_search", BgVirtualDisplayManager.normalizeOp("search"));
+        assertEquals("bg_open", BgVirtualDisplayManager.normalizeOp("open"));
+        assertEquals("bg_act_batch", BgVirtualDisplayManager.normalizeOp("act"));
+        assertEquals("bg_handoff_human", BgVirtualDisplayManager.normalizeOp("handoff_human"));
+        assertEquals("com.sankuai.meituan", BgVirtualDisplayManager.resolveAliasCandidate("美团"));
+        assertEquals("com.xingin.xhs", BgVirtualDisplayManager.resolveAliasCandidate("小红书"));
+
+        assertEquals("imeituan://www.meituan.com/search?q=%E6%B8%A9%E6%B3%89",
+                AppRecipeVault.renderEntryUri("imeituan://www.meituan.com/search?q={query}", "温泉"));
+
+        JSONObject snap = new JSONObject().put("nodes", new JSONArray()
+                .put(new JSONObject().put("text", "温泉酒店").put("click", true).put("cx", 200).put("cy", 300))
+                .put(new JSONObject().put("text", "温泉酒店").put("click", true).put("cx", 200).put("cy", 300))
+                .put(new JSONObject().put("text", "").put("id", "search_box").put("edit", true).put("cx", 360).put("cy", 120)));
+        JSONArray digest = BgVirtualDisplayManager.buildCompactPageDigest(snap);
+        assertEquals(2, digest.length());
+        assertTrue(digest.getString(0).contains("温泉酒店 [可点] [200,300]"));
+        assertTrue(digest.getString(1).contains("输入框(search_box) [输入] [360,120]"));
+
+        JSONArray flatSteps = BgVirtualDisplayManager.resolveActionSteps(new JSONObject()
+                .put("click_text", "筛选")
+                .put("key_action", "scroll_down"));
+        assertEquals(2, flatSteps.length());
+        assertEquals("click_text", flatSteps.getJSONObject(0).getString("op"));
+        assertEquals("swipe", flatSteps.getJSONObject(1).getString("op"));
+
+        JSONObject merged = CommandCoordinator.mergeBgSessionArgs(new JSONObject()
+                .put("op", "search")
+                .put("args_json", "{\"query\":\"旧词\"}")
+                .put("app", "美团")
+                .put("query", "温泉"));
+        assertEquals("美团", merged.getString("app"));
+        assertEquals("温泉", merged.getString("query"));
+
+        assertFalse(AiRouterClient.shouldIncludeMaintenanceTools("去美团查一下温泉价格"));
+        assertTrue(AiRouterClient.shouldIncludeMaintenanceTools("把主题配色改成暗夜绿"));
     }
 }

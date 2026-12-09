@@ -293,9 +293,9 @@ public class OemPrivilegeDiscovery {
             }
         }
 
-        // 4. 兜底：若为 agent_gui，交由通用原厂助手脚手架接管
+        // 4. 未能通过 OEM 特权或公开入口拉起：直接返回未命中提示，避免与 StockAssistantScaffold 互相递归
         if (ROLE_AGENT_GUI.equalsIgnoreCase(requestedRole)) {
-            return StockAssistantScaffold.delegateAndSupervise(ctx, cleanText);
+            return "未成功拉起「" + name + "」(" + pkg + ") 原厂代理入口，交由通用助手脚手架兜底。";
         }
         return "「" + name + "」为系统后台被动服务组件（如侧边拖放或底层 NPU 引擎），管家已在需要时协同调用。";
     }

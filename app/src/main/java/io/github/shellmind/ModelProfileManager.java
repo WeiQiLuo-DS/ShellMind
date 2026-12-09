@@ -443,7 +443,7 @@ public class ModelProfileManager {
         try {
             URL u = new URL(baseUrl);
             String host = u.getHost();
-            if ("127.0.0.1".equals(host) || "localhost".equals(host) || host.startsWith("192.168.") || host.startsWith("10.")) {
+            if (LubanRemoteClient.isLocalOrVirtualLanHost(host)) {
                 return Proxy.NO_PROXY;
             }
             String cached = HOST_ROUTE_CACHE.get(host);

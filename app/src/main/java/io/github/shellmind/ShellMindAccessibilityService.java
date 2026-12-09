@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.SparseArray;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -35,10 +36,14 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     private static volatile boolean lastScreenSensitive = false;
     private static volatile String latestAssistantSubtitle = "";
 
-    private static final String[] SENSITIVE_KEYWORDS = {
-            "支付密码", "输入密码", "安全键盘", "确认付款", "立即支付", "收银台",
-            "指纹验证", "面容验证", "银行卡密码", "交易密码", "验证码输入",
-            "提交订单", "免密支付"
+    // Only true PIN/password/biometric payment modals block reading UI nodes
+    private static final String[] PIN_ENTRY_KEYWORDS = {
+            "支付密码", "输入密码", "交易密码", "银行卡密码", "安全键盘", "指纹验证", "面容验证"
+    };
+
+    // Action-level click red-line: blocks clicking confirm/pay buttons, never blocks reading/scrolling/back
+    private static final String[] PAYMENT_CONFIRM_BUTTON_KEYWORDS = {
+            "确认付款", "确认支付", "立即付款", "立即支付", "去支付", "免密支付", "开通免密", "立即开通并支付"
     };
 
     private static final String[] CAPTCHA_OR_LOGIN_KEYWORDS = {
@@ -50,6 +55,31 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             "跳过", "跳过广告", "暂不更新", "以后再说", "残忍拒绝", "关闭广告"
     };
 
+    /** Returns true if text matches any action-level payment confirmation button keyword. */
+    public static boolean isPaymentConfirmText(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (String kw : PAYMENT_CONFIRM_BUTTON_KEYWORDS) {
+            if (text.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isCaptchaOrLoginText(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (String ck : CAPTCHA_OR_LOGIN_KEYWORDS) {
+            if (text.contains(ck)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static String classifyGuardState(boolean passwordField, String combinedText) {
         if (passwordField) {
             return "payment_blocked";
@@ -57,14 +87,9 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         if (combinedText == null || combinedText.isEmpty()) {
             return "normal";
         }
-        for (String kw : SENSITIVE_KEYWORDS) {
+        for (String kw : PIN_ENTRY_KEYWORDS) {
             if (combinedText.contains(kw)) {
                 return "payment_blocked";
-            }
-        }
-        for (String ck : CAPTCHA_OR_LOGIN_KEYWORDS) {
-            if (combinedText.contains(ck)) {
-                return "captcha_or_login";
             }
         }
         return "normal";
@@ -234,20 +259,29 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public String[] evaluateGuardAcrossDisplay(int targetDisplayId) {
+        String[] details = evaluateDisplayGuardDetails(targetDisplayId);
+        return new String[]{details[0], details[1]};
+    }
+
+    private String[] evaluateDisplayGuardDetails(int targetDisplayId) {
         List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
+        boolean[] hints = new boolean[]{false, false}; // [0]=hasLoginOrCaptcha, [1]=hasPaymentButton
         if (windows.isEmpty() && targetDisplayId <= 0) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root != null) {
                 String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
-                if (!pkg.isEmpty() && !"io.github.shellmind".equals(pkg) && ConfigManager.isPackageBlacklisted(this, pkg)) {
-                    return new String[]{"payment_blocked", "当前应用位于隐私黑名单 (" + pkg + ")"};
+                if ("io.github.shellmind".equals(pkg)) {
+                    return new String[]{"normal", "", "false", "false"};
+                }
+                if (!pkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, pkg)) {
+                    return new String[]{"payment_blocked", "当前应用位于隐私黑名单 (" + pkg + ")", "false", "false"};
                 }
                 int[] budget = new int[]{1800};
                 String[] res = new String[]{"normal", ""};
-                scanNodeForGuard(root, budget, res);
-                return res;
+                scanNodeForGuard(root, budget, res, hints);
+                return new String[]{res[0], res[1], String.valueOf(hints[0]), String.valueOf(hints[1])};
             }
-            return new String[]{"normal", ""};
+            return new String[]{"normal", "", "false", "false"};
         }
         String[] res = new String[]{"normal", ""};
         for (AccessibilityWindowInfo win : windows) {
@@ -256,36 +290,42 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (wRoot == null) continue;
             try { wRoot.refresh(); } catch (Throwable ignored) {}
             String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
-            if (!wPkg.isEmpty() && !"io.github.shellmind".equals(wPkg) && ConfigManager.isPackageBlacklisted(this, wPkg)) {
-                return new String[]{"payment_blocked", "当前窗口属于隐私黑名单应用 (" + wPkg + ")"};
+            if ("io.github.shellmind".equals(wPkg)) continue;
+            if (!wPkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, wPkg)) {
+                return new String[]{"payment_blocked", "当前窗口属于隐私黑名单应用 (" + wPkg + ")",
+                        String.valueOf(hints[0]), String.valueOf(hints[1])};
             }
             int[] budget = new int[]{1800};
-            scanNodeForGuard(wRoot, budget, res);
-            if (!"normal".equals(res[0])) return res;
+            scanNodeForGuard(wRoot, budget, res, hints);
+            if ("payment_blocked".equals(res[0])) {
+                return new String[]{res[0], res[1], String.valueOf(hints[0]), String.valueOf(hints[1])};
+            }
         }
-        return res;
+        return new String[]{res[0], res[1], String.valueOf(hints[0]), String.valueOf(hints[1])};
     }
 
-    private void scanNodeForGuard(AccessibilityNodeInfo node, int[] budget, String[] outGuard) {
+    private void scanNodeForGuard(AccessibilityNodeInfo node, int[] budget, String[] outGuard, boolean[] outHints) {
         if (node == null || budget[0] <= 0) return;
         budget[0]--;
         if (!node.isVisibleToUser()) return;
         String text = node.getText() != null ? node.getText().toString().trim() : "";
         String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
         String combined = (text + " " + desc).trim();
+        if (isCaptchaOrLoginText(combined)) {
+            outHints[0] = true;
+        }
+        if (isPaymentConfirmText(text) || isPaymentConfirmText(desc)) {
+            outHints[1] = true;
+        }
         String cls = classifyGuardState(node.isPassword(), combined);
         if ("payment_blocked".equals(cls)) {
             outGuard[0] = "payment_blocked";
             outGuard[1] = node.isPassword() ? "检测到密码输入框 (isPassword=true)" : ("检测到支付/密码敏感元素: " + combined);
             return;
         }
-        if ("captcha_or_login".equals(cls) && "normal".equals(outGuard[0])) {
-            outGuard[0] = "captcha_or_login";
-            outGuard[1] = "检测到登录/滑块或人机验证: " + combined;
-        }
         int count = node.getChildCount();
         for (int i = 0; i < count && budget[0] > 0; i++) {
-            scanNodeForGuard(node.getChild(i), budget, outGuard);
+            scanNodeForGuard(node.getChild(i), budget, outGuard, outHints);
             if ("payment_blocked".equals(outGuard[0])) return;
         }
     }
@@ -294,10 +334,14 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         JSONObject out = new JSONObject();
         try {
             out.put("displayId", targetDisplayId);
-            String[] guard = evaluateGuardAcrossDisplay(targetDisplayId);
+            String[] guard = evaluateDisplayGuardDetails(targetDisplayId);
             String guardState = guard[0];
             String guardReason = guard[1];
+            boolean hasLoginOrCaptcha = Boolean.parseBoolean(guard[2]);
+            boolean hasPaymentButton = Boolean.parseBoolean(guard[3]);
             out.put("guardState", guardState);
+            out.put("loginOrCaptchaHint", hasLoginOrCaptcha);
+            out.put("hasPaymentButton", hasPaymentButton);
             if (!guardReason.isEmpty()) out.put("guardReason", guardReason);
 
             List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
@@ -335,12 +379,17 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             out.put("package", activePkg);
 
             if ("payment_blocked".equals(guardState)) {
-                lastScreenSensitive = true;
+                if (targetDisplayId == Display.DEFAULT_DISPLAY) {
+                    lastScreenSensitive = true;
+                }
                 out.put("adCandidates", new JSONArray());
                 out.put("nodeCount", 0);
                 out.put("nodes", new JSONArray());
                 out.put("warning", "触发支付/密码安全停机：" + guardReason + "，已禁止自动化操作。");
                 return out;
+            }
+            if (targetDisplayId == Display.DEFAULT_DISPLAY) {
+                lastScreenSensitive = false;
             }
 
             List<JSONObject> nodes = new ArrayList<>();
@@ -419,8 +468,104 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * Action-level click red-line check: returns true if (x, y) on displayId lands on a visible
+     * payment confirmation button (or "提交订单" when "免密" is present in the same window).
+     */
+    public boolean isPointOnPaymentConfirmButton(int displayId, int x, int y) {
+        if (x < 0 || y < 0) return false;
+        List<AccessibilityWindowInfo> windows = getWindowsForDisplay(displayId);
+        if (windows.isEmpty() && displayId <= 0) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return false;
+            String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+            if ("io.github.shellmind".equals(pkg)) return false;
+            boolean hasNoPin = windowContainsVisibleText(root, "免密", new int[]{1200});
+            return nodeAtPointIsPaymentConfirm(root, x, y, hasNoPin, new int[]{1500});
+        }
+        for (AccessibilityWindowInfo win : windows) {
+            if (win == null) continue;
+            AccessibilityNodeInfo wRoot = win.getRoot();
+            if (wRoot == null) continue;
+            String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
+            if ("io.github.shellmind".equals(wPkg)) continue;
+            boolean hasNoPin = windowContainsVisibleText(wRoot, "免密", new int[]{1200});
+            if (nodeAtPointIsPaymentConfirm(wRoot, x, y, hasNoPin, new int[]{1500})) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean windowContainsVisibleText(AccessibilityNodeInfo node, String needle, int[] budget) {
+        if (node == null || budget[0] <= 0) return false;
+        budget[0]--;
+        if (!node.isVisibleToUser()) return false;
+        CharSequence t = node.getText();
+        if (t != null && t.toString().contains(needle)) return true;
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.toString().contains(needle)) return true;
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            if (windowContainsVisibleText(node.getChild(i), needle, budget)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isNodePaymentConfirm(AccessibilityNodeInfo node, boolean windowHasNoPin) {
+        if (node == null) return false;
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+        if (isPaymentConfirmText(text) || isPaymentConfirmText(desc)) {
+            return true;
+        }
+        return windowHasNoPin && (text.contains("提交订单") || desc.contains("提交订单"));
+    }
+
+    private static boolean subtreeHasPaymentConfirm(AccessibilityNodeInfo node, boolean windowHasNoPin, int[] budget) {
+        if (node == null || budget[0] <= 0 || !node.isVisibleToUser()) return false;
+        budget[0]--;
+        if (isNodePaymentConfirm(node, windowHasNoPin)) return true;
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            if (subtreeHasPaymentConfirm(node.getChild(i), windowHasNoPin, budget)) return true;
+        }
+        return false;
+    }
+
+    private static boolean nodeAtPointIsPaymentConfirm(
+            AccessibilityNodeInfo node, int x, int y, boolean windowHasNoPin, int[] budget
+    ) {
+        if (node == null || budget[0] <= 0 || !node.isVisibleToUser()) return false;
+        budget[0]--;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            Rect hitRect = new Rect(bounds);
+            hitRect.inset(-6, -6);
+            if (hitRect.contains(x, y)) {
+                if (isNodePaymentConfirm(node, windowHasNoPin)) {
+                    return true;
+                }
+                if (node.isClickable() && bounds.height() <= 400
+                        && subtreeHasPaymentConfirm(node, windowHasNoPin, new int[]{32})) {
+                    return true;
+                }
+            }
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            if (nodeAtPointIsPaymentConfirm(node.getChild(i), x, y, windowHasNoPin, budget)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean clickNodeByTextOnDisplay(int targetDisplayId, String targetText) {
-        if (targetText == null || targetText.trim().isEmpty()) return false;
+        if (targetText == null || targetText.trim().isEmpty() || isPaymentConfirmText(targetText)) {
+            return false;
+        }
         String[] guard = evaluateGuardAcrossDisplay(targetDisplayId);
         if (!"normal".equals(guard[0])) return false;
 
@@ -429,17 +574,23 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (win == null) continue;
             AccessibilityNodeInfo root = win.getRoot();
             if (root == null) continue;
+            String wPkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+            if ("io.github.shellmind".equals(wPkg)) continue;
+            boolean hasNoPin = windowContainsVisibleText(root, "免密", new int[]{1200});
+            if (hasNoPin && targetText.contains("提交订单")) continue;
             List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(targetText);
             if (matches == null) continue;
             for (AccessibilityNodeInfo m : matches) {
                 if (m == null || !m.isVisibleToUser() || m.isPassword()) continue;
+                if (isNodePaymentConfirm(m, hasNoPin)) continue;
                 AccessibilityNodeInfo clickable = m;
                 int depth = 0;
                 while (clickable != null && !clickable.isClickable() && depth < 5) {
                     clickable = clickable.getParent();
                     depth++;
                 }
-                if (clickable != null && clickable.isClickable() && !clickable.isPassword()) {
+                if (clickable != null && clickable.isClickable() && !clickable.isPassword()
+                        && !isNodePaymentConfirm(clickable, hasNoPin)) {
                     if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
                 }
             }
@@ -477,7 +628,11 @@ public class ShellMindAccessibilityService extends AccessibilityService {
                 AccessibilityNodeInfo wRoot = win.getRoot();
                 if (wRoot == null) continue;
                 String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
-                if (!wPkg.isEmpty() && !"io.github.shellmind".equals(wPkg) && ConfigManager.isPackageBlacklisted(this, wPkg)) {
+                // Skip ShellMind's own UI / floating HUD windows so it never locks itself
+                if ("io.github.shellmind".equals(wPkg)) {
+                    continue;
+                }
+                if (!wPkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, wPkg)) {
                     lastScreenSensitive = true;
                     return "当前窗口属于隐私黑名单应用 (" + wPkg + ")";
                 }
@@ -497,6 +652,10 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             return null;
         }
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
+        if ("io.github.shellmind".equals(pkg)) {
+            lastScreenSensitive = false;
+            return null;
+        }
         if (!pkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, pkg)) {
             lastScreenSensitive = true;
             return "当前应用位于隐私黑名单 (" + pkg + ")";
@@ -517,7 +676,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         String text = node.getText() != null ? node.getText().toString().trim() : "";
         String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
         String combined = text + " " + desc;
-        for (String kw : SENSITIVE_KEYWORDS) {
+        for (String kw : PIN_ENTRY_KEYWORDS) {
             if (combined.contains(kw)) {
                 return "检测到支付/密码敏感元素「" + kw + "」";
             }
@@ -599,14 +758,17 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean clickNodeByText(String targetText, String stepLabel) {
-        if (scanSensitiveAcrossAllWindows() != null) return false;
+        if (isPaymentConfirmText(targetText) || scanSensitiveAcrossAllWindows() != null) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || targetText == null || targetText.isEmpty()) return false;
+        boolean hasNoPin = windowContainsVisibleText(root, "免密", new int[]{1200});
+        if (hasNoPin && targetText.contains("提交订单")) return false;
         List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(targetText);
         if (matches == null || matches.isEmpty()) return false;
 
         for (AccessibilityNodeInfo m : matches) {
             if (m == null || !m.isVisibleToUser() || m.isPassword()) continue;
+            if (isNodePaymentConfirm(m, hasNoPin)) continue;
             Rect r = new Rect();
             m.getBoundsInScreen(r);
             AccessibilityNodeInfo clickable = m;
@@ -615,6 +777,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
                 clickable = clickable.getParent();
                 depth++;
             }
+            if (clickable != null && isNodePaymentConfirm(clickable, hasNoPin)) continue;
             if (clickable != null && clickable.isClickable() && !clickable.isPassword()) {
                 OverlayHudManager.showTargetHalo(this, r, "点击「" + targetText + "」", stepLabel);
                 return clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -733,7 +896,8 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean dispatchTap(int x, int y, Rect targetBounds, String title, String subtitle) {
-        if (x <= 0 || y <= 0 || scanSensitiveAcrossAllWindows() != null) return false;
+        if (x <= 0 || y <= 0 || scanSensitiveAcrossAllWindows() != null
+                || isPointOnPaymentConfirmButton(Display.DEFAULT_DISPLAY, x, y)) return false;
         Rect haloRect = (targetBounds != null && targetBounds.width() > 0)
                 ? targetBounds : new Rect(x - 36, y - 36, x + 36, y + 36);
         OverlayHudManager.showTargetHalo(this, haloRect, title, subtitle);

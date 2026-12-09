@@ -87,8 +87,63 @@ public class FastNluEngine {
     private static final Pattern ALARM_TIME_PATTERN = Pattern.compile("(\\d{1,2})\\s*(?:点|:|：)\\s*(半|\\d{1,2})?");
     private static final Pattern TIMER_MIN_SEC_PATTERN = Pattern.compile("(\\d{1,3})\\s*(小时|分钟|分|秒)");
     private static final Pattern SEARCH_PORTAL_PATTERN = Pattern.compile(
-            "(?:在|去|用|打开)?(淘宝|京东|美团|B站|哔哩哔哩|高德|高德地图)(?:上|里)?(?:搜索|搜一下|搜|查一下|导航去|导航到|去)(.+)",
+            "^(?:打开|跳到)(淘宝|京东|美团|B站|哔哩哔哩|高德|高德地图)(?:并|上|里)?(?:搜索|搜一下|搜|导航去|导航到|去)(.+)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    private static final String[] BYPASS_CUES = {
+            "为什么", "怎么", "如何", "哪个", "吗", "呢", "是什么", "能不能",
+            "多少钱", "价格", "房价", "房态", "券后", "比价", "对比", "推荐",
+            "查一下", "查查", "后台", "攻略"
+    };
+
+    private static final String[] LONG_TERM_PREF_CUES = {
+            "以后", "永远", "记住我", "我不喜欢", "我喜欢"
+    };
+
+    static boolean shouldBypassLocalReflex(String rawText) {
+        if (rawText == null) return true;
+        String text = rawText.trim();
+        if (text.isEmpty() || text.length() > 72) return true;
+        if (text.contains("?") || text.contains("？")) return true;
+        String low = text.toLowerCase(Locale.ROOT);
+        if (low.contains("http://") || low.contains("https://")) return true;
+        if (text.contains("然后") || text.contains("接着") || text.contains("顺便") || text.contains("发给")) {
+            return true;
+        }
+        for (String cue : BYPASS_CUES) {
+            if (text.contains(cue)) return true;
+        }
+        return false;
+    }
+
+    static boolean isLongTermPreferenceStatement(String text) {
+        if (text == null || text.isEmpty()) return false;
+        for (String cue : LONG_TERM_PREF_CUES) {
+            if (text.contains(cue)) return true;
+        }
+        return false;
+    }
+
+    static boolean isLearnedRouteMatch(String cleanLow, String routeKey) {
+        if (cleanLow == null || routeKey == null) return false;
+        String kl = routeKey.trim().toLowerCase(Locale.ROOT);
+        if (kl.isEmpty()) return false;
+        return cleanLow.equals(kl)
+                || cleanLow.equals("打开" + kl)
+                || cleanLow.equals("开启" + kl)
+                || cleanLow.equals("关闭" + kl)
+                || cleanLow.equals("启动" + kl);
+    }
+
+    static String[] matchForegroundPortalSearch(String text) {
+        if (text == null || shouldBypassLocalReflex(text)) return null;
+        Matcher sm = SEARCH_PORTAL_PATTERN.matcher(text.trim());
+        if (!sm.find()) return null;
+        String appWord = sm.group(1);
+        String query = sm.group(2) != null ? sm.group(2).trim() : "";
+        if (query.isEmpty()) return null;
+        return new String[]{appWord, query};
+    }
 
     static String buildJdSearchUri(String query) {
         try {
@@ -183,11 +238,7 @@ public class FastNluEngine {
             return FastResult.miss();
         }
         String text = rawInput.trim();
-        if (text.isEmpty() || text.length() > 72) {
-            return FastResult.miss(); // 长段落复杂推理直接放行给云端智能体
-        }
-        // 含复合多步转折词时交由云端规划
-        if (text.contains("然后") || text.contains("接着") || text.contains("顺便") || text.contains("发给")) {
+        if (shouldBypassLocalReflex(text)) {
             return FastResult.miss();
         }
 
@@ -219,16 +270,12 @@ public class FastNluEngine {
                 return done(t0, "🛡 已进入防检测隐身模式", msg);
             }
 
-            // 3.5 已学会的快捷操作闭环
+            // 3.5 已学会的快捷操作闭环（仅精确或带动作前缀的完整匹配，禁止宽松 contains 误劫持）
             Map<String, String> learned = getDynamicRouteCache(ctx);
             String cleanLow = text.replaceAll("[。！？，、\\s]+$", "").toLowerCase(Locale.ROOT);
             for (Map.Entry<String, String> e : learned.entrySet()) {
                 String k = e.getKey();
-                String kl = k.toLowerCase(Locale.ROOT);
-                if (cleanLow.equals(kl)
-                        || cleanLow.equals("打开" + kl)
-                        || cleanLow.equals("开启" + kl)
-                        || (kl.length() >= 3 && cleanLow.contains(kl))) {
+                if (isLearnedRouteMatch(cleanLow, k)) {
                     if (DeviceAssetCard.launchActionSpec(ctx, e.getValue())) {
                         FeedbackController.pulseSuccess(ctx);
                         return done(t0, "🧠 已学会的快捷操作 · " + k, "已直接打开 `" + e.getValue() + "`");
@@ -236,8 +283,10 @@ public class FastNluEngine {
                 }
             }
 
-            // 4. 临时备忘快速记账
-            if (tags.contains("POCKET_NOTE") || text.startsWith("记住取件码") || text.startsWith("记一下") || text.startsWith("记个")) {
+            // 4. 临时备忘快速记账（长期偏好交由 AI 写入 USER.md）
+            if (!isLongTermPreferenceStatement(text)
+                    && (tags.contains("POCKET_NOTE") || text.startsWith("记住取件码")
+                    || text.startsWith("记一下") || text.startsWith("记个"))) {
                 String body = text.replaceFirst("^(记住取件码|记一下取件码|记一下待办|记一下|记个备忘|记个待办)[：:\\s]*", "").trim();
                 if (!body.isEmpty()) {
                     DualMemoryVault.addPocketItem(ctx, "errand",
@@ -384,12 +433,12 @@ public class FastNluEngine {
                 }
             }
 
-            // 15. 跨应用深链带词直搜（淘宝 / 京东 / 美团 / B站 / 高德导航）
+            // 15. 跨应用深链带词直搜（仅当机主明确以“打开/跳到”发起前台直达时）
             if (ConfigManager.isPartEnabled(ctx, "x-ray-portal")) {
-                Matcher sm = SEARCH_PORTAL_PATTERN.matcher(text);
-                if (sm.find()) {
-                    String appWord = sm.group(1);
-                    String query = sm.group(2).trim();
+                String[] portal = matchForegroundPortalSearch(text);
+                if (portal != null) {
+                    String appWord = portal[0];
+                    String query = portal[1];
                     String enc = Uri.encode(query);
                     String uri = null;
                     if ("淘宝".equals(appWord)) {

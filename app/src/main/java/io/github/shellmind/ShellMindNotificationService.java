@@ -51,7 +51,17 @@ public class ShellMindNotificationService extends NotificationListenerService {
     private static final Map<String, ReplyActionHolder> REPLY_MAP = new ConcurrentHashMap<>();
 
     private static final Pattern PICKUP_PATTERN = Pattern.compile(
-            "(?:取件码|提货码|凭|取货码)[：:为是\\s]*([A-Za-z0-9\\-]{3,14})");
+            "(?:取件码|提货码|取货码|凭取件码|凭提货码)[：:为是\\s]*([A-Za-z0-9\\-]{3,14})");
+
+    static String extractPickupCode(String text) {
+        if (text == null || text.isEmpty()) return null;
+        Matcher m = PICKUP_PATTERN.matcher(text);
+        if (m.find()) {
+            String code = m.group(1);
+            if (code != null && !code.isEmpty()) return code;
+        }
+        return null;
+    }
 
     public static boolean isServiceConnected() {
         return instance != null;
@@ -105,9 +115,8 @@ public class ShellMindNotificationService extends NotificationListenerService {
         // 2. 自动识别快递取件码并记入瞬态跑腿账本 PocketLedger
         if (ConfigManager.isPartEnabled(this, "dual-memory")) {
             String combined = title + " " + text;
-            Matcher m = PICKUP_PATTERN.matcher(combined);
-            if (m.find()) {
-                String code = m.group(1);
+            String code = extractPickupCode(combined);
+            if (code != null) {
                 DualMemoryVault.addPocketItem(
                         this,
                         "pickup",

@@ -85,11 +85,43 @@ public class CommandCoordinator {
         dispatchMultimodalAsync(ctx, rawInput, null, null, fromVoiceWake, false);
     }
 
+    private static synchronized String extractLastRoleTextFromHistory(String targetRole) {
+        for (int i = SESSION_HISTORY.length() - 1; i >= 0; i--) {
+            JSONObject turn = SESSION_HISTORY.optJSONObject(i);
+            if (turn == null || !targetRole.equals(turn.optString("role"))) continue;
+            JSONArray parts = turn.optJSONArray("parts");
+            if (parts == null) continue;
+            StringBuilder sb = new StringBuilder();
+            for (int p = 0; p < parts.length(); p++) {
+                JSONObject part = parts.optJSONObject(p);
+                if (part != null && part.has("text") && !part.optBoolean("thought", false)) {
+                    String t = part.optString("text", "").trim();
+                    if (!t.isEmpty()) {
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(t);
+                    }
+                }
+            }
+            if (sb.length() > 0) return sb.toString();
+        }
+        return "";
+    }
+
     public static void dispatchEscalatedToMainBrainAsync(Context ctx, String rawInput) {
-        String prompt = (rawInput != null && !rawInput.trim().isEmpty())
+        String userText = (rawInput != null && !rawInput.trim().isEmpty())
                 ? rawInput.trim()
-                : "请高智商主脑接管当前上下文（忽略此前免费草稿的方案建议，仅基于我的原话与客观事实重新规划）";
-        dispatchMultimodalAsync(ctx, prompt, null, null, false, true);
+                : extractLastRoleTextFromHistory("user");
+        if (userText.isEmpty()) {
+            userText = "请接管当前上下文并给出最优解决路径";
+        }
+        String draftText = extractLastRoleTextFromHistory("model");
+        StringBuilder promptSb = new StringBuilder();
+        promptSb.append("[机主原话]\n").append(userText);
+        if (!draftText.isEmpty()) {
+            String clipped = draftText.length() > 800 ? draftText.substring(0, 800) + "…" : draftText;
+            promptSb.append("\n\n[前序参考草稿（供主脑审视甄别）]\n").append(clipped);
+        }
+        dispatchMultimodalAsync(ctx, promptSb.toString(), null, null, false, true);
     }
 
     public static void dispatchMultimodalAsync(
@@ -152,14 +184,28 @@ public class CommandCoordinator {
                 }
             }
 
-            // Stage 1: 无本地付费 API Key（或主动点「🧠 升维」）时优先通过无线路由联动桌面端 DSH 鲁班工作台
+            // Stage 1: 无本地付费 API Key（或主动点「🧠 升维」）时优先通过无线路由联动桌面端 DSH 鲁班工作台（含图文/语音兜底说明）
             ModelProfileManager.syncPrimaryFromPrefs(app);
             final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
-            if (!hasImage && !hasAudio && (apiKey.isEmpty() || forceEscalateMainBrain)) {
+            if (apiKey.isEmpty() || forceEscalateMainBrain) {
                 boolean hasLubanPair = !ConfigManager.getLubanToken(app).isEmpty();
                 if (hasLubanPair && ConfigManager.isPartEnabled(app, "luban-remote")) {
+                    String lubanPrompt = text;
+                    if (hasAudio) {
+                        String voiceText = "";
+                        try {
+                            voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
+                        } catch (Throwable ignored) {}
+                        if (voiceText != null && !voiceText.trim().isEmpty()) {
+                            lubanPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
+                        } else {
+                            lubanPrompt = text + "\n[附带语音指令媒体：手机本地未配转写模型，若需听声请先在手机端补充语音副模型或转文字]";
+                        }
+                    } else if (hasImage) {
+                        lubanPrompt = text + "\n[附带图片附件：已由手机端捕获，若需要看图识别请结合本地看图副模型或文字描述协同]";
+                    }
                     LubanRemoteClient.DelegateResult dr =
-                            LubanRemoteClient.delegatePromptToLuban(app, text, forceEscalateMainBrain);
+                            LubanRemoteClient.delegatePromptToLuban(app, lubanPrompt, forceEscalateMainBrain);
                     if (dr.accepted) {
                         String modelTag = forceEscalateMainBrain ? "桌面鲁班·主脑" : "桌面鲁班·ACP";
                         OverlayHudManager.updateStatus(app, "✅ " + modelTag,
@@ -223,7 +269,7 @@ public class CommandCoordinator {
 
                 int stepGuard = 0;
                 boolean emittedAssistantReply = false;
-                while (!emergencyStopRequested && stepGuard++ < 10) {
+                while (!emergencyStopRequested && stepGuard++ < 16) {
                     boolean sensitive = ShellMindAccessibilityService.isLastScreenSensitive();
                     String themeJson = ThemeManager.load(app).toJson().toString();
 
@@ -231,7 +277,7 @@ public class CommandCoordinator {
                     try {
                         routeResp = AiRouterClient.generateWithFailover(
                                 app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
-                                themeJson, SESSION_HISTORY, sensitive, text);
+                                themeJson, SESSION_HISTORY, sensitive, text, stepGuard);
                     } catch (AiRouterClient.UnsupportedModalityException ume) {
                         if ("image".equals(ume.modality) && hasImage) {
                             android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
@@ -248,7 +294,7 @@ public class CommandCoordinator {
                             if (sNote != null) sNote.onSystemNote("⚡ 已自动探测到当前主模型不支持直传图片，已无感降级为 `" + fallbackVr.tierNote + "` 重试。");
                             routeResp = AiRouterClient.generateWithFailover(
                                     app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
-                                    themeJson, SESSION_HISTORY, sensitive, text);
+                                    themeJson, SESSION_HISTORY, sensitive, text, stepGuard);
                         } else if ("audio".equals(ume.modality) && hasAudio) {
                             String transcribed = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
                             if (transcribed != null && !transcribed.trim().isEmpty()) {
@@ -269,7 +315,7 @@ public class CommandCoordinator {
                                 }
                                 routeResp = AiRouterClient.generateWithFailover(
                                         app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
-                                        themeJson, SESSION_HISTORY, sensitive, cleanVoice);
+                                        themeJson, SESSION_HISTORY, sensitive, cleanVoice, stepGuard);
                             } else {
                                 UiSink sNote = activeSink;
                                 if (sNote != null) sNote.onSystemNote("⚠ 当前模型不支持原生语音直听，且未配转写副手。亮屏请用输入法语音键，或在台面让大管家弹出配 Key 卡。");
@@ -426,6 +472,8 @@ public class CommandCoordinator {
             return "⚙ 正在实时调整工作台配置...";
         } else if ("query_ui_tree".equals(name) || "ui_action_batch".equals(name)) {
             return "👁 正在按步骤协同操作屏幕...";
+        } else if ("read_share_link".equals(name)) {
+            return "🔗 正在解析并读取分享链接内容...";
         } else if ("bg_app_session".equals(name)) {
             return "📱 正在后台隐身副屏操作应用...";
         } else if ("run_shell".equals(name)) {
@@ -550,8 +598,18 @@ public class CommandCoordinator {
                 return "主题已实时生效: " + updated.toJson().toString();
             }
 
+            if ("read_share_link".equals(name)) {
+                String textOrUrl = args.optString("text_or_url", args.optString("url", ""));
+                String out = ShareLinkResolver.resolveAndSummarize(textOrUrl).toString();
+                if (sink != null) sink.onToolAudit(true, "🔗 解析分享链接", out);
+                return out;
+            }
+
             if ("update_config".equals(name)) {
-                JSONObject patch = new JSONObject(args.optString("patch_json", "{}"));
+                JSONObject patch = args.optJSONObject("patch");
+                if (patch == null) {
+                    patch = new JSONObject(args.optString("patch_json", "{}"));
+                }
                 String out = ConfigManager.applyConfigPatch(app, patch);
                 if (sink != null) {
                     sink.onConfigUpdated();
@@ -562,7 +620,7 @@ public class CommandCoordinator {
 
             if ("bg_app_session".equals(name)) {
                 String op = args.optString("op", "bg_snapshot");
-                JSONObject bgArgs = new JSONObject(args.optString("args_json", "{}"));
+                JSONObject bgArgs = mergeBgSessionArgs(args);
                 String out = BgVirtualDisplayManager.executeMobileOp(app, op, bgArgs).toString();
                 if (sink != null) sink.onToolAudit(true, "📱 隐身副屏 [" + op + "]", out);
                 return out;
@@ -579,7 +637,7 @@ public class CommandCoordinator {
 
             if ("ui_action_batch".equals(name)) {
                 String expectedPkg = args.optString("expected_package", "").trim();
-                JSONArray steps = new JSONArray(args.optString("steps_json", "[]"));
+                JSONArray steps = resolveForegroundUiSteps(args);
                 String out = PrivilegeSeedManager.withAccessibilityPulse(app, 1000, svc -> {
                     StringBuilder log = new StringBuilder();
                     for (int i = 0; i < steps.length() && !emergencyStopRequested; i++) {
@@ -800,5 +858,63 @@ public class CommandCoordinator {
             return pi.signatures[0].toCharsString();
         }
         return "";
+    }
+
+    static JSONObject mergeBgSessionArgs(JSONObject args) {
+        JSONObject merged = new JSONObject();
+        if (args == null) return merged;
+        try {
+            String legacyJson = args.optString("args_json", "").trim();
+            if (!legacyJson.isEmpty()) {
+                copyJsonKeys(new JSONObject(legacyJson), merged, false);
+            }
+        } catch (Throwable ignored) {}
+        JSONObject params = args.optJSONObject("params");
+        if (params != null) {
+            copyJsonKeys(params, merged, false);
+        }
+        copyJsonKeys(args, merged, true);
+        return merged;
+    }
+
+    private static void copyJsonKeys(JSONObject src, JSONObject dst, boolean skipWrapperKeys) {
+        if (src == null || dst == null) return;
+        JSONArray names = src.names();
+        if (names == null) return;
+        for (int i = 0; i < names.length(); i++) {
+            String k = names.optString(i, "");
+            if (k.isEmpty()) continue;
+            if (skipWrapperKeys && ("op".equals(k) || "args_json".equals(k) || "params".equals(k))) {
+                continue;
+            }
+            try {
+                dst.put(k, src.get(k));
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    static JSONArray resolveForegroundUiSteps(JSONObject args) {
+        if (args == null) return new JSONArray();
+        JSONArray steps = args.optJSONArray("steps");
+        if (steps == null) {
+            try {
+                String raw = args.optString("steps_json", "").trim();
+                if (!raw.isEmpty()) steps = new JSONArray(raw);
+            } catch (Throwable ignored) {}
+        }
+        if (steps != null && steps.length() > 0) return steps;
+
+        JSONArray synth = new JSONArray();
+        try {
+            String clickText = args.optString("click_text", "").trim();
+            if (!clickText.isEmpty()) {
+                synth.put(new JSONObject().put("op", "click_text").put("target", clickText));
+            }
+            String inputText = args.optString("input_text", "").trim();
+            if (!inputText.isEmpty()) {
+                synth.put(new JSONObject().put("op", "paste_text").put("text", inputText));
+            }
+        } catch (Throwable ignored) {}
+        return synth;
     }
 }
