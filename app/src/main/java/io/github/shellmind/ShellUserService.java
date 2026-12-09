@@ -1,19 +1,51 @@
 package io.github.shellmind;
 
+import android.content.AttributionSource;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.system.Os;
+import android.util.Base64;
+import android.view.Display;
+import android.view.Surface;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 运行在 Shizuku 高权限进程（uid=2000 shell 或 uid=0 root）内的官方 UserService。
- * 无需任何反射即可稳定兼容 Android 15 / 16，并限制单次 Binder 返回体积防止 TransactionTooLargeException。
+ * 运行在 Shizuku/Shell 高权限进程 (uid=2000 或 uid=0) 内的服务端：
+ * 1. 执行超时安全隔离的原生 shell 命令；
+ * 2. 创建并维护纯内存离屏 VirtualDisplay + ImageReader，支持主屏零打扰的后台 App 运行与 10ms 截帧。
  */
 public class ShellUserService extends IShellService.Stub {
 
     private static final int MAX_IPC_CHARS = 48000;
+
+    private final Object bgLock = new Object();
+    private VirtualDisplay bgDisplay;
+    private ImageReader bgReader;
+    private HandlerThread bgThread;
+    private Handler bgHandler;
+    private volatile int bgDisplayId = -1;
+    private int bgWidth = 720;
+    private int bgHeight = 1600;
+    private volatile byte[] latestJpegBytes;
+    private volatile long lastEncodeMs = 0L;
+    private volatile String bgDiag = "uninitialized";
 
     public ShellUserService() {
     }
@@ -23,12 +55,333 @@ public class ShellUserService extends IShellService.Stub {
 
     @Override
     public void destroy() {
+        releaseBgDisplay();
         System.exit(0);
     }
 
     @Override
     public String execCommand(String cmd, int timeoutSec) {
         return runLocalProcess(new String[]{"/system/bin/sh", "-c", cmd}, timeoutSec > 0 ? timeoutSec : 45);
+    }
+
+    @Override
+    public int ensureBgDisplay(int width, int height, int dpi) {
+        synchronized (bgLock) {
+            int reqW = width > 240 ? Math.min(1440, width) : 720;
+            int reqH = height > 320 ? Math.min(3200, height) : 1600;
+            int reqDpi = dpi >= 120 ? Math.min(640, dpi) : 320;
+            if (bgDisplay != null && bgDisplayId > 0 && reqW == bgWidth && reqH == bgHeight) {
+                return bgDisplayId;
+            }
+            releaseBgDisplay();
+
+            try {
+                exemptHiddenApisQuietly();
+                Context sysCtx = resolvePrivilegedShellContext();
+                if (sysCtx == null) {
+                    bgDiag = "no_system_context";
+                    return -1;
+                }
+
+                bgThread = new HandlerThread("sm_bg_vd");
+                bgThread.start();
+                bgHandler = new Handler(bgThread.getLooper());
+                bgWidth = reqW;
+                bgHeight = reqH;
+                latestJpegBytes = null;
+
+                bgReader = ImageReader.newInstance(reqW, reqH, PixelFormat.RGBA_8888, 2);
+                bgReader.setOnImageAvailableListener(reader -> {
+                    Image img = null;
+                    try {
+                        img = reader.acquireLatestImage();
+                        if (img == null) return;
+                        long now = System.currentTimeMillis();
+                        if (now - lastEncodeMs < 220L && latestJpegBytes != null) {
+                            return;
+                        }
+                        byte[] encoded = imageToScaledJpeg(img, 1024, 76);
+                        if (encoded != null && encoded.length > 0) {
+                            latestJpegBytes = encoded;
+                            lastEncodeMs = now;
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (img != null) {
+                            try { img.close(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }, bgHandler);
+
+                Surface surface = bgReader.getSurface();
+                int[] flagTiers = {
+                        1 | 8 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 8192 | 16384,
+                        1 | 8 | 64 | 128 | 256,
+                        8 | 256
+                };
+
+                StringBuilder errs = new StringBuilder();
+                for (int t = 0; t < flagTiers.length; t++) {
+                    int flags = flagTiers[t];
+                    bgDisplay = tryCreateVirtualDisplayViaDmg(sysCtx, reqW, reqH, reqDpi, surface, flags, bgHandler, errs);
+                    if (bgDisplay == null) {
+                        bgDisplay = tryCreateVirtualDisplayViaDm(sysCtx, reqW, reqH, reqDpi, surface, flags, bgHandler, errs);
+                    }
+                    if (bgDisplay != null) {
+                        Display d = bgDisplay.getDisplay();
+                        bgDisplayId = d != null ? d.getDisplayId() : -1;
+                        if (bgDisplayId > 0) {
+                            bgDiag = "ok tier=" + (t + 1) + " flags=" + flags + " id=" + bgDisplayId;
+                            return bgDisplayId;
+                        }
+                        try { bgDisplay.release(); } catch (Throwable ignored) {}
+                        bgDisplay = null;
+                    }
+                }
+                bgDiag = "create_failed: " + errs;
+                releaseBgDisplay();
+                return -1;
+            } catch (Throwable e) {
+                bgDiag = "exception: " + e.getMessage();
+                releaseBgDisplay();
+                return -1;
+            }
+        }
+    }
+
+    @Override
+    public int getActiveBgDisplayId() {
+        return bgDisplay != null ? bgDisplayId : -1;
+    }
+
+    @Override
+    public String captureBgDisplayJpegBase64(int maxSide, int quality) {
+        int clampedSide = maxSide > 128 ? Math.min(1440, maxSide) : 1024;
+        int clampedQ = quality >= 30 ? Math.min(95, quality) : 76;
+
+        byte[] cached = latestJpegBytes;
+        if (cached != null && cached.length > 0 && clampedSide >= 1024) {
+            return Base64.encodeToString(cached, Base64.NO_WRAP);
+        }
+
+        ImageReader r = bgReader;
+        if (r != null) {
+            Image img = null;
+            try {
+                img = r.acquireLatestImage();
+                if (img != null) {
+                    byte[] fresh = imageToScaledJpeg(img, clampedSide, clampedQ);
+                    if (fresh != null && fresh.length > 0) {
+                        latestJpegBytes = fresh;
+                        return Base64.encodeToString(fresh, Base64.NO_WRAP);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (img != null) {
+                    try { img.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        if (cached != null && cached.length > 0) {
+            return Base64.encodeToString(cached, Base64.NO_WRAP);
+        }
+
+        int did = bgDisplayId;
+        if (did > 0) {
+            return screencapDisplayFallback(did, clampedSide, clampedQ);
+        }
+        return "";
+    }
+
+    @Override
+    public void releaseBgDisplay() {
+        synchronized (bgLock) {
+            bgDisplayId = -1;
+            latestJpegBytes = null;
+            if (bgDisplay != null) {
+                try { bgDisplay.release(); } catch (Throwable ignored) {}
+                bgDisplay = null;
+            }
+            if (bgReader != null) {
+                try { bgReader.close(); } catch (Throwable ignored) {}
+                bgReader = null;
+            }
+            if (bgThread != null) {
+                try { bgThread.quitSafely(); } catch (Throwable ignored) {}
+                bgThread = null;
+                bgHandler = null;
+            }
+        }
+    }
+
+    @Override
+    public String getBgDisplayDiag() {
+        return bgDiag;
+    }
+
+    private static void exemptHiddenApisQuietly() {
+        try {
+            Class<?> vm = Class.forName("dalvik.system.VMRuntime");
+            Object rt = vm.getDeclaredMethod("getRuntime").invoke(null);
+            vm.getDeclaredMethod("setHiddenApiExemptions", String[].class).invoke(rt, new Object[]{new String[]{"L"}});
+        } catch (Throwable ignored) {}
+    }
+
+    private static Context resolvePrivilegedShellContext() {
+        Context base = null;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            try {
+                base = (Context) at.getMethod("currentApplication").invoke(null);
+            } catch (Throwable ignored) {}
+            if (base == null) {
+                Object thread = at.getMethod("systemMain").invoke(null);
+                if (thread != null) {
+                    base = (Context) at.getMethod("getSystemContext").invoke(thread);
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (base == null) return null;
+
+        final int uid = Os.getuid();
+        final String shellPkg = uid == 2000 ? "com.android.shell" : base.getPackageName();
+        return new ContextWrapper(base) {
+            @Override
+            public String getPackageName() {
+                return shellPkg;
+            }
+
+            @Override
+            public String getOpPackageName() {
+                return shellPkg;
+            }
+
+            @Override
+            public AttributionSource getAttributionSource() {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    return new AttributionSource.Builder(uid).setPackageName(shellPkg).build();
+                }
+                return super.getAttributionSource();
+            }
+        };
+    }
+
+    private static VirtualDisplay tryCreateVirtualDisplayViaDmg(
+            Context ctx, int w, int h, int dpi, Surface surface, int flags, Handler handler, StringBuilder errs) {
+        try {
+            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object dmg = dmgCls.getMethod("getInstance").invoke(null);
+            Class<?> cfgCls = Class.forName("android.hardware.display.VirtualDisplayConfig");
+            Class<?> bldCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+            Constructor<?> ctor = bldCls.getConstructor(String.class, int.class, int.class, int.class);
+            Object builder = ctor.newInstance("shellmind_bg", w, h, dpi);
+            bldCls.getMethod("setFlags", int.class).invoke(builder, flags);
+            bldCls.getMethod("setSurface", Surface.class).invoke(builder, surface);
+            Object cfg = bldCls.getMethod("build").invoke(builder);
+
+            for (Method m : dmgCls.getMethods()) {
+                if (!"createVirtualDisplay".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                boolean hasCfg = false;
+                for (Class<?> pt : pts) {
+                    if (pt.equals(cfgCls)) { hasCfg = true; break; }
+                }
+                if (!hasCfg || pts.length < 3 || !pts[0].equals(Context.class)) continue;
+                Object[] args = new Object[pts.length];
+                for (int i = 0; i < pts.length; i++) {
+                    if (pts[i].equals(Context.class)) args[i] = ctx;
+                    else if (pts[i].equals(cfgCls)) args[i] = cfg;
+                    else if (pts[i].equals(Handler.class)) args[i] = handler;
+                    else args[i] = null;
+                }
+                Object vd = m.invoke(dmg, args);
+                if (vd instanceof VirtualDisplay) return (VirtualDisplay) vd;
+            }
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            errs.append("[dmg flags=").append(flags).append(": ").append(cause.getMessage()).append("] ");
+        }
+        return null;
+    }
+
+    private static VirtualDisplay tryCreateVirtualDisplayViaDm(
+            Context ctx, int w, int h, int dpi, Surface surface, int flags, Handler handler, StringBuilder errs) {
+        try {
+            DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm == null) return null;
+            return dm.createVirtualDisplay("shellmind_bg", w, h, dpi, surface, flags, null, handler);
+        } catch (Throwable t) {
+            errs.append("[dm flags=").append(flags).append(": ").append(t.getMessage()).append("] ");
+            return null;
+        }
+    }
+
+    private static byte[] imageToScaledJpeg(Image img, int maxSide, int quality) {
+        Image.Plane[] planes = img.getPlanes();
+        if (planes == null || planes.length == 0) return null;
+        int w = img.getWidth();
+        int h = img.getHeight();
+        int pixelStride = planes[0].getPixelStride();
+        int rowStride = planes[0].getRowStride();
+        int rowPadding = rowStride - pixelStride * w;
+        int bmpW = w + Math.max(0, rowPadding / Math.max(1, pixelStride));
+        ByteBuffer buf = planes[0].getBuffer();
+        buf.rewind();
+
+        Bitmap raw = Bitmap.createBitmap(bmpW, h, Bitmap.Config.ARGB_8888);
+        raw.copyPixelsFromBuffer(buf);
+        Bitmap cropped = bmpW == w ? raw : Bitmap.createBitmap(raw, 0, 0, w, h);
+        if (cropped != raw) raw.recycle();
+        return compressBitmapScaled(cropped, maxSide, quality);
+    }
+
+    private static byte[] compressBitmapScaled(Bitmap src, int maxSide, int quality) {
+        if (src == null) return null;
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int longest = Math.max(w, h);
+        Bitmap target = src;
+        if (longest > maxSide && maxSide > 0) {
+            float ratio = (float) maxSide / longest;
+            int nw = Math.max(1, Math.round(w * ratio));
+            int nh = Math.max(1, Math.round(h * ratio));
+            target = Bitmap.createScaledBitmap(src, nw, nh, true);
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        target.compress(Bitmap.CompressFormat.JPEG, quality, baos);
+        if (target != src) target.recycle();
+        src.recycle();
+        return baos.toByteArray();
+    }
+
+    private static String screencapDisplayFallback(int displayId, int maxSide, int quality) {
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder("/system/bin/screencap", "-d", String.valueOf(displayId), "-p").start();
+            ByteArrayOutputStream pngBuf = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            try (InputStream is = proc.getInputStream()) {
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    pngBuf.write(buf, 0, n);
+                    if (pngBuf.size() > 8 * 1024 * 1024) break;
+                }
+            }
+            proc.waitFor(3, TimeUnit.SECONDS);
+            byte[] png = pngBuf.toByteArray();
+            if (png.length < 100) return "";
+            Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+            byte[] jpeg = compressBitmapScaled(bmp, maxSide, quality);
+            return jpeg != null ? Base64.encodeToString(jpeg, Base64.NO_WRAP) : "";
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (proc != null) {
+                try { proc.destroy(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     static String runLocalProcess(String[] argv, int timeoutSec) {

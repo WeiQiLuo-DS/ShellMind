@@ -283,8 +283,17 @@ public class AiRouterClient {
                                 .put("expected_change", prop("STRING", "预计改动，只读填“只读查询”")))
                         .put("required", new JSONArray().put("purpose").put("command").put("expected_change"))));
 
-        // 2 & 3. UI 树读取与批量动作（敏感密码/收银台界面物理摘除！）
+        // 2 & 3. UI 树读取与批量动作 + 隐身后台副屏会话（敏感密码/收银台界面物理摘除！）
         if (!sensitiveConfinement) {
+            decls.put(new JSONObject()
+                    .put("name", "bg_app_session")
+                    .put("description", "在不可见的 uid=2000 后台虚拟副屏中打开并操作第三方 App 查实时信息（不抢用户主屏；支持深层 H5/小程序控件读取、内存抓图及经验配方读写；遇验证交人类、遇支付停机）")
+                    .put("parameters", new JSONObject().put("type", "OBJECT")
+                            .put("properties", new JSONObject()
+                                    .put("op", prop("STRING", "bg_open | bg_snapshot | bg_act_batch | bg_recipe | bg_handoff_human | bg_close"))
+                                    .put("args_json", prop("STRING", "JSON 参数对象字符串，如 {\"pkg\":\"com.sankuai.meituan\",\"uri\":\"...\"}")))
+                            .put("required", new JSONArray().put("op"))));
+
             decls.put(new JSONObject()
                     .put("name", "query_ui_tree")
                     .put("description", "毫秒级脉冲开启无障碍读取当前屏幕精简控件语义树（读完即刻归零关闭无障碍）")

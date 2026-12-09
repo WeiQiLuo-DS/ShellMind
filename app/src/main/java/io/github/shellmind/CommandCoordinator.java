@@ -82,7 +82,14 @@ public class CommandCoordinator {
     }
 
     public static void dispatchAsync(Context ctx, String rawInput, boolean fromVoiceWake) {
-        dispatchMultimodalAsync(ctx, rawInput, null, null, fromVoiceWake);
+        dispatchMultimodalAsync(ctx, rawInput, null, null, fromVoiceWake, false);
+    }
+
+    public static void dispatchEscalatedToMainBrainAsync(Context ctx, String rawInput) {
+        String prompt = (rawInput != null && !rawInput.trim().isEmpty())
+                ? rawInput.trim()
+                : "请高智商主脑接管当前上下文（忽略此前免费草稿的方案建议，仅基于我的原话与客观事实重新规划）";
+        dispatchMultimodalAsync(ctx, prompt, null, null, false, true);
     }
 
     public static void dispatchMultimodalAsync(
@@ -91,6 +98,17 @@ public class CommandCoordinator {
             String imageJpegB64,
             byte[] audioWavBytes,
             boolean fromVoiceWake
+    ) {
+        dispatchMultimodalAsync(ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, false);
+    }
+
+    public static void dispatchMultimodalAsync(
+            Context ctx,
+            String rawInput,
+            String imageJpegB64,
+            byte[] audioWavBytes,
+            boolean fromVoiceWake,
+            boolean forceEscalateMainBrain
     ) {
         boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
         boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
@@ -114,6 +132,7 @@ public class CommandCoordinator {
         }
 
         String displayTurn = text;
+        if (forceEscalateMainBrain) displayTurn = "🧠 [升维交主脑] " + text;
         if (hasImage) displayTurn = "🖼 [附图片] " + text;
         else if (hasAudio) displayTurn = "🎙 [语音指令]";
 
@@ -121,8 +140,8 @@ public class CommandCoordinator {
         if (sink != null) sink.onUserTurn(displayTurn);
 
         new Thread(() -> {
-            // Stage 0: <1ms 本地快匹配拦截（仅纯文本直达）
-            if (!hasImage && !hasAudio) {
+            // Stage 0: <1ms 本地快匹配拦截（仅纯文本直达，强制升维时不拦截）
+            if (!hasImage && !hasAudio && !forceEscalateMainBrain) {
                 FastNluEngine.FastResult fast = FastNluEngine.tryExecuteLocal(app, text);
                 if (fast.matched) {
                     OverlayHudManager.updateStatus(app, fast.badge, fast.summary);
@@ -133,12 +152,27 @@ public class CommandCoordinator {
                 }
             }
 
-            // Stage 1: 云端多步智能体规划循环
+            // Stage 1: 无本地付费 API Key（或主动点「🧠 升维」）时优先通过无线路由联动桌面端 DSH 鲁班工作台
             ModelProfileManager.syncPrimaryFromPrefs(app);
             final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
+            if (!hasImage && !hasAudio && (apiKey.isEmpty() || forceEscalateMainBrain)) {
+                boolean hasLubanPair = !ConfigManager.getLubanToken(app).isEmpty();
+                if (hasLubanPair && ConfigManager.isPartEnabled(app, "luban-remote")) {
+                    LubanRemoteClient.DelegateResult dr =
+                            LubanRemoteClient.delegatePromptToLuban(app, text, forceEscalateMainBrain);
+                    if (dr.accepted) {
+                        String modelTag = forceEscalateMainBrain ? "桌面鲁班·主脑" : "桌面鲁班·ACP";
+                        OverlayHudManager.updateStatus(app, "✅ " + modelTag,
+                                dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
+                        UiSink s0 = activeSink;
+                        if (s0 != null) s0.onAssistantMessage(dr.replyMarkdown, modelTag);
+                        return;
+                    }
+                }
+            }
             if (apiKey.isEmpty()) {
-                String warn = "⚠ 本地快捷规则未命中，且尚未填写大模型 API Key。请点右上角 ⚙ 或新手向导完成配置。";
-                OverlayHudManager.updateStatus(app, "⚠ 需配 API Key", warn);
+                String warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面鲁班」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
+                OverlayHudManager.updateStatus(app, "⚠ 未连桌面鲁班 / 缺 Key", warn);
                 UiSink s0 = activeSink;
                 if (s0 != null) s0.onSystemNote(warn);
                 return;
@@ -162,7 +196,7 @@ public class CommandCoordinator {
                 String preferredModel = primarySlot.optString("model",
                         ConfigManager.prefs(app).getString("preferred_model", "gemini-4-hydrogen"));
                 String[] levels = {"LOW", "HIGH", "XHIGH"};
-                int thinkIdx = Math.max(0, Math.min(2, ConfigManager.prefs(app).getInt("think_idx", 1)));
+                int thinkIdx = forceEscalateMainBrain ? 2 : Math.max(0, Math.min(2, ConfigManager.prefs(app).getInt("think_idx", 1)));
                 String thinkLevel = levels[thinkIdx];
                 String modeDesc = PrivilegeSeedManager.describeBestPrivilegeSummary(app);
 
@@ -391,7 +425,9 @@ public class CommandCoordinator {
         } else if ("update_config".equals(name) || "update_theme".equals(name)) {
             return "⚙ 正在实时调整工作台配置...";
         } else if ("query_ui_tree".equals(name) || "ui_action_batch".equals(name)) {
-            return "👁 正在执行脉冲无障碍界面协同...";
+            return "👁 正在按步骤协同操作屏幕...";
+        } else if ("bg_app_session".equals(name)) {
+            return "📱 正在后台隐身副屏操作应用...";
         } else if ("run_shell".equals(name)) {
             String cmd = args != null ? args.optString("command", "") : "";
             if (cmd.contains("dumpsys") || cmd.contains("getprop")) {
@@ -522,6 +558,14 @@ public class CommandCoordinator {
                     sink.onToolAudit(true, "⚙ 热修改配置", out);
                 }
                 return "配置已实时生效: " + out;
+            }
+
+            if ("bg_app_session".equals(name)) {
+                String op = args.optString("op", "bg_snapshot");
+                JSONObject bgArgs = new JSONObject(args.optString("args_json", "{}"));
+                String out = BgVirtualDisplayManager.executeMobileOp(app, op, bgArgs).toString();
+                if (sink != null) sink.onToolAudit(true, "📱 隐身副屏 [" + op + "]", out);
+                return out;
             }
 
             if ("query_ui_tree".equals(name)) {

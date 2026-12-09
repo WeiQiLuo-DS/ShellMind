@@ -7,6 +7,7 @@ import org.junit.Test;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -146,5 +147,56 @@ public class ShellMindCoreTest {
         assertEquals(base.accent, updated.accent);
         assertEquals(base.bg, updated.bg);
         assertEquals("#1A2B3C", updated.card);
+    }
+
+    @Test
+    public void accessibilityGuardAndAdSkipClassification() {
+        assertEquals("payment_blocked", ShellMindAccessibilityService.classifyGuardState(true, "普通文本"));
+        assertEquals("payment_blocked", ShellMindAccessibilityService.classifyGuardState(false, "立即支付 ¥199"));
+        assertEquals("captcha_or_login", ShellMindAccessibilityService.classifyGuardState(false, "请完成拖动滑块验证"));
+        assertEquals("normal", ShellMindAccessibilityService.classifyGuardState(false, "酒店房型价格详情"));
+
+        assertTrue(ShellMindAccessibilityService.isAdSkipCandidate("跳过 3s", "", "", true));
+        assertTrue(ShellMindAccessibilityService.isAdSkipCandidate("", "", "splash_ad_close", true));
+        assertFalse(ShellMindAccessibilityService.isAdSkipCandidate("立即预订", "", "btn_book", true));
+    }
+
+    @Test
+    public void wirelessDiscoveryAndContractV2Helpers() throws Exception {
+        String procArp = "IP address       HW type     Flags       HW address            Mask     Device\n"
+                + "192.168.43.105   0x1         0x2         aa:bb:cc:dd:ee:ff     *        ap0\n"
+                + "192.168.43.200   0x1         0x0         00:00:00:00:00:00     *        ap0\n";
+        String ipNeigh = "192.168.1.25 dev wlan0 lladdr 11:22:33:44:55:66 REACHABLE\n"
+                + "192.168.1.99 dev wlan0 FAILED\n";
+        List<String> ips = LubanRemoteClient.parseNeighborIpsFromArpAndIpNeigh(procArp, ipNeigh);
+        assertEquals(2, ips.size());
+        assertTrue(ips.contains("192.168.43.105"));
+        assertTrue(ips.contains("192.168.1.25"));
+
+        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("192.168.43.105"));
+        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("10.0.0.8"));
+        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("172.20.1.2"));
+        assertFalse(LubanRemoteClient.isPrivateLanOrLoopbackHost("8.8.8.8"));
+
+        JSONObject cmd = LubanRemoteClient.buildContractV2CommandPayload(
+                "对比温泉价格", "life", "l3_main", true, true, "k1");
+        assertEquals(2, cmd.getInt("contractVersion"));
+        assertEquals("life", cmd.getString("contextMode"));
+        assertEquals("l3_main", cmd.getString("tier"));
+        assertTrue(cmd.getBoolean("escalateToMainBrain"));
+        assertTrue(cmd.getBoolean("stripL1DraftAdvice"));
+    }
+
+    @Test
+    public void appRecipeVaultSanitizationAndValidation() throws Exception {
+        assertEquals("com.sankuai.meituan", AppRecipeVault.sanitizeRecipeKey(" com.Sankuai.Meituan "));
+        assertEquals("", AppRecipeVault.sanitizeRecipeKey("../bad"));
+
+        assertNull(AppRecipeVault.parseAndValidateRecipe(new JSONObject().put("pkg", "bad;cmd")));
+        JSONObject valid = AppRecipeVault.parseAndValidateRecipe(
+                new JSONObject().put("pkg", "com.example.travel").put("appName", "TravelApp"));
+        assertNotNull(valid);
+        assertEquals("com.example.travel", valid.getString("pkg"));
+        assertTrue(valid.has("dismissHints"));
     }
 }

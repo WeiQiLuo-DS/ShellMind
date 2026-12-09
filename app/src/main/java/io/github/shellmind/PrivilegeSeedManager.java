@@ -264,11 +264,11 @@ public class PrivilegeSeedManager {
     }
 
     /**
-     * 🛡️ 游戏/银行「真·原厂素机净空护盾」：
-     * 立即卸载自身无障碍与无线调试；若 forceDisableUsbAndDevOpts=true（非插线调试或用户主动要求），
-     * 同步将 adb_enabled 与 development_settings_enabled 归零，不留任何调试/自动化特征。
+     * 🛡️ 防检测隐身模式：
+     * 销毁隐身虚拟副屏、立即关闭自身无障碍与无线调试；拔线或强制模式下同步关闭 USB 调试与开发者选项。
      */
     public static String enterCleanShieldMode(Context ctx, boolean forceDisableUsbAndDevOpts) {
+        PrivilegeExecutor.releaseBgDisplay();
         forceDisableOwnAccessibility(ctx);
         putGlobal(ctx, "adb_wifi_enabled", "0");
 
@@ -277,16 +277,16 @@ public class PrivilegeSeedManager {
             putGlobal(ctx, "adb_enabled", "0");
             putGlobal(ctx, "development_settings_enabled", "0");
             FeedbackController.pulseSuccess(ctx);
-            return "🛡️ 已进入满血「真·原厂素机净空态」：无障碍=0、无线调试=0、USB调试=0、开发者选项=0（火种权限仍在，随时可一键自复活）。";
+            return "🛡️ 已进入完整「防检测隐身模式」：无障碍=0、无线调试=0、USB调试=0、开发者选项=0（永久权限仍在）。";
         }
 
         FeedbackController.pulseSuccess(ctx);
         if (usbNow) {
-            return "🛡️ 已开启「插线保护净空态」：无障碍=0、无线调试=0（检测到当前正连接电脑 USB，已保留 USB ADB 不断连；拔线进游戏前再点一次磁贴可全关开发者选项）。";
+            return "🛡️ 已开启「插线保护防检测模式」：无障碍=0、无线调试=0（检测到正连电脑 USB，已保留 USB ADB；拔线前再点一次可全关开发者选项）。";
         } else {
             putGlobal(ctx, "adb_enabled", "0");
             putGlobal(ctx, "development_settings_enabled", "0");
-            return "🛡️ 已进入「真·原厂素机净空态」：无障碍=0、无线调试=0、USB调试=0、开发者选项=0，可放心启动 ACE 反作弊游戏与银行应用。";
+            return "🛡️ 已进入「防检测隐身模式」：无障碍=0、无线调试=0、USB调试=0、开发者选项=0，可放心启动游戏或银行应用。";
         }
     }
 

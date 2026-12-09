@@ -180,7 +180,7 @@ public class PrivilegeExecutor {
                                 .daemon(false)
                                 .processNameSuffix("shell_service")
                                 .debuggable(false)
-                                .version(5);
+                                .version(6);
                     }
                     Shizuku.bindUserService(serviceArgs, USER_SERVICE_CONN);
                 }
@@ -306,6 +306,67 @@ public class PrivilegeExecutor {
             }
         }
         return null;
+    }
+
+    public static int ensureBgDisplay(int width, int height, int dpi) {
+        if (!isShizukuGranted()) return -1;
+        IShellService svc = awaitUserService(4500);
+        if (svc == null) return -1;
+        try {
+            return svc.ensureBgDisplay(width, height, dpi);
+        } catch (Throwable t) {
+            boundService = null;
+            return -1;
+        }
+    }
+
+    public static int getActiveBgDisplayId() {
+        if (!isShizukuGranted()) return -1;
+        IShellService svc = awaitUserService(2500);
+        if (svc == null) return -1;
+        try {
+            return svc.getActiveBgDisplayId();
+        } catch (Throwable t) {
+            boundService = null;
+            return -1;
+        }
+    }
+
+    public static String captureBgDisplayJpegBase64(int maxSide, int quality) {
+        if (!isShizukuGranted()) return "";
+        IShellService svc = awaitUserService(3500);
+        if (svc == null) return "";
+        try {
+            String b64 = svc.captureBgDisplayJpegBase64(maxSide, quality);
+            return b64 != null ? b64 : "";
+        } catch (Throwable t) {
+            boundService = null;
+            return "";
+        }
+    }
+
+    public static void releaseBgDisplay() {
+        if (!isShizukuGranted()) return;
+        IShellService svc = awaitUserService(2000);
+        if (svc == null) return;
+        try {
+            svc.releaseBgDisplay();
+        } catch (Throwable t) {
+            boundService = null;
+        }
+    }
+
+    public static String getBgDisplayDiag() {
+        if (!isShizukuGranted()) return "shizuku_not_granted";
+        IShellService svc = awaitUserService(2500);
+        if (svc == null) return "shell_service_unavailable";
+        try {
+            String d = svc.getBgDisplayDiag();
+            return d != null ? d : "";
+        } catch (Throwable t) {
+            boundService = null;
+            return "ipc_error: " + t.getMessage();
+        }
     }
 
     private static String executeShizukuFallback(String cmd) {

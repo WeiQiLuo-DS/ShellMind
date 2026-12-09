@@ -163,8 +163,9 @@ public class DualMemoryVault {
         File f = new File(ensureMemDir(ctx), USER_MD_FILE);
         if (!f.exists()) {
             String seed = "# USER.md — 机主偏好与本机长期经验\n"
-                    + "- 语音识别偏好：优先使用本机无键盘语音直听，默认关闭 TTS 语音外放播报。\n"
-                    + "- 交互偏好：悬浮胶囊绝不抢夺前台游戏/视频焦点，反馈简洁直给。\n";
+                    + "- 进度汇报铁律：所有智能体每完成一步操作必须简明汇报进度与下一步动作，严禁闷头黑盒干活。\n"
+                    + "- 语音识别偏好：优先使用本机输入法或系统语音识别，默认关闭语音外放播报。\n"
+                    + "- 交互偏好：悬浮球绝不抢夺前台游戏/视频焦点，反馈简洁说人话。\n";
             writeUserMarkdown(ctx, seed);
             return seed;
         }

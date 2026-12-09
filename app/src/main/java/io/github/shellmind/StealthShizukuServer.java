@@ -64,6 +64,12 @@ public class StealthShizukuServer extends IShizukuService.Stub {
 
     public static void main(String[] args) {
         try {
+            try {
+                Class<?> vmRuntimeCls = Class.forName("dalvik.system.VMRuntime");
+                Object runtime = vmRuntimeCls.getDeclaredMethod("getRuntime").invoke(null);
+                vmRuntimeCls.getDeclaredMethod("setHiddenApiExemptions", String[].class)
+                        .invoke(runtime, new Object[]{new String[]{"L"}});
+            } catch (Throwable ignored) {}
             Looper.prepareMainLooper();
             String csv = (args != null && args.length > 0) ? args[0] : "io.github.shellmind";
             System.out.println("[sm_shz_hub] starting uid=" + Os.getuid() + " allowed=" + csv);
@@ -354,6 +360,9 @@ public class StealthShizukuServer extends IShizukuService.Stub {
         if (!isManagerOrShellUid(Binder.getCallingUid())) {
             throw new SecurityException("ShellMind StealthShizukuServer: exit denied");
         }
+        try {
+            embeddedShellService.releaseBgDisplay();
+        } catch (Throwable ignored) {}
         System.exit(0);
     }
 

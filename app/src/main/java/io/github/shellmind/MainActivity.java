@@ -247,6 +247,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         UiLayoutInspector.registerForeground(this);
         CommandCoordinator.attachSink(this);
         PrivilegeExecutor.ensureUserServiceAsync();
+        LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
         updateModeButton();
         if (!"chat".equals(activeTab)) {
             renderActiveTabPanel();
@@ -723,6 +724,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         addFlexBtn(pairRow, "💾 保存连接参数", theme.accent, "#FFFFFF", v -> {
             ConfigManager.saveLubanPairing(this,
                     etUrl.getText().toString(), etToken.getText().toString(), etWs.getText().toString());
+            LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
             Toast.makeText(this, "桌面鲁班连接参数已保存", Toast.LENGTH_SHORT).show();
             renderActiveTabPanel();
         });
@@ -737,6 +739,19 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                 j.optString("apiBase", j.optString("url", ConfigManager.getLubanUrl(this))),
                                 j.optString("token", ""),
                                 j.optString("workspaceDir", ""));
+                        org.json.JSONArray cands = j.optJSONArray("candidateUrls");
+                        if (cands != null && cands.length() > 0) {
+                            StringBuilder csv = new StringBuilder();
+                            for (int i = 0; i < cands.length(); i++) {
+                                String u = cands.optString(i, "").trim();
+                                if (!u.isEmpty()) {
+                                    if (csv.length() > 0) csv.append(',');
+                                    csv.append(u);
+                                }
+                            }
+                            ConfigManager.saveLubanCandidates(this, csv.toString());
+                        }
+                        LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
                         Toast.makeText(this, "已从剪贴板导入桌面鲁班配对信息", Toast.LENGTH_SHORT).show();
                         renderActiveTabPanel();
                         return;
@@ -746,6 +761,24 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             Toast.makeText(this, "剪贴板未检测到配对 JSON ({\"apiBase\":...,\"token\":...})", Toast.LENGTH_LONG).show();
         });
         card.addView(pairRow);
+
+        Button btnAutoFind = makeActionBtn("📡 自动搜寻同 Wi-Fi / 手机热点电脑", "#152936", "#38BDF8");
+        LinearLayout.LayoutParams aflp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        aflp.setMargins(0, dp(8), 0, dp(4));
+        btnAutoFind.setLayoutParams(aflp);
+        btnAutoFind.setOnClickListener(v -> {
+            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的电脑端 dsh-luban (:8952)...");
+            new Thread(() -> {
+                String res = LubanRemoteClient.discoverDesktopLubanUrl(getApplicationContext());
+                runOnUiThread(() -> {
+                    etUrl.setText(ConfigManager.getLubanUrl(MainActivity.this));
+                    tvStatus.setText(res);
+                    Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
+                });
+            }).start();
+        });
+        card.addView(btnAutoFind);
 
         // 快捷远控指令栏
         card.addView(makeFieldLabel("远程操控桌面端 Agent 会话"));
@@ -761,6 +794,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 }).start();
             });
         }
+        addFlexBtn(cmdRow, "🧠 升维", "#2A1B3D", "#E879F9", v -> {
+            switchTab("chat");
+            CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, "");
+        });
         card.addView(cmdRow);
         layoutTabPanel.addView(card);
 
@@ -1009,7 +1046,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private void addWelcomeCard() {
         LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
         TextView title = new TextView(this);
-        title.setText("ShellMind v2.5 · 你的免 Root 安卓随身 AI 助手");
+        title.setText("ShellMind v2.6 · 你的免 Root 安卓随身 AI 助手");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(14f * theme.fontScale);
         title.setTypeface(null, Typeface.BOLD);
@@ -1088,17 +1125,18 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         labels.add("🖼 从相册选择图片 / 截图");
         labels.add("📸 立即抓取当前画面");
         labels.add("📐 0 流量自检当前界面排版裁切");
+        labels.add("🧠 升维交主脑（剥离免费草稿 · 唤醒桌面主脑/反重力）");
         if (pendingImageJpegB64 != null) {
             labels.add("❌ 清除已附加的图片");
         }
         new AlertDialog.Builder(this)
-                .setTitle("多模态与排版工具")
+                .setTitle("多模态与智能调度工具")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
                     if (which == 0) {
                         Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
                         pick.setType("image/*");
                         pick.addCategory(Intent.CATEGORY_OPENABLE);
-                        startActivityForResult(Intent.createChooser(pick, "选择要发送给大管家的图片"), REQ_PICK_IMAGE);
+                        startActivityForResult(Intent.createChooser(pick, "选择要发送给 AI 助手的图片"), REQ_PICK_IMAGE);
                     } else if (which == 1) {
                         Toast.makeText(this, "正在抓取并压缩画面...", Toast.LENGTH_SHORT).show();
                         new Thread(() -> {
@@ -1124,6 +1162,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                     "```json\n" + rep.toString() + "\n```", false));
                         }).start();
                     } else if (which == 3) {
+                        String cur = etInput.getText().toString().trim();
+                        etInput.setText("");
+                        switchTab("chat");
+                        CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, cur);
+                    } else if (which == 4) {
                         pendingImageJpegB64 = null;
                         btnAttachImage.setText("🖼");
                         Toast.makeText(this, "已取消图片附件", Toast.LENGTH_SHORT).show();
@@ -1586,7 +1629,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         scroll.addView(box);
 
         TextView title = new TextView(this);
-        title.setText("⚙ ShellMind v2.5 模型与外观设置");
+        title.setText("⚙ ShellMind v2.6 模型与外观设置");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(15.5f);
         title.setTypeface(null, Typeface.BOLD);

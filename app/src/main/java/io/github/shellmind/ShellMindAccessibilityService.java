@@ -4,7 +4,9 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.SparseArray;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -35,8 +37,61 @@ public class ShellMindAccessibilityService extends AccessibilityService {
 
     private static final String[] SENSITIVE_KEYWORDS = {
             "支付密码", "输入密码", "安全键盘", "确认付款", "立即支付", "收银台",
-            "指纹验证", "面容验证", "银行卡密码", "交易密码", "验证码输入"
+            "指纹验证", "面容验证", "银行卡密码", "交易密码", "验证码输入",
+            "提交订单", "免密支付"
     };
+
+    private static final String[] CAPTCHA_OR_LOGIN_KEYWORDS = {
+            "拖动滑块", "滑块验证", "人机验证", "安全验证", "图形验证码",
+            "请完成验证", "点击验证", "登录过期", "请先登录", "账号密码登录"
+    };
+
+    private static final String[] AD_SKIP_TEXT_KEYWORDS = {
+            "跳过", "跳过广告", "暂不更新", "以后再说", "残忍拒绝", "关闭广告"
+    };
+
+    static String classifyGuardState(boolean passwordField, String combinedText) {
+        if (passwordField) {
+            return "payment_blocked";
+        }
+        if (combinedText == null || combinedText.isEmpty()) {
+            return "normal";
+        }
+        for (String kw : SENSITIVE_KEYWORDS) {
+            if (combinedText.contains(kw)) {
+                return "payment_blocked";
+            }
+        }
+        for (String ck : CAPTCHA_OR_LOGIN_KEYWORDS) {
+            if (combinedText.contains(ck)) {
+                return "captcha_or_login";
+            }
+        }
+        return "normal";
+    }
+
+    static boolean isAdSkipCandidate(String text, String desc, String shortId, boolean clickable) {
+        String t = text != null ? text.trim() : "";
+        String d = desc != null ? desc.trim() : "";
+        String lowT = t.toLowerCase(java.util.Locale.ROOT);
+        String lowD = d.toLowerCase(java.util.Locale.ROOT);
+        for (String kw : AD_SKIP_TEXT_KEYWORDS) {
+            if (t.contains(kw) || d.contains(kw)) return true;
+        }
+        if (lowT.equals("skip") || lowT.startsWith("skip ") || lowD.equals("skip") || lowD.startsWith("skip ")) {
+            return true;
+        }
+        if (clickable && ("×".equals(t) || "✕".equals(t) || "关闭".equals(t) || "关闭".equals(d))) {
+            return true;
+        }
+        if (clickable && shortId != null && !shortId.isEmpty()) {
+            String lowId = shortId.toLowerCase(java.util.Locale.ROOT);
+            if (lowId.matches(".*(^|[_-])(skip|ad_close|iv_close|btn_close|close_ad)([_-]|$).*")) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static void prepareConnectLatch() {
         if (instance == null) {
@@ -159,6 +214,259 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             } catch (Exception ignored) {}
             return o;
         }
+    }
+
+    public List<AccessibilityWindowInfo> getWindowsForDisplay(int targetDisplayId) {
+        if (targetDisplayId >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                SparseArray<List<AccessibilityWindowInfo>> byDisplay = getWindowsOnAllDisplays();
+                if (byDisplay != null) {
+                    List<AccessibilityWindowInfo> list = byDisplay.get(targetDisplayId);
+                    if (list != null) return list;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (targetDisplayId <= 0) {
+            List<AccessibilityWindowInfo> list = getWindows();
+            return list != null ? list : new ArrayList<>();
+        }
+        return new ArrayList<>();
+    }
+
+    public String[] evaluateGuardAcrossDisplay(int targetDisplayId) {
+        List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
+        if (windows.isEmpty() && targetDisplayId <= 0) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) {
+                String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
+                if (!pkg.isEmpty() && !"io.github.shellmind".equals(pkg) && ConfigManager.isPackageBlacklisted(this, pkg)) {
+                    return new String[]{"payment_blocked", "当前应用位于隐私黑名单 (" + pkg + ")"};
+                }
+                int[] budget = new int[]{1800};
+                String[] res = new String[]{"normal", ""};
+                scanNodeForGuard(root, budget, res);
+                return res;
+            }
+            return new String[]{"normal", ""};
+        }
+        String[] res = new String[]{"normal", ""};
+        for (AccessibilityWindowInfo win : windows) {
+            if (win == null) continue;
+            AccessibilityNodeInfo wRoot = win.getRoot();
+            if (wRoot == null) continue;
+            try { wRoot.refresh(); } catch (Throwable ignored) {}
+            String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
+            if (!wPkg.isEmpty() && !"io.github.shellmind".equals(wPkg) && ConfigManager.isPackageBlacklisted(this, wPkg)) {
+                return new String[]{"payment_blocked", "当前窗口属于隐私黑名单应用 (" + wPkg + ")"};
+            }
+            int[] budget = new int[]{1800};
+            scanNodeForGuard(wRoot, budget, res);
+            if (!"normal".equals(res[0])) return res;
+        }
+        return res;
+    }
+
+    private void scanNodeForGuard(AccessibilityNodeInfo node, int[] budget, String[] outGuard) {
+        if (node == null || budget[0] <= 0) return;
+        budget[0]--;
+        if (!node.isVisibleToUser()) return;
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+        String combined = (text + " " + desc).trim();
+        String cls = classifyGuardState(node.isPassword(), combined);
+        if ("payment_blocked".equals(cls)) {
+            outGuard[0] = "payment_blocked";
+            outGuard[1] = node.isPassword() ? "检测到密码输入框 (isPassword=true)" : ("检测到支付/密码敏感元素: " + combined);
+            return;
+        }
+        if ("captcha_or_login".equals(cls) && "normal".equals(outGuard[0])) {
+            outGuard[0] = "captcha_or_login";
+            outGuard[1] = "检测到登录/滑块或人机验证: " + combined;
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            scanNodeForGuard(node.getChild(i), budget, outGuard);
+            if ("payment_blocked".equals(outGuard[0])) return;
+        }
+    }
+
+    public JSONObject dumpDisplaySnapshotJson(int targetDisplayId, String preferPkg, int maxNodes) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("displayId", targetDisplayId);
+            String[] guard = evaluateGuardAcrossDisplay(targetDisplayId);
+            String guardState = guard[0];
+            String guardReason = guard[1];
+            out.put("guardState", guardState);
+            if (!guardReason.isEmpty()) out.put("guardReason", guardReason);
+
+            List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
+            List<AccessibilityNodeInfo> targetRoots = new ArrayList<>();
+            String activePkg = "";
+
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                AccessibilityNodeInfo r = win.getRoot();
+                if (r == null) continue;
+                String pkg = r.getPackageName() != null ? r.getPackageName().toString() : "";
+                if ("io.github.shellmind".equals(pkg) && windows.size() > 1) continue;
+                if (preferPkg != null && !preferPkg.isEmpty() && !preferPkg.equals(pkg)) continue;
+                targetRoots.add(r);
+                if (activePkg.isEmpty() && !pkg.isEmpty()) activePkg = pkg;
+            }
+            if (targetRoots.isEmpty()) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    AccessibilityNodeInfo r = win.getRoot();
+                    if (r == null) continue;
+                    String pkg = r.getPackageName() != null ? r.getPackageName().toString() : "";
+                    if ("io.github.shellmind".equals(pkg) && windows.size() > 1) continue;
+                    targetRoots.add(r);
+                    if (activePkg.isEmpty() && !pkg.isEmpty()) activePkg = pkg;
+                }
+            }
+            if (targetRoots.isEmpty() && targetDisplayId <= 0) {
+                AccessibilityNodeInfo r = getRootInActiveWindow();
+                if (r != null) {
+                    targetRoots.add(r);
+                    if (r.getPackageName() != null) activePkg = r.getPackageName().toString();
+                }
+            }
+            out.put("package", activePkg);
+
+            if ("payment_blocked".equals(guardState)) {
+                lastScreenSensitive = true;
+                out.put("adCandidates", new JSONArray());
+                out.put("nodeCount", 0);
+                out.put("nodes", new JSONArray());
+                out.put("warning", "触发支付/密码安全停机：" + guardReason + "，已禁止自动化操作。");
+                return out;
+            }
+
+            List<JSONObject> nodes = new ArrayList<>();
+            JSONArray adCandidates = new JSONArray();
+            int limit = Math.max(20, Math.min(140, maxNodes));
+            int[] visitBudget = new int[]{2000};
+            for (AccessibilityNodeInfo r : targetRoots) {
+                try { r.refresh(); } catch (Throwable ignored) {}
+                traverseDeepNode(r, nodes, adCandidates, limit, visitBudget);
+            }
+            JSONArray nodesArr = new JSONArray();
+            for (JSONObject n : nodes) nodesArr.put(n);
+            out.put("adCandidates", adCandidates);
+            out.put("nodeCount", nodesArr.length());
+            out.put("nodes", nodesArr);
+        } catch (Throwable t) {
+            try { out.put("error", t.getMessage()); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private void traverseDeepNode(
+            AccessibilityNodeInfo node,
+            List<JSONObject> out,
+            JSONArray adCandidates,
+            int limit,
+            int[] visitBudget
+    ) {
+        if (node == null || visitBudget[0] <= 0) return;
+        visitBudget[0]--;
+        if (!node.isVisibleToUser()) return;
+
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+        boolean clickable = node.isClickable();
+        boolean editable = node.isEditable();
+        boolean scrollable = node.isScrollable();
+        String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+        int slash = viewId.indexOf(":id/");
+        if (slash > 0) viewId = viewId.substring(slash + 4);
+
+        Rect rect = new Rect();
+        node.getBoundsInScreen(rect);
+
+        if ((clickable || editable || !text.isEmpty() || !desc.isEmpty())
+                && rect.width() > 2 && rect.height() > 2) {
+            try {
+                if (adCandidates.length() < 8 && isAdSkipCandidate(text, desc, viewId, clickable)) {
+                    JSONObject ad = new JSONObject();
+                    if (!text.isEmpty()) ad.put("text", text);
+                    if (!desc.isEmpty()) ad.put("desc", desc);
+                    if (!viewId.isEmpty()) ad.put("id", viewId);
+                    ad.put("cx", rect.centerX());
+                    ad.put("cy", rect.centerY());
+                    adCandidates.put(ad);
+                }
+                if (out.size() < limit) {
+                    JSONObject item = new JSONObject();
+                    if (!text.isEmpty()) item.put("text", text.length() > 60 ? text.substring(0, 60) : text);
+                    if (!desc.isEmpty() && !desc.equals(text)) item.put("desc", desc.length() > 40 ? desc.substring(0, 40) : desc);
+                    if (!viewId.isEmpty()) item.put("id", viewId);
+                    if (clickable) item.put("click", true);
+                    if (editable) item.put("edit", true);
+                    if (scrollable) item.put("scroll", true);
+                    item.put("cx", rect.centerX());
+                    item.put("cy", rect.centerY());
+                    item.put("bounds", rect.left + "," + rect.top + "," + rect.right + "," + rect.bottom);
+                    out.add(item);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        int count = node.getChildCount();
+        for (int i = 0; i < count && visitBudget[0] > 0; i++) {
+            traverseDeepNode(node.getChild(i), out, adCandidates, limit, visitBudget);
+        }
+    }
+
+    public boolean clickNodeByTextOnDisplay(int targetDisplayId, String targetText) {
+        if (targetText == null || targetText.trim().isEmpty()) return false;
+        String[] guard = evaluateGuardAcrossDisplay(targetDisplayId);
+        if (!"normal".equals(guard[0])) return false;
+
+        List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
+        for (AccessibilityWindowInfo win : windows) {
+            if (win == null) continue;
+            AccessibilityNodeInfo root = win.getRoot();
+            if (root == null) continue;
+            List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(targetText);
+            if (matches == null) continue;
+            for (AccessibilityNodeInfo m : matches) {
+                if (m == null || !m.isVisibleToUser() || m.isPassword()) continue;
+                AccessibilityNodeInfo clickable = m;
+                int depth = 0;
+                while (clickable != null && !clickable.isClickable() && depth < 5) {
+                    clickable = clickable.getParent();
+                    depth++;
+                }
+                if (clickable != null && clickable.isClickable() && !clickable.isPassword()) {
+                    if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                }
+            }
+        }
+        return targetDisplayId <= 0 && clickNodeByText(targetText, "界面操作");
+    }
+
+    public boolean inputTextOnDisplay(int targetDisplayId, String text) {
+        if (text == null) return false;
+        String[] guard = evaluateGuardAcrossDisplay(targetDisplayId);
+        if (!"normal".equals(guard[0])) return false;
+
+        List<AccessibilityWindowInfo> windows = getWindowsForDisplay(targetDisplayId);
+        for (AccessibilityWindowInfo win : windows) {
+            if (win == null) continue;
+            AccessibilityNodeInfo root = win.getRoot();
+            if (root == null) continue;
+            AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (target == null || !target.isEditable()) target = findFirstEditable(root);
+            if (target != null && !target.isPassword()) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+            }
+        }
+        return targetDisplayId <= 0 && inputTextIntoEditable(text);
     }
 
     public String scanSensitiveAcrossAllWindows() {

@@ -7,23 +7,43 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 桌面端鲁班工作台 (dsh-luban, 默认 127.0.0.1:8952/api/workbench-v2) 双向远控客户端 (Joint Contract v1)：
- * 1. GET  /remote/state?sinceSeq=<N>&workspaceDir=<encoded> (Bearer <token>) 增量拉取状态与 question.opened；
- * 2. POST /remote/command?workspaceDir=<encoded> 发送远控指令（如 /continue, /compact, /decide <qid> <1..N>）；
- * 3. 自动为拍板指令附加幂等键 idempotencyKey = "q:" + questionId + ":" + oneBasedIdx，防止弱网重复触发。
+ * 桌面端鲁班工作台 (dsh-luban :8952/api/workbench-v2) 双向无线联动客户端 (Joint Contract v2)：
+ * 1. 支持同 Wi-Fi / 手机开热点免数据线自动发现（ARP 邻居表秒级探测 + 子网并发扫活 + candidateUrls）；
+ * 2. 支持手机端 0 付费 API 委托桌面端「四级算力调度（L1 网页 / L2 氢快反 / L3 主脑）」及「🧠 升维去草稿」；
+ * 3. 支持后台长轮询拉取桌面氢外勤工单，调用 BgVirtualDisplayManager 在隐身副屏跑原生 App 并回传结果。
  */
 public class LubanRemoteClient {
 
+    private static final int DEFAULT_PORT = 8952;
     private static volatile long lastSeq = 0;
+    private static final AtomicBoolean workerLoopStarted = new AtomicBoolean(false);
+    private static final Pattern IPV4_PATTERN = Pattern.compile("\\b((?:\\d{1,3}\\.){3}\\d{1,3})\\b");
 
     public static class ProbeStatus {
         public final boolean reachable;
@@ -41,9 +61,210 @@ public class LubanRemoteClient {
         }
     }
 
+    public static class DelegateResult {
+        public final boolean accepted;
+        public final String replyMarkdown;
+        public final String tierUsed;
+
+        public DelegateResult(boolean accepted, String replyMarkdown, String tierUsed) {
+            this.accepted = accepted;
+            this.replyMarkdown = replyMarkdown;
+            this.tierUsed = tierUsed;
+        }
+    }
+
+    static boolean isPrivateLanOrLoopbackHost(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h)) return true;
+        String[] parts = h.split("\\.");
+        if (parts.length != 4) return false;
+        try {
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            int c = Integer.parseInt(parts[2]);
+            int d = Integer.parseInt(parts[3]);
+            if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
+            if (a == 127 || a == 10) return true;
+            if (a == 192 && b == 168) return true;
+            if (a == 172 && b >= 16 && b <= 31) return true;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    static List<String> parseNeighborIpsFromArpAndIpNeigh(String procArpText, String ipNeighText) {
+        Set<String> ips = new LinkedHashSet<>();
+        for (String src : new String[]{procArpText, ipNeighText}) {
+            if (src == null || src.isEmpty()) continue;
+            for (String line : src.split("\\r?\\n")) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("IP address")) continue;
+                if (trimmed.contains("00:00:00:00:00:00") || trimmed.contains("FAILED") || trimmed.contains("INCOMPLETE")) {
+                    continue;
+                }
+                Matcher m = IPV4_PATTERN.matcher(trimmed);
+                if (m.find()) {
+                    String ip = m.group(1);
+                    if (!"0.0.0.0".equals(ip) && isPrivateLanOrLoopbackHost(ip)) {
+                        ips.add(ip);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(ips);
+    }
+
+    static JSONObject buildContractV2CommandPayload(
+            String text,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey
+    ) {
+        JSONObject payload = new JSONObject();
+        try {
+            String cmd = text != null ? text.trim() : "";
+            payload.put("text", cmd);
+            payload.put("command", cmd);
+            payload.put("channel", "shellmind");
+            payload.put("contractVersion", 2);
+            payload.put("contextMode", contextMode != null && !contextMode.isEmpty() ? contextMode : "life");
+            payload.put("tier", tier != null && !tier.isEmpty() ? tier : "auto");
+            payload.put("escalateToMainBrain", escalateToMainBrain);
+            payload.put("stripL1DraftAdvice", stripL1DraftAdvice);
+            try {
+                if (android.os.Build.MODEL != null) payload.put("senderId", android.os.Build.MODEL);
+            } catch (Throwable ignored) {}
+            payload.put("idempotencyKey", (idempotencyKey != null && !idempotencyKey.isEmpty())
+                    ? idempotencyKey : ("cmd:" + UUID.randomUUID().toString().substring(0, 12)));
+        } catch (Throwable ignored) {}
+        return payload;
+    }
+
+    public static String discoverDesktopLubanUrl(Context ctx) {
+        if (ctx == null) return "未找到有效上下文";
+        Set<String> candidateBases = new LinkedHashSet<>();
+        String saved = trimSlash(ConfigManager.getLubanUrl(ctx));
+        if (!saved.isEmpty()) candidateBases.add(saved);
+
+        String savedCandidates = ConfigManager.getLubanCandidates(ctx);
+        if (!savedCandidates.isEmpty()) {
+            for (String u : savedCandidates.split(",")) {
+                String clean = trimSlash(u.trim());
+                if (!clean.isEmpty()) candidateBases.add(clean);
+            }
+        }
+
+        // 1. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（重点针对手机开热点给电脑）
+        String arpProc = readFileTextQuietly("/proc/net/arp");
+        String ipNeighOut = ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", "ip neigh 2>/dev/null"}, 3);
+        List<String> neighborIps = parseNeighborIpsFromArpAndIpNeigh(arpProc, ipNeighOut);
+        for (String ip : neighborIps) {
+            candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
+        }
+
+        // 2. USB adb reverse 默认回环地址 + 当前局域网同网段常用探测
+        candidateBases.add("http://127.0.0.1:" + DEFAULT_PORT + "/api/workbench-v2");
+        List<String> subnetIps = enumerateLocalSubnetCandidates(64);
+        for (String ip : subnetIps) {
+            candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
+        }
+
+        String winner = probeFirstReachableBase(new ArrayList<>(candidateBases));
+        if (winner != null && !winner.isEmpty()) {
+            ConfigManager.saveLubanPairing(ctx, winner, null, null);
+            startOrEnsureMobileWorkerLoop(ctx);
+            return "✅ 已自动发现桌面鲁班并切换至: " + winner;
+        }
+        return "⚠ 暂未扫到在线桌面鲁班 (:8952)。请确认电脑已启动 dsh-luban 且手机与电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
+    }
+
+    private static String probeFirstReachableBase(List<String> bases) {
+        if (bases.isEmpty()) return null;
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(24, bases.size()));
+        List<Future<String>> futures = new ArrayList<>();
+        try {
+            for (final String base : bases) {
+                futures.add(pool.submit((Callable<String>) () -> checkLubanPingOrState(base) ? base : null));
+            }
+            long deadline = System.currentTimeMillis() + 3200;
+            for (Future<String> f : futures) {
+                long remain = Math.max(50, deadline - System.currentTimeMillis());
+                try {
+                    String hit = f.get(remain, TimeUnit.MILLISECONDS);
+                    if (hit != null) return hit;
+                } catch (Throwable ignored) {}
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        return null;
+    }
+
+    private static boolean checkLubanPingOrState(String base) {
+        for (String path : new String[]{"/remote/ping", "/remote/state?sinceSeq=0"}) {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(base + path);
+                String host = u.getHost();
+                if (!isPrivateLanOrLoopbackHost(host)) return false;
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(420);
+                conn.setReadTimeout(600);
+                int code = conn.getResponseCode();
+                if (code == 200) {
+                    String body = readStream(conn.getInputStream());
+                    if (body.contains("dsh-luban") || body.contains("seq") || body.contains("contractVersion")) {
+                        return true;
+                    }
+                } else if (code == 401 || code == 403) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return false;
+    }
+
+    private static List<String> enumerateLocalSubnetCandidates(int cap) {
+        List<String> out = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements() && out.size() < cap) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements() && out.size() < cap) {
+                    InetAddress addr = addrs.nextElement();
+                    if (!(addr instanceof Inet4Address)) continue;
+                    String ip = addr.getHostAddress();
+                    if (!isPrivateLanOrLoopbackHost(ip)) continue;
+                    int lastDot = ip.lastIndexOf('.');
+                    if (lastDot <= 0) continue;
+                    String prefix = ip.substring(0, lastDot + 1);
+                    String selfLast = ip.substring(lastDot + 1);
+                    // 先扫常见网关/电脑分配前段 IP (1~30, 100~135)
+                    for (int h = 1; h <= 25 && out.size() < cap; h++) {
+                        if (!String.valueOf(h).equals(selfLast)) out.add(prefix + h);
+                    }
+                    for (int h = 100; h <= 140 && out.size() < cap; h++) {
+                        if (!String.valueOf(h).equals(selfLast)) out.add(prefix + h);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     public static ProbeStatus probeAndFetchState(Context ctx, boolean resetSeq) {
         if (!ConfigManager.isPartEnabled(ctx, "luban-remote")) {
-            return new ProbeStatus(false, false, 0, "桌面鲁班远控零件已关闭", null);
+            return new ProbeStatus(false, false, 0, "桌面鲁班远控开关已关闭", null);
         }
         if (resetSeq) lastSeq = 0;
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
@@ -60,7 +281,7 @@ public class LubanRemoteClient {
         try {
             conn = (HttpURLConnection) new URL(urlSb.toString()).openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(1800);
+            conn.setConnectTimeout(1500);
             conn.setReadTimeout(3500);
             if (!token.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
@@ -79,30 +300,79 @@ public class LubanRemoteClient {
                     OverlayHudManager.renderLubanQuestion(ctx, activeQ);
                 }
                 return new ProbeStatus(true, true, code,
-                        "桌面端 dsh-luban 在线已鉴权 (seq=" + lastSeq + ")", json);
+                        "桌面端 dsh-luban 在线已连接 (seq=" + lastSeq + ")", json);
             }
 
             if (code == 401 || code == 403) {
                 return new ProbeStatus(true, false, code,
-                        "桌面端 dsh-luban 在线 (:8952 端口已通，HTTP " + code + " 等待配对 Token 或在桌面端开启 remote-commander)",
-                        null);
+                        "桌面端 dsh-luban 在线 (:8952 端口已通，等待填写或更新配对 Token)", null);
             }
 
             return new ProbeStatus(true, false, code, "桌面端返回 HTTP " + code + ": " + body, null);
         } catch (Throwable e) {
             return new ProbeStatus(false, false, -1,
-                    "未探测到桌面端 (:8952 离线或未配置局域网地址: " + e.getMessage() + ")", null);
+                    "未连上桌面鲁班 (" + base + ": " + e.getMessage() + ")", null);
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
     public static String sendRemoteCommand(Context ctx, String command, String idempotencyKey) {
-        if (command == null || command.trim().isEmpty()) return "空远控命令";
+        DelegateResult res = sendContractCommandInternal(ctx, command, "life", "auto", false, false, idempotencyKey);
+        return res.replyMarkdown;
+    }
+
+    public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
+        String tier = escalateToMainBrain ? "l3_main" : "auto";
+        return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, escalateToMainBrain, null);
+    }
+
+    private static DelegateResult sendContractCommandInternal(
+            Context ctx,
+            String command,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey
+    ) {
+        if (command == null || command.trim().isEmpty()) {
+            return new DelegateResult(false, "空远控命令", tier);
+        }
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
         String token = ConfigManager.getLubanToken(ctx);
         String ws = ConfigManager.getLubanWorkspace(ctx);
 
+        DelegateResult firstAttempt = postCommandToBase(base, token, ws, command,
+                contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+        if (firstAttempt.accepted) {
+            FeedbackController.pulseSuccess(ctx);
+            return firstAttempt;
+        }
+        if (firstAttempt.replyMarkdown.startsWith("❌")) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                DelegateResult retry = postCommandToBase(newBase, token, ws, command,
+                        contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+                if (retry.accepted) FeedbackController.pulseSuccess(ctx);
+                return retry;
+            }
+        }
+        return firstAttempt;
+    }
+
+    private static DelegateResult postCommandToBase(
+            String base,
+            String token,
+            String ws,
+            String command,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey
+    ) {
         StringBuilder urlSb = new StringBuilder(base).append("/remote/command");
         if (!ws.isEmpty()) {
             urlSb.append("?workspaceDir=").append(Uri.encode(ws));
@@ -112,8 +382,8 @@ public class LubanRemoteClient {
         try {
             conn = (HttpURLConnection) new URL(urlSb.toString()).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout(12000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setRequestProperty("x-workbench-remote", "1");
@@ -121,14 +391,8 @@ public class LubanRemoteClient {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }
 
-            JSONObject payload = new JSONObject();
-            payload.put("text", command.trim());
-            payload.put("command", command.trim());
-            payload.put("channel", "shellmind");
-            payload.put("senderId", android.os.Build.MODEL);
-            payload.put("idempotencyKey", (idempotencyKey != null && !idempotencyKey.isEmpty())
-                    ? idempotencyKey : ("cmd:" + UUID.randomUUID().toString().substring(0, 12)));
-
+            JSONObject payload = buildContractV2CommandPayload(
+                    command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
@@ -136,20 +400,132 @@ public class LubanRemoteClient {
             int code = conn.getResponseCode();
             String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code >= 200 && code < 300) {
-                FeedbackController.pulseSuccess(ctx);
-                return "✅ 桌面鲁班已接收指令 `" + command.trim() + "` -> " + (body.isEmpty() ? "OK" : body);
+                String shown = body;
+                String respTier = tier;
+                try {
+                    JSONObject obj = new JSONObject(body);
+                    respTier = obj.optString("tier", tier);
+                    String txt = obj.optString("reply", obj.optString("answer",
+                            obj.optString("summary", obj.optString("message", ""))));
+                    if (!txt.isEmpty()) shown = txt;
+                } catch (Throwable ignored) {}
+                String prefix = escalateToMainBrain
+                        ? "✅ 已升维并发送至桌面鲁班高智商主脑：\n"
+                        : "✅ 桌面鲁班已接收 `" + command.trim() + "`：\n";
+                return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier);
             }
-            return "⚠ 桌面鲁班返回 HTTP " + code + ": " + body;
+            return new DelegateResult(false, "⚠ 桌面鲁班返回 HTTP " + code + ": " + body, tier);
         } catch (Throwable e) {
-            return "❌ 桌面鲁班连接失败: " + e.getMessage();
+            return new DelegateResult(false, "❌ 桌面鲁班连接失败: " + e.getMessage(), tier);
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
-    /**
-     * Joint Contract v1 规范拍板：command = "/decide <questionId> <1..N>"，幂等键 = "q:<questionId>:<idx>"
-     */
+    public static void startOrEnsureMobileWorkerLoop(Context ctx) {
+        if (ctx == null || !ConfigManager.isPartEnabled(ctx, "luban-remote")) return;
+        String token = ConfigManager.getLubanToken(ctx);
+        if (token.isEmpty()) return;
+        if (!workerLoopStarted.compareAndSet(false, true)) return;
+
+        final Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> {
+            int backoffMs = 4000;
+            while (ConfigManager.isPartEnabled(app, "luban-remote")) {
+                try {
+                    String tkn = ConfigManager.getLubanToken(app);
+                    if (tkn.isEmpty()) {
+                        Thread.sleep(10000);
+                        continue;
+                    }
+                    boolean handled = pollAndExecuteOnce(app);
+                    backoffMs = handled ? 300 : 3500;
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ie) {
+                    break;
+                } catch (Throwable err) {
+                    backoffMs = Math.min(20000, backoffMs + 4000);
+                    try { Thread.sleep(backoffMs); } catch (InterruptedException ignored) { break; }
+                }
+            }
+            workerLoopStarted.set(false);
+        }, "sm_luban_mobile_worker");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static boolean pollAndExecuteOnce(Context app) throws Exception {
+        String base = trimSlash(ConfigManager.getLubanUrl(app));
+        String token = ConfigManager.getLubanToken(app);
+        JSONObject caps = new JSONObject()
+                .put("contractVersion", 2)
+                .put("virtualDisplayReady", PrivilegeExecutor.isShizukuGranted())
+                .put("activeBgDisplayId", PrivilegeExecutor.getActiveBgDisplayId())
+                .put("a11yEnhancedWebReady", true)
+                .put("hasLocalApiKey", !ModelProfileManager.getApiKeyForSlot(app, "primary").isEmpty())
+                .put("appRecipes", AppRecipeVault.listRecipesSummary(app))
+                .put("waitMs", 12000);
+
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(base + "/remote/mobile/poll").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(caps.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code == 404) {
+                // 兼容尚未升级 /remote/mobile/poll 的 v1 桌面端
+                Thread.sleep(10000);
+                return false;
+            }
+            if (code < 200 || code >= 300) return false;
+            String body = readStream(conn.getInputStream());
+            if (body.isEmpty()) return false;
+            JSONObject resp = new JSONObject(body);
+            JSONObject action = resp.has("op") ? resp : resp.optJSONObject("action");
+            if (action == null || !action.has("op")) return false;
+
+            String actionId = action.optString("actionId", "");
+            String taskId = action.optString("taskId", "");
+            String op = action.optString("op", "");
+            JSONObject args = action.optJSONObject("args");
+            JSONObject res = BgVirtualDisplayManager.executeMobileOp(app, op, args);
+            res.put("actionId", actionId);
+            if (!taskId.isEmpty()) res.put("taskId", taskId);
+            postMobileResult(base, token, res);
+            return true;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static void postMobileResult(String base, String token, JSONObject resultPayload) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(base + "/remote/mobile/result").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(resultPayload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public static String decideQuestion(Context ctx, String questionId, int oneBasedOptionIndex) {
         String cmd = "/decide " + questionId + " " + oneBasedOptionIndex;
         String idem = "q:" + questionId + ":" + oneBasedOptionIndex;
@@ -179,6 +555,18 @@ public class LubanRemoteClient {
     private static String trimSlash(String url) {
         if (url == null || url.isEmpty()) return "http://127.0.0.1:8952/api/workbench-v2";
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+    }
+
+    private static String readFileTextQuietly(String path) {
+        try (FileInputStream fis = new FileInputStream(path);
+             BufferedReader br = new BufferedReader(new InputStreamReader(fis, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     private static String readStream(InputStream is) throws Exception {

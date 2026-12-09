@@ -150,6 +150,14 @@ public class ConfigManager {
         ed.apply();
     }
 
+    public static String getLubanCandidates(Context ctx) {
+        return prefs(ctx).getString("luban_candidates", "").trim();
+    }
+
+    public static void saveLubanCandidates(Context ctx, String csvUrls) {
+        prefs(ctx).edit().putString("luban_candidates", csvUrls != null ? csvUrls.trim() : "").apply();
+    }
+
     public static String applyConfigPatch(Context ctx, JSONObject patch) {
         if (patch == null) return "未提供配置补丁";
         if (patch.has("profile")) {
