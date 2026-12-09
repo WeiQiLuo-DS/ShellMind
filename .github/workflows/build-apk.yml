@@ -34,24 +34,30 @@ jobs:
 
       # 可选：若仓库 Secrets 配齐 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD，自动编译同签名 Release 包供无损覆盖更新
       - name: Build Signed Release APK (Optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        id: build_release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Optional release signing secrets not configured; skipping signed release APK."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          trap 'rm -f app/release.jks' EXIT
           gradle assembleRelease \
             -Pandroid.injected.signing.store.file="$PWD/app/release.jks" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
             --stacktrace
-          rm -f app/release.jks
+          echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK Artifact
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: steps.build_release.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ShellMind-release-apk
