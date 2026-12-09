@@ -202,11 +202,36 @@ public class ModelProfileManager {
         return s != null ? s : new JSONObject();
     }
 
+    static boolean isSameOrigin(String urlA, String urlB) {
+        if (urlA == null || urlB == null) return false;
+        try {
+            URL a = new URL(urlA.trim());
+            URL b = new URL(urlB.trim());
+            String sa = a.getProtocol() != null ? a.getProtocol().toLowerCase(Locale.ROOT) : "";
+            String sb = b.getProtocol() != null ? b.getProtocol().toLowerCase(Locale.ROOT) : "";
+            String ha = a.getHost() != null ? a.getHost().toLowerCase(Locale.ROOT) : "";
+            String hb = b.getHost() != null ? b.getHost().toLowerCase(Locale.ROOT) : "";
+            int pa = a.getPort() > 0 ? a.getPort() : ("https".equals(sa) ? 443 : 80);
+            int pb = b.getPort() > 0 ? b.getPort() : ("https".equals(sb) ? 443 : 80);
+            return !sa.isEmpty() && !ha.isEmpty() && sa.equals(sb) && ha.equals(hb) && pa == pb;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static String getApiKeyForSlot(Context ctx, String slot) {
         SharedPreferences sp = ConfigManager.prefs(ctx);
         if ("helper".equals(slot)) {
             String hk = sp.getString("helper_api_key", "").trim();
-            return hk.isEmpty() ? sp.getString("api_key", "").trim() : hk;
+            if (!hk.isEmpty()) return hk;
+            JSONObject helper = getSlot(ctx, "helper");
+            JSONObject primary = getSlot(ctx, "primary");
+            String hUrl = helper.optString("baseUrl", "").trim();
+            String pUrl = primary.optString("baseUrl", sp.getString("base_url", "")).trim();
+            if (!hUrl.isEmpty() && isSameOrigin(hUrl, pUrl)) {
+                return sp.getString("api_key", "").trim();
+            }
+            return "";
         }
         return sp.getString("api_key", "").trim();
     }
@@ -447,11 +472,13 @@ public class ModelProfileManager {
                 return false;
             }
         }
+        Socket raw = null;
         SSLSocket ssl = null;
         try {
+            raw = new Socket();
+            raw.connect(new InetSocketAddress(host, port), 1400);
             SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
-            ssl = (SSLSocket) factory.createSocket();
-            ssl.connect(new InetSocketAddress(host, port), 1400);
+            ssl = (SSLSocket) factory.createSocket(raw, host, port, true);
             ssl.setSoTimeout(1800);
             ssl.startHandshake();
             return true;
@@ -460,6 +487,8 @@ public class ModelProfileManager {
         } finally {
             if (ssl != null) {
                 try { ssl.close(); } catch (Throwable ignored) {}
+            } else if (raw != null) {
+                try { raw.close(); } catch (Throwable ignored) {}
             }
         }
     }

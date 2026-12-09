@@ -255,7 +255,13 @@ public class XRayPortalScanner {
             }
             if (spec.startsWith("intent:")) {
                 Intent parsed = Intent.parseUri(spec, Intent.URI_INTENT_SCHEME);
-                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                parsed.setComponent(null);
+                parsed.setSelector(null);
+                int strip = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
+                parsed.setFlags((parsed.getFlags() & ~strip) | Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(parsed);
                 return true;
             }

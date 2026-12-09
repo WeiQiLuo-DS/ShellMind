@@ -7,6 +7,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 鲁班统一指令协调中枢 (CommandCoordinator)：
@@ -37,7 +38,7 @@ public class CommandCoordinator {
     }
 
     private static volatile UiSink activeSink;
-    private static volatile boolean agentLoopRunning = false;
+    private static final AtomicBoolean agentLoopRunning = new AtomicBoolean(false);
     private static volatile boolean emergencyStopRequested = false;
     private static final JSONArray SESSION_HISTORY = new JSONArray();
 
@@ -50,7 +51,7 @@ public class CommandCoordinator {
     }
 
     public static boolean isAgentLoopRunning() {
-        return agentLoopRunning;
+        return agentLoopRunning.get();
     }
 
     public static synchronized void clearSessionHistory() {
@@ -100,20 +101,27 @@ public class CommandCoordinator {
                 ? rawInput.trim()
                 : (hasImage ? "请帮我查看并处理这张图片里的内容" : "请听取并执行语音指令");
 
-        if (agentLoopRunning && !hasImage && !hasAudio) {
-            injectUserSteer(app, text);
+        if (agentLoopRunning.get()) {
+            if (!hasImage && !hasAudio) {
+                injectUserSteer(app, text);
+            } else {
+                UiSink busySink = activeSink;
+                String msg = "⏳ 上一轮任务还在执行中，请等几秒完成或先点 [⏹ 急停] 再发送图片/语音。";
+                if (busySink != null) busySink.onSystemNote(msg);
+                OverlayHudManager.updateStatus(app, "⏳ 任务执行中", msg);
+            }
             return;
         }
 
         String displayTurn = text;
         if (hasImage) displayTurn = "🖼 [附图片] " + text;
-        else if (hasAudio) displayTurn = "🎙 [原生语音直听直调]";
+        else if (hasAudio) displayTurn = "🎙 [语音指令]";
 
         UiSink sink = activeSink;
         if (sink != null) sink.onUserTurn(displayTurn);
 
         new Thread(() -> {
-            // Stage 0: <1ms 端侧脊髓快反射拦截（仅纯文本直达；图片/语音直听直接进多模态或转写闭环）
+            // Stage 0: <1ms 本地快匹配拦截（仅纯文本直达）
             if (!hasImage && !hasAudio) {
                 FastNluEngine.FastResult fast = FastNluEngine.tryExecuteLocal(app, text);
                 if (fast.matched) {
@@ -129,14 +137,18 @@ public class CommandCoordinator {
             ModelProfileManager.syncPrimaryFromPrefs(app);
             final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
             if (apiKey.isEmpty()) {
-                String warn = "⚠ 本地快反射未命中，且尚未配置云端大模型 API Key。请打开 ShellMind 台面右上角 ⚙ 或向导完成配置。";
+                String warn = "⚠ 本地快捷规则未命中，且尚未填写大模型 API Key。请点右上角 ⚙ 或新手向导完成配置。";
                 OverlayHudManager.updateStatus(app, "⚠ 需配 API Key", warn);
                 UiSink s0 = activeSink;
                 if (s0 != null) s0.onSystemNote(warn);
                 return;
             }
 
-            agentLoopRunning = true;
+            if (!agentLoopRunning.compareAndSet(false, true)) {
+                UiSink busySink = activeSink;
+                if (busySink != null) busySink.onSystemNote("⏳ 上一轮任务仍在执行中，请稍后再试或先点 [⏹ 急停]。");
+                return;
+            }
             emergencyStopRequested = false;
             UiSink sStart = activeSink;
             if (sStart != null) sStart.onBusyStateChanged(true);
@@ -176,6 +188,7 @@ public class CommandCoordinator {
                 }
 
                 int stepGuard = 0;
+                boolean emittedAssistantReply = false;
                 while (!emergencyStopRequested && stepGuard++ < 10) {
                     boolean sensitive = ShellMindAccessibilityService.isLastScreenSensitive();
                     String themeJson = ThemeManager.load(app).toJson().toString();
@@ -238,7 +251,7 @@ public class CommandCoordinator {
                     if (routeResp.degraded) {
                         UiSink s = activeSink;
                         if (s != null) {
-                            s.onSystemNote("⚡ 主模型响应拥塞，已 6s 无感切换至备用模型 `" + routeResp.actualModelUsed + "`");
+                            s.onSystemNote("⚡ 主模型超时或繁忙，已自动切换至备用模型 `" + routeResp.actualModelUsed + "`");
                         }
                     }
 
@@ -271,6 +284,7 @@ public class CommandCoordinator {
                     UiSink s = activeSink;
                     if (!th.isEmpty() && s != null) s.onThought(th);
                     if (!an.isEmpty()) {
+                        emittedAssistantReply = true;
                         if (s != null) s.onAssistantMessage(an, routeResp.actualModelUsed);
                         String plainPreview = an.replaceAll("[#*`]", "").trim();
                         OverlayHudManager.updateStatus(app, "✅ " + routeResp.actualModelUsed,
@@ -312,18 +326,47 @@ public class CommandCoordinator {
                         SESSION_HISTORY.put(new JSONObject().put("role", "user").put("parts", replyParts));
                     }
                 }
+                if (!emergencyStopRequested && !emittedAssistantReply) {
+                    OverlayHudManager.updateStatus(app, "⚠ 执行未输出正文", "已达步骤上限或模型返回空结果");
+                    UiSink sEnd = activeSink;
+                    if (sEnd != null) {
+                        sEnd.onSystemNote("⚠ 本轮执行已达到步骤上限或模型未返回正文，请查看上方工具记录或直接继续追问。");
+                    }
+                }
             } catch (Throwable e) {
                 String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 OverlayHudManager.updateStatus(app, "❌ 执行异常", msg);
                 UiSink s = activeSink;
                 if (s != null) s.onSystemNote("❌ 请求异常: " + msg);
             } finally {
-                agentLoopRunning = false;
+                scrubBinaryInlineDataFromHistory();
+                agentLoopRunning.set(false);
                 PrivilegeSeedManager.forceDisableOwnAccessibility(app);
                 UiSink s = activeSink;
                 if (s != null) s.onBusyStateChanged(false);
             }
         }).start();
+    }
+
+    private static void scrubBinaryInlineDataFromHistory() {
+        synchronized (CommandCoordinator.class) {
+            for (int i = 0; i < SESSION_HISTORY.length(); i++) {
+                JSONObject turn = SESSION_HISTORY.optJSONObject(i);
+                if (turn == null) continue;
+                JSONArray parts = turn.optJSONArray("parts");
+                if (parts == null) continue;
+                for (int p = 0; p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part != null && part.has("inlineData")) {
+                        try {
+                            JSONObject inline = part.optJSONObject("inlineData");
+                            String mime = inline != null ? inline.optString("mimeType", "media") : "media";
+                            parts.put(p, new JSONObject().put("text", "[已处理的媒体附件: " + mime + "]"));
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }
     }
 
     private static String describeToolInPlainChinese(String name, JSONObject args) {
@@ -440,14 +483,19 @@ public class CommandCoordinator {
                 if (apkPath.isEmpty() || !apkFile.exists()) {
                     return "❌ 更新失败：APK 文件不存在 (" + apkPath + ")";
                 }
-                String sigCheck = verifySameSignature(app, apkPath);
+                String canonical = apkFile.getCanonicalPath();
+                if (!canonical.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")
+                        || canonical.indexOf('\n') >= 0 || canonical.indexOf('\r') >= 0 || canonical.indexOf('\0') >= 0) {
+                    return "❌ 安全拦截：非法的 APK 文件路径";
+                }
+                String sigCheck = verifySameSignature(app, canonical);
                 if (sigCheck != null) {
                     if (sink != null) sink.onToolAudit(false, "📦 签名校验拦截", sigCheck);
                     return sigCheck;
                 }
-                String cmd = "pm install -r \"" + apkPath + "\"";
+                String cmd = "pm install -r " + PrivilegeExecutor.shQuote(canonical);
                 boolean approved = sink != null && sink.requestHighRiskApproval(
-                        "无损覆盖更新 ShellMind（证书签名校验通过，保留全部数据与永久火种）",
+                        "同签名覆盖更新 ShellMind（保留全部配置、记忆与系统授权）",
                         cmd,
                         "覆盖安装 " + apkFile.getName());
                 String out = approved
@@ -493,15 +541,21 @@ public class CommandCoordinator {
                     for (int i = 0; i < steps.length() && !emergencyStopRequested; i++) {
                         JSONObject st = steps.getJSONObject(i);
                         String op = st.optString("op", "");
+                        String sensitiveReason = svc.scanSensitiveAcrossAllWindows();
+                        if (sensitiveReason != null) {
+                            log.append("Step ").append(i + 1).append(" 检测到敏感界面（").append(sensitiveReason)
+                                    .append("），已安全停机并交由用户本人操作。\n");
+                            break;
+                        }
                         if (!expectedPkg.isEmpty()) {
                             ShellMindAccessibilityService.SemanticDump check = svc.dumpSemanticTree(10);
                             if (check.sensitive) {
-                                log.append("Step ").append(i + 1).append(" 触发敏感界面物理收束，已安全停机。\n");
+                                log.append("Step ").append(i + 1).append(" 检测到敏感界面，已安全停机。\n");
                                 break;
                             }
                             if (!check.packageName.isEmpty() && !check.packageName.equals(expectedPkg)) {
                                 log.append("Step ").append(i + 1).append(" 窗口跳变为 ").append(check.packageName)
-                                        .append(" (!=").append(expectedPkg).append(")，已中止剩余批处理重新对齐。\n");
+                                        .append(" (!=").append(expectedPkg).append(")，已中止剩余步骤重新对齐。\n");
                                 break;
                             }
                         }

@@ -109,8 +109,22 @@ public class StateSnapshotManager {
         if (cm == null) throw new IllegalStateException("未找到相机闪光灯服务");
         String[] ids = cm.getCameraIdList();
         if (ids.length == 0) throw new IllegalStateException("无可用闪光灯单元");
-        final String camId = ids[0];
+        String chosen = null;
+        for (String id : ids) {
+            try {
+                Boolean hasFlash = cm.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (Boolean.TRUE.equals(hasFlash)) {
+                    chosen = id;
+                    break;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (chosen == null) chosen = ids[0];
+        final String camId = chosen;
         final boolean prev = torchActive;
+        cm.setTorchMode(camId, turnOn);
+        torchActive = turnOn;
         push("手电筒恢复为" + (prev ? "开启" : "关闭"), c -> {
             CameraManager m = (CameraManager) c.getSystemService(Context.CAMERA_SERVICE);
             if (m != null) {
@@ -118,7 +132,5 @@ public class StateSnapshotManager {
                 torchActive = prev;
             }
         });
-        cm.setTorchMode(camId, turnOn);
-        torchActive = turnOn;
     }
 }

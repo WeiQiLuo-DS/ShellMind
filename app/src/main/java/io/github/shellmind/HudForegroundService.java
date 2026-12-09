@@ -22,15 +22,17 @@ public class HudForegroundService extends Service {
 
     private static final String CHANNEL_ID = "sm_hud_channel";
     private static final int NOTIF_ID = 2048;
+    private static volatile boolean micActive = false;
 
     public static void ensureStarted(Context ctx) {
         ensureStarted(ctx, false);
     }
 
     public static void ensureStarted(Context ctx, boolean promoteMic) {
+        if (promoteMic) micActive = true;
         try {
             Intent i = new Intent(ctx, HudForegroundService.class);
-            i.putExtra("promote_mic", promoteMic);
+            i.putExtra("promote_mic", promoteMic || micActive);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i);
             } else {
@@ -41,7 +43,21 @@ public class HudForegroundService extends Service {
         }
     }
 
+    public static void demoteMicQuietly(Context ctx) {
+        micActive = false;
+        try {
+            Intent i = new Intent(ctx, HudForegroundService.class);
+            i.putExtra("demote_mic", true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(i);
+            } else {
+                ctx.startService(i);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void stopQuietly(Context ctx) {
+        micActive = false;
         try {
             ctx.stopService(new Intent(ctx, HudForegroundService.class));
         } catch (Throwable ignored) {}
@@ -50,13 +66,19 @@ public class HudForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        promoteForeground(false);
+        promoteForeground(micActive);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean demote = intent != null && intent.getBooleanExtra("demote_mic", false);
         boolean wantMic = intent != null && intent.getBooleanExtra("promote_mic", false);
-        promoteForeground(wantMic);
+        if (demote) {
+            micActive = false;
+        } else if (wantMic) {
+            micActive = true;
+        }
+        promoteForeground(micActive);
         return START_STICKY;
     }
 
@@ -86,11 +108,11 @@ public class HudForegroundService extends Service {
                     : new Notification.Builder(this);
 
             Notification n = b.setSmallIcon(R.drawable.ic_tile_mic)
-                    .setContentTitle("ShellMind 灵动悬浮球待命中")
-                    .setContentText("点击悬浮球开口直听 · 平时 0 无障碍驻留")
+                    .setContentTitle("ShellMind 侧边悬浮球运行中")
+                    .setContentText("点一下直接语音控机 · 平时不挂着无障碍")
                     .setContentIntent(piVoice)
                     .setOngoing(true)
-                    .addAction(new Notification.Action.Builder(null, "🛡 素机净空", piShield).build())
+                    .addAction(new Notification.Action.Builder(null, "🛡 游戏隐藏模式", piShield).build())
                     .build();
 
             if (Build.VERSION.SDK_INT >= 34) {
@@ -104,6 +126,7 @@ public class HudForegroundService extends Service {
                         SelfDiagnostics.log("FGS", "Promoted FGS with MICROPHONE|SPECIAL_USE");
                         return;
                     } catch (Throwable micErr) {
+                        micActive = false;
                         SelfDiagnostics.log("FGS", "Mic FGS fallback to SPECIAL_USE: " + micErr.getMessage());
                     }
                 }
@@ -112,7 +135,9 @@ public class HudForegroundService extends Service {
                 startForeground(NOTIF_ID, n);
             }
         } catch (Throwable e) {
+            micActive = false;
             SelfDiagnostics.log("FGS", "promoteForeground err: " + e.getMessage());
+            stopSelf();
         }
     }
 

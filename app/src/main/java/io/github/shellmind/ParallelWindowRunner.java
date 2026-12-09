@@ -45,13 +45,20 @@ public class ParallelWindowRunner {
         // 1. 若特权通道可用，优先用 am start --windowingMode 5 强制 Freeform 小窗（部分 OEM 会忽略普通进程的 launchWindowingMode）
         PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
         if (mode == PrivilegeExecutor.Mode.SHIZUKU || mode == PrivilegeExecutor.Mode.ROOT) {
-            String compArg = intent.getComponent() != null
-                    ? ("-n " + intent.getComponent().flattenToShortString())
-                    : ("-p " + target + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
-            String cmd = "am start --windowingMode " + WINDOWING_MODE_FREEFORM + " " + compArg;
-            String out = PrivilegeExecutor.execute(mode, cmd);
-            if (out != null && !out.contains("Error") && !out.contains("Exception")) {
-                return "✅ 已通过特权并行小窗拉起 `" + target + "` (" + boundsPreset + ")：\n" + out.trim();
+            String compStr = intent.getComponent() != null ? intent.getComponent().flattenToShortString() : "";
+            boolean safe = !compStr.isEmpty()
+                    ? PrivilegeExecutor.isValidPackageOrComponent(compStr)
+                    : PrivilegeExecutor.isValidPackageOrComponent(target);
+            if (safe) {
+                String compArg = !compStr.isEmpty()
+                        ? ("-n " + PrivilegeExecutor.shQuote(compStr))
+                        : ("-p " + PrivilegeExecutor.shQuote(target)
+                        + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
+                String cmd = "am start --windowingMode " + WINDOWING_MODE_FREEFORM + " " + compArg;
+                String out = PrivilegeExecutor.execute(mode, cmd);
+                if (out != null && !out.contains("Error") && !out.contains("Exception")) {
+                    return "✅ 已通过特权并行小窗拉起 `" + target + "` (" + boundsPreset + ")：\n" + out.trim();
+                }
             }
         }
 
@@ -99,18 +106,7 @@ public class ParallelWindowRunner {
      * 基于 PrivilegeSeedManager.findPhysicalTouchDeviceId() 生成物理电容屏注入脚本（不抢输入法焦点）
      */
     public static String buildPhysicalTapCommand(int x, int y) {
-        int devId = PrivilegeSeedManager.findPhysicalTouchDeviceId();
-        if (devId < 0) {
-            return "input tap " + x + " " + y;
-        }
-        String dev = "/dev/input/event" + devId;
-        return "sendevent " + dev + " 3 57 1 && "
-                + "sendevent " + dev + " 3 53 " + x + " && "
-                + "sendevent " + dev + " 3 54 " + y + " && "
-                + "sendevent " + dev + " 1 330 1 && "
-                + "sendevent " + dev + " 0 0 0 && "
-                + "sendevent " + dev + " 3 57 -1 && "
-                + "sendevent " + dev + " 1 330 0 && "
-                + "sendevent " + dev + " 0 0 0";
+        if (x < 0 || y < 0) return "";
+        return "input tap " + x + " " + y;
     }
 }

@@ -243,7 +243,7 @@ public class DualMemoryVault {
         return "已归档至长期记忆库 (" + docId + ", FTS=" + ftsEngineLabel + ")";
     }
 
-    private static SQLiteDatabase openMemoryDb(Context ctx) {
+    private static synchronized SQLiteDatabase openMemoryDb(Context ctx) {
         SQLiteDatabase db = ctx.openOrCreateDatabase(FTS_DB_NAME, Context.MODE_PRIVATE, null);
         try {
             db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts5 USING fts5("
@@ -271,7 +271,7 @@ public class DualMemoryVault {
         }
     }
 
-    private static void indexIntoFts(Context ctx, String docId, String kind, String title, String body) {
+    private static synchronized void indexIntoFts(Context ctx, String docId, String kind, String title, String body) {
         SQLiteDatabase db = null;
         try {
             db = openMemoryDb(ctx);
@@ -290,6 +290,12 @@ public class DualMemoryVault {
         }
     }
 
+    static String buildFtsPrefixQuery(String rawQuery) {
+        if (rawQuery == null) return "";
+        String cleaned = rawQuery.trim().replace("\"", "").replace("*", "");
+        return cleaned.isEmpty() ? "" : ("\"" + cleaned + "\"*");
+    }
+
     public static synchronized JSONArray searchMemoryFts(Context ctx, String query, int limit) {
         JSONArray results = new JSONArray();
         if (query == null || query.trim().isEmpty()) return results;
@@ -300,12 +306,14 @@ public class DualMemoryVault {
         try {
             db = openMemoryDb(ctx);
             if (ftsNativeReady) {
-                String safeMatch = "\"" + q.replace("\"", "") + "*\"";
-                try {
-                    c = db.rawQuery("SELECT doc_id, kind, title, body FROM " + ftsTableName
-                                    + " WHERE " + ftsTableName + " MATCH ? LIMIT ?",
-                            new String[]{safeMatch, String.valueOf(max)});
-                } catch (Throwable ignored) {}
+                String safeMatch = buildFtsPrefixQuery(q);
+                if (!safeMatch.isEmpty()) {
+                    try {
+                        c = db.rawQuery("SELECT doc_id, kind, title, body FROM " + ftsTableName
+                                        + " WHERE " + ftsTableName + " MATCH ? LIMIT ?",
+                                new String[]{safeMatch, String.valueOf(max)});
+                    } catch (Throwable ignored) {}
+                }
                 if (c == null || c.getCount() == 0) {
                     if (c != null) c.close();
                     String like = "%" + q + "%";
@@ -335,7 +343,7 @@ public class DualMemoryVault {
         return results;
     }
 
-    public static boolean isFts5Supported(Context ctx) {
+    public static synchronized boolean isFts5Supported(Context ctx) {
         SQLiteDatabase db = null;
         try {
             db = openMemoryDb(ctx);
@@ -347,7 +355,7 @@ public class DualMemoryVault {
         }
     }
 
-    public static String getFtsEngineLabel(Context ctx) {
+    public static synchronized String getFtsEngineLabel(Context ctx) {
         isFts5Supported(ctx);
         return ftsEngineLabel;
     }

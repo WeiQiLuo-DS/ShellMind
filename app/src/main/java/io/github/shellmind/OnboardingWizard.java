@@ -77,7 +77,7 @@ public class OnboardingWizard {
         // --- 步骤 1：配置模型接口与 API Key（支持任意厂商/模型） ---
         root.addView(makeSectionTitle(activity, "第 1 步：配置模型接口与 API Key", theme.accent, p8));
         TextView keyHint = new TextView(activity);
-        keyHint.setText("选下方模板自动填地址与协议（支持 Gemini / 豆包火山方舟 / DeepSeek / 硅基流动 / 自定义），密钥仅存本机；其余高级能力可连上后交由大管家实测引导设置。");
+        keyHint.setText("如搭配电脑端「桌面鲁班 (DSH 鲁班工作台)」免费 ACP 使用，手机端可不填 API Key；如需手机独立对话，选下方模板填好地址与密钥（仅存本机）。");
         keyHint.setTextColor(Color.parseColor("#94A3B8"));
         keyHint.setTextSize(12f);
         root.addView(keyHint);
@@ -159,6 +159,7 @@ public class OnboardingWizard {
                 try {
                     java.util.List<String> list = ModelProfileManager.fetchRemoteModels(activity, u, k, selectedProto[0]);
                     activity.runOnUiThread(() -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
                         if (list.isEmpty()) {
                             Toast.makeText(activity, "接口未返回模型清单（豆包等可手填接入点 ep-xxxx）", Toast.LENGTH_LONG).show();
                             return;
@@ -190,12 +191,12 @@ public class OnboardingWizard {
             Toast.makeText(activity, "剪贴板为空，请先复制 API Key", Toast.LENGTH_SHORT).show();
         });
 
-        // --- 步骤 2：高权限火种与按需供血通道 ---
-        root.addView(makeSectionTitle(activity, "第 2 步：底层权限通道（永久火种 SEED✓）", theme.accent, p12));
+        // --- 步骤 2：高级系统权限（连电脑授权一次，拔线长期有效） ---
+        root.addView(makeSectionTitle(activity, "第 2 步：高级系统权限（一次授权 · 拔线有效）", theme.accent, p12));
         TextView permGuide = new TextView(activity);
         permGuide.setText(
-                "• 永久火种模式（推荐）：通过电脑 ADB 一次性过户，拔线/重启均永久有效；支持卸掉原版 Shizuku 规避黑名单。\n"
-                        + "• 若需第三方 Shizuku 工具协同：可在「🎛 控制台」或跟大管家对话启用隐身供血中枢 (sm_shz_hub)。\n"
+                "• 永久免连电脑权限（推荐）：用电脑 ADB 授权一次后，拔线/重启均长期有效；无需长期开着原版 Shizuku。\n"
+                        + "• 若需给本机其他工具提供权限：可在「🎛 快捷开关」启用内置权限共享。\n"
                         + "• KernelSU / Magisk 用户直接在管理器授予本应用 root 即可。");
         permGuide.setTextColor(Color.parseColor("#94A3B8"));
         permGuide.setTextSize(12f);
@@ -228,17 +229,17 @@ public class OnboardingWizard {
             boolean shiGranted = PrivilegeExecutor.isShizukuGranted();
 
             StringBuilder sb = new StringBuilder("【当前设备实时体检】\n");
-            sb.append(hasKey ? "✅ API Key：已填写\n" : "⚠️ API Key：尚未填写\n");
-            sb.append(hasSeed ? "✅ 永久过户火种权限已激活 (SEED✓，无需安装原版 Shizuku)\n"
-                    : "⭕ 永久过户火种：待电脑 ADB 一次过户授权\n");
+            sb.append(hasKey ? "✅ API Key：已填写\n" : "⭕ API Key：未填写（如用桌面鲁班联动可跳过）\n");
+            sb.append(hasSeed ? "✅ 永久免连电脑权限已激活（无需安装原版 Shizuku）\n"
+                    : "⭕ 永久免连电脑权限：待电脑 ADB 一次授权\n");
             if (shiGranted) {
-                sb.append("✅ 隐身/ADB 通道：已就绪（uid=2000 供血在线）\n");
-                btnShizukuAction.setText("✅ 永久火种 + ADB 双擎已就绪");
-                btnShizukuAction.setOnClickListener(v -> Toast.makeText(activity, "SEED+ADB 双擎通道已就绪！", Toast.LENGTH_SHORT).show());
+                sb.append("✅ 内置权限共享 / ADB：已就绪 (uid=2000)\n");
+                btnShizukuAction.setText("✅ 完整授权已就绪");
+                btnShizukuAction.setOnClickListener(v -> Toast.makeText(activity, "永久权限 + ADB 完整授权已就绪！", Toast.LENGTH_SHORT).show());
             } else if (hasSeed) {
-                sb.append("⚡ 隐身 Shizuku 中枢：待命（可在「控制台」脱机 TLS 唤醒）\n");
-                btnShizukuAction.setText("✅ 永久火种 SEED✓ 已激活（无需原版 Shizuku）");
-                btnShizukuAction.setOnClickListener(v -> Toast.makeText(activity, "永久火种 SEED✓ 已就绪，如需供血请切到控制台唤醒中枢。", Toast.LENGTH_SHORT).show());
+                sb.append("⚡ 内置权限共享：待命（可在「快捷开关」按需唤醒）\n");
+                btnShizukuAction.setText("✅ 已激活永久授权（可免装原版 Shizuku）");
+                btnShizukuAction.setOnClickListener(v -> Toast.makeText(activity, "永久权限已就绪，如需共享给其他应用请前往「快捷开关」唤醒。", Toast.LENGTH_SHORT).show());
             } else if (shiRunning) {
                 sb.append("⚠️ Shizuku：服务运行中，点下方按钮一键授权\n");
                 btnShizukuAction.setText("⚡ 一键授权 Shizuku 权限");
@@ -251,9 +252,16 @@ public class OnboardingWizard {
                     if (launch != null) activity.startActivity(launch);
                 });
             } else {
-                sb.append("⭕ ADB / 原版 Shizuku：未连接（可通过电脑 ADB 一次性注入永久火种）\n");
-                btnShizukuAction.setText("查看开源项目引导 / 无线调试 ↗");
-                btnShizukuAction.setOnClickListener(v -> activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+                sb.append("⭕ ADB / Shizuku：未连接（可用电脑 ADB 一次授权，拔线也有效）\n");
+                btnShizukuAction.setText("打开开发者选项 / 无线调试 ↗");
+                btnShizukuAction.setOnClickListener(v -> {
+                    try {
+                        activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+                    } catch (Exception e) {
+                        activity.startActivity(new Intent(Settings.ACTION_SETTINGS));
+                        Toast.makeText(activity, "请先在「关于手机」连续点击版本号 7 次开启开发者选项", Toast.LENGTH_LONG).show();
+                    }
+                });
             }
             sb.append(hasRoot ? "✅ Root (su)：已检测到 Root 权限通道" : "⭕ Root (su)：未检测到（KernelSU 用户请在管理器授权本应用）");
             statusView.setText(sb.toString());

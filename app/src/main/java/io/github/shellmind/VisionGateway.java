@@ -108,7 +108,7 @@ public class VisionGateway {
         if (mode == PrivilegeExecutor.Mode.SHIZUKU || mode == PrivilegeExecutor.Mode.ROOT) {
             try {
                 String b64 = PrivilegeExecutor.execute(mode,
-                        "screencap -p /data/local/tmp/sm_cap.png && base64 /data/local/tmp/sm_cap.png | tr -d '\\n\\r' && rm -f /data/local/tmp/sm_cap.png");
+                        "screencap -p | base64 | tr -d '\\n\\r'");
                 if (b64 != null && b64.length() > 200 && !b64.contains("Permission denied")) {
                     byte[] raw = Base64.decode(b64.trim(), Base64.DEFAULT);
                     Bitmap decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length);

@@ -2,6 +2,7 @@ package io.github.shellmind;
 
 import android.content.Context;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -36,18 +37,24 @@ public class ShellUserService extends IShellService.Stub {
             ProcessBuilder pb = new ProcessBuilder(argv);
             pb.redirectErrorStream(true);
             process = pb.start();
+            try { process.getOutputStream().close(); } catch (Throwable ignored) {}
 
             final InputStream is = process.getInputStream();
-            final StringBuilder out = new StringBuilder();
+            final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            final boolean[] truncated = new boolean[]{false};
             Thread reader = new Thread(() -> {
                 byte[] buf = new byte[4096];
                 int n;
                 try {
                     while ((n = is.read(buf)) != -1) {
-                        if (out.length() < MAX_IPC_CHARS) {
-                            String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
-                            int remain = MAX_IPC_CHARS - out.length();
-                            out.append(chunk.length() <= remain ? chunk : chunk.substring(0, remain));
+                        synchronized (baos) {
+                            int remain = MAX_IPC_CHARS - baos.size();
+                            if (remain > 0) {
+                                baos.write(buf, 0, Math.min(n, remain));
+                            }
+                            if (n > remain || baos.size() >= MAX_IPC_CHARS) {
+                                truncated[0] = true;
+                            }
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -59,14 +66,20 @@ public class ShellUserService extends IShellService.Stub {
             if (!finished) {
                 process.destroyForcibly();
                 reader.join(500);
-                String partial = out.toString().trim();
+                String partial;
+                synchronized (baos) {
+                    partial = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+                }
                 return (partial.isEmpty() ? "" : partial + "\n")
                         + "⚠ 命令执行超过 " + timeoutSec + " 秒已自动终止（若执行 logcat/ping/top 等持续命令，请加 -d 或 -c 参数）。";
             }
             reader.join(1000);
             int code = process.exitValue();
-            String res = out.toString().trim();
-            if (out.length() >= MAX_IPC_CHARS) {
+            String res;
+            synchronized (baos) {
+                res = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+            }
+            if (truncated[0]) {
                 res += "\n...(输出超过 48KB 已安全截断)";
             }
             if (res.isEmpty()) {

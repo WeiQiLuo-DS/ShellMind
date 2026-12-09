@@ -161,27 +161,84 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         }
     }
 
-    public SemanticDump dumpSemanticTree(int maxNodes) {
+    public String scanSensitiveAcrossAllWindows() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null && !windows.isEmpty()) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                AccessibilityNodeInfo wRoot = win.getRoot();
+                if (wRoot == null) continue;
+                String wPkg = wRoot.getPackageName() != null ? wRoot.getPackageName().toString() : "";
+                if (!wPkg.isEmpty() && !"io.github.shellmind".equals(wPkg) && ConfigManager.isPackageBlacklisted(this, wPkg)) {
+                    lastScreenSensitive = true;
+                    return "当前窗口属于隐私黑名单应用 (" + wPkg + ")";
+                }
+                int[] budget = new int[]{1500};
+                String hit = scanNodeForSensitive(wRoot, budget);
+                if (hit != null) {
+                    lastScreenSensitive = true;
+                    return hit;
+                }
+            }
+            lastScreenSensitive = false;
+            return null;
+        }
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) {
-            return new SemanticDump(lastForegroundPackage, false, "", new JSONArray());
+            lastScreenSensitive = false;
+            return null;
+        }
+        String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
+        if (!pkg.isEmpty() && ConfigManager.isPackageBlacklisted(this, pkg)) {
+            lastScreenSensitive = true;
+            return "当前应用位于隐私黑名单 (" + pkg + ")";
+        }
+        int[] budget = new int[]{1500};
+        String hit = scanNodeForSensitive(root, budget);
+        lastScreenSensitive = (hit != null);
+        return hit;
+    }
+
+    private String scanNodeForSensitive(AccessibilityNodeInfo node, int[] budget) {
+        if (node == null || budget[0] <= 0) return null;
+        budget[0]--;
+        if (!node.isVisibleToUser()) return null;
+        if (node.isPassword()) {
+            return "检测到密码输入框 (isPassword=true)";
+        }
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+        String combined = text + " " + desc;
+        for (String kw : SENSITIVE_KEYWORDS) {
+            if (combined.contains(kw)) {
+                return "检测到支付/密码敏感元素「" + kw + "」";
+            }
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            String hit = scanNodeForSensitive(node.getChild(i), budget);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    public SemanticDump dumpSemanticTree(int maxNodes) {
+        String sensitiveReason = scanSensitiveAcrossAllWindows();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            return new SemanticDump(lastForegroundPackage, sensitiveReason != null,
+                    sensitiveReason != null ? sensitiveReason : "", new JSONArray());
         }
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : lastForegroundPackage;
         lastForegroundPackage = pkg;
 
-        if (ConfigManager.isPackageBlacklisted(this, pkg)) {
+        if (sensitiveReason != null) {
             lastScreenSensitive = true;
-            return new SemanticDump(pkg, true, "当前应用位于隐私黑名单 (" + pkg + ")", new JSONArray());
+            return new SemanticDump(pkg, true, sensitiveReason, new JSONArray());
         }
 
         List<JSONObject> collected = new ArrayList<>();
-        String[] sensitiveHit = new String[]{null};
-        traverseNode(root, collected, Math.max(15, Math.min(120, maxNodes)), sensitiveHit);
-
-        if (sensitiveHit[0] != null) {
-            lastScreenSensitive = true;
-            return new SemanticDump(pkg, true, sensitiveHit[0], new JSONArray());
-        }
+        traverseNode(root, collected, Math.max(15, Math.min(120, maxNodes)));
 
         lastScreenSensitive = false;
         JSONArray arr = new JSONArray();
@@ -192,27 +249,13 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     private void traverseNode(
             AccessibilityNodeInfo node,
             List<JSONObject> out,
-            int limit,
-            String[] sensitiveHit
+            int limit
     ) {
-        if (node == null || sensitiveHit[0] != null || out.size() >= limit) return;
+        if (node == null || out.size() >= limit) return;
         if (!node.isVisibleToUser()) return;
-
-        if (node.isPassword()) {
-            sensitiveHit[0] = "检测到密码输入框 (isPassword=true)";
-            return;
-        }
 
         String text = node.getText() != null ? node.getText().toString().trim() : "";
         String desc = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
-        String combined = text + " " + desc;
-        for (String kw : SENSITIVE_KEYWORDS) {
-            if (combined.contains(kw)) {
-                sensitiveHit[0] = "检测到支付/密码敏感元素「" + kw + "」";
-                return;
-            }
-        }
-
         boolean clickable = node.isClickable();
         boolean editable = node.isEditable();
         boolean scrollable = node.isScrollable();
@@ -242,19 +285,20 @@ public class ShellMindAccessibilityService extends AccessibilityService {
 
         int count = node.getChildCount();
         for (int i = 0; i < count; i++) {
-            traverseNode(node.getChild(i), out, limit, sensitiveHit);
-            if (sensitiveHit[0] != null || out.size() >= limit) return;
+            traverseNode(node.getChild(i), out, limit);
+            if (out.size() >= limit) return;
         }
     }
 
     public boolean clickNodeByText(String targetText, String stepLabel) {
+        if (scanSensitiveAcrossAllWindows() != null) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || targetText == null || targetText.isEmpty()) return false;
         List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(targetText);
         if (matches == null || matches.isEmpty()) return false;
 
         for (AccessibilityNodeInfo m : matches) {
-            if (m == null || !m.isVisibleToUser()) continue;
+            if (m == null || !m.isVisibleToUser() || m.isPassword()) continue;
             Rect r = new Rect();
             m.getBoundsInScreen(r);
             AccessibilityNodeInfo clickable = m;
@@ -263,7 +307,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
                 clickable = clickable.getParent();
                 depth++;
             }
-            if (clickable != null && clickable.isClickable()) {
+            if (clickable != null && clickable.isClickable() && !clickable.isPassword()) {
                 OverlayHudManager.showTargetHalo(this, r, "点击「" + targetText + "」", stepLabel);
                 return clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
@@ -275,13 +319,14 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean inputTextIntoEditable(String text) {
+        if (scanSensitiveAcrossAllWindows() != null) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
         AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (target == null || !target.isEditable()) {
             target = findFirstEditable(root);
         }
-        if (target != null) {
+        if (target != null && !target.isPassword()) {
             Rect r = new Rect();
             target.getBoundsInScreen(r);
             OverlayHudManager.showTargetHalo(this, r, "填入文本", text.length() > 16 ? text.substring(0, 16) + "…" : text);
@@ -294,13 +339,14 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean pasteIntoFocusedNode() {
+        if (scanSensitiveAcrossAllWindows() != null) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
         AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (target == null || !target.isEditable()) {
             target = findFirstEditable(root);
         }
-        if (target != null) {
+        if (target != null && !target.isPassword()) {
             target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             return target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
         }
@@ -309,7 +355,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
 
     private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node) {
         if (node == null || !node.isVisibleToUser()) return null;
-        if (node.isEditable()) return node;
+        if (node.isEditable() && !node.isPassword()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo hit = findFirstEditable(node.getChild(i));
             if (hit != null) return hit;
@@ -379,7 +425,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean dispatchTap(int x, int y, Rect targetBounds, String title, String subtitle) {
-        if (x <= 0 || y <= 0) return false;
+        if (x <= 0 || y <= 0 || scanSensitiveAcrossAllWindows() != null) return false;
         Rect haloRect = (targetBounds != null && targetBounds.width() > 0)
                 ? targetBounds : new Rect(x - 36, y - 36, x + 36, y + 36);
         OverlayHudManager.showTargetHalo(this, haloRect, title, subtitle);
@@ -408,6 +454,7 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     }
 
     public boolean dispatchSwipe(int x1, int y1, int x2, int y2, long durationMs) {
+        if (scanSensitiveAcrossAllWindows() != null) return false;
         Path path = new Path();
         path.moveTo(x1, y1);
         path.lineTo(x2, y2);

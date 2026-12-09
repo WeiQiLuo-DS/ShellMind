@@ -50,6 +50,13 @@ public class ShellMindVoiceSessionService extends VoiceInteractionSessionService
 
         private void captureStructureSummary(AssistStructure structure, AssistContent content) {
             try {
+                if (structure != null && structure.getActivityComponent() != null) {
+                    String pkg = structure.getActivityComponent().getPackageName();
+                    if (pkg != null && ConfigManager.isPackageBlacklisted(getContext(), pkg)) {
+                        lastAssistSummary = "";
+                        return;
+                    }
+                }
                 StringBuilder sb = new StringBuilder();
                 if (structure != null && structure.getActivityComponent() != null) {
                     sb.append("Component=").append(structure.getActivityComponent().flattenToShortString());
@@ -70,9 +77,17 @@ public class ShellMindVoiceSessionService extends VoiceInteractionSessionService
 
         private void walkViewNode(AssistStructure.ViewNode vn, StringBuilder sb) {
             if (vn == null || sb.length() >= 1200) return;
-            CharSequence txt = vn.getText();
-            if (txt != null && txt.length() > 0) {
-                sb.append(" [").append(txt.length() > 40 ? txt.subSequence(0, 40) : txt).append("]");
+            int inputType = vn.getInputType();
+            int variation = inputType & android.text.InputType.TYPE_MASK_VARIATION;
+            boolean isPwd = variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                    || variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+            if (!isPwd) {
+                CharSequence txt = vn.getText();
+                if (txt != null && txt.length() > 0) {
+                    sb.append(" [").append(txt.length() > 40 ? txt.subSequence(0, 40) : txt).append("]");
+                }
             }
             for (int i = 0; i < vn.getChildCount() && sb.length() < 1200; i++) {
                 walkViewNode(vn.getChildAt(i), sb);

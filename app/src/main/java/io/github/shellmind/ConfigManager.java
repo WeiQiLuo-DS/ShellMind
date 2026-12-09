@@ -19,18 +19,18 @@ public class ConfigManager {
     public static final String PREFS_NAME = "shellmind_cfg";
 
     public static final String[][] PARTS = {
-            {"overlay-hud", "无抢焦三态悬浮窗", "L0贴边胶囊 / L1透视小窗 / 目标光环与点击涟漪"},
-            {"wakeup-router", "多入口跨品牌唤醒", "快捷磁贴 / 桌面长按 / 系统数字助理 ROLE_ASSISTANT"},
-            {"ime-voice", "输入法原生语音直通", "复用本机系统语音/默认输入法零臃肿语音输入"},
-            {"fast-nlu-assets", "1ms 快反射与资产卡", "AC多模自动机 + 正则槽位提取 + 本机资产卡写回"},
-            {"self-adb-shield", "过户火种与素机护盾", "永久 Settings 过户权限 + 脉冲无障碍 + 游戏净空护盾"},
-            {"stock-assistant-scaffold", "原厂助手指令脚手架", "自动识别并动态调用本机原厂系统助手执行原子指令"},
-            {"x-ray-portal", "应用直达传送门", "扫描深链 Scheme 与快捷入口，跳过开屏直达目标页"},
-            {"parallel-runner", "批量步进与零闪烁粘贴", "单轮打包多步 UI 动作 + 剪贴板快照无闪烁秒贴"},
-            {"notif-responder", "通知感知与锁屏快回", "自动提取取件码入账 + RemoteInput 免解锁后台秒回"},
-            {"dual-memory", "双账本与增量做梦库", "一本多相瞬态跑腿账本 + USER.md 与 SQLite FTS5 长期记忆"},
-            {"luban-remote", "桌面端鲁班双向远控", "直连桌面 dsh-luban (:8952) 拍板决策卡与远控命令"},
-            {"dropin-skills", "自定义技能与热配置", "支持对话热修改配置、主题及脱敏 JSON 导入导出"}
+            {"overlay-hud", "悬浮球与语音小窗", "贴边悬浮球、语音小窗与屏幕操作指示"},
+            {"wakeup-router", "多入口快速唤醒", "控制中心开关、桌面长按快捷方式、系统语音助手"},
+            {"ime-voice", "输入法与系统语音直通", "调用本机输入法或语音识别服务直接听指令"},
+            {"fast-nlu-assets", "本地秒执行与功能清单", "常见系统控制本地不联网秒完成，支持记下新快捷操作"},
+            {"self-adb-shield", "免电脑长期授权与防检测隐身", "拔线长期有效授权、用完即关辅助权限、游戏银行隐身"},
+            {"stock-assistant-scaffold", "手机自带语音助手协同", "自动识别并调用手机原厂助手完成简单系统指令"},
+            {"x-ray-portal", "应用直达快捷入口", "扫描本机应用快捷入口，跳过开屏直达目标页面"},
+            {"parallel-runner", "分步协同与剪贴板安全写入", "按步骤控制界面操作与安全填写文字"},
+            {"notif-responder", "通知读取与锁屏快捷回复", "自动记下取件码并支持在通知里直接回复消息"},
+            {"dual-memory", "临时备忘与长期偏好记忆", "自动清理临时待办，分开记录个人长期偏好"},
+            {"luban-remote", "桌面鲁班远程联动", "连接电脑端 DSH 鲁班工作台 (dsh-luban :8952)，支持免手机 API 协同与远程拍板"},
+            {"dropin-skills", "动态配置与脱敏导入导出", "支持随时修改设置/外观，并在导入导出时自动剥离密钥"}
     };
 
     public static final String PROFILE_SILENT = "SILENT_CAPSULE";

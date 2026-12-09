@@ -4,7 +4,7 @@
 
 > [!TIP]
 > **纯小白不用自己改 JSON！**  
-> 如果你只是刚装好 ShellMind（首次使用可先看 [纯小白避坑指南](../../docs/BEGINNER_GUIDE_ZH.md)），完全不需要看懂下面的文件结构：只要先在手机端配好任一大模型，直接把你查到的机型开关或需求发给「💬 大管家」，让它先帮你测试一次并自动记入本机路径即可。
+> 如果你只是刚装好 ShellMind（首次使用可先看 [纯小白避坑指南](../../docs/BEGINNER_GUIDE_ZH.md)），完全不需要看懂下面的文件结构：只要先在手机端配好任一大模型（或连上电脑端 [DSH 鲁班工作台](https://github.com/WeiQiLuo-DS/dsh-luban)），直接把你查到的机型开关或需求发给「💬 AI 助手」，让它先帮你测试一次并自动记住就行。
 
 ---
 
@@ -12,7 +12,7 @@
 
 ### 1. 原厂系统 AI 配方：`files/oem-recipes/*.json`
 
-`DeviceAssetCard.mergeExternalOemRecipes()` 在资产卡扫描或重扫时，会自动读取应用私有目录 `files/oem-recipes/` 下所有**不以下划线 `_` 开头**的 `.json` 文件（每个文件为一个 JSON 对象）：
+`DeviceAssetCard.mergeExternalOemRecipes()` 在功能清单扫描或重扫时，会自动读取应用私有目录 `files/oem-recipes/` 下所有**不以下划线 `_` 开头**的 `.json` 文件（每个文件为一个 JSON 对象）：
 
 ```json
 {
@@ -32,17 +32,17 @@
   - `screen_ocr`：底层免弹窗识屏 / 圈搜
   - `translate`：系统内录同传 / 实时字幕
   - `npu_engine`：端侧 NPU 大模型推理底座
-- 只有当本机真实安装了对应 `pkg` 时，ShellMind 才会将该配方合并进本机资产卡 (`oemAiMatrix`) 供大管家调度。
+- 只有当本机真实安装了对应 `pkg` 时，ShellMind 才会将该配方合并进本机功能清单 (`oemAiMatrix`) 供 AI 调度。
 
-### 2. `<1ms` 硬件/页面快反射路径：`verifiedRoutes`
+### 2. 本地秒执行捷径：`verifiedRoutes`
 
-`DeviceAssetCard` 与 `FastNluEngine`（端侧第 3.5 步闭环查找）支持把已验证成功的指令与执行载荷存入 `files/device-assets.json` 的 `verifiedRoutes` 字段中；一旦写入，下次直接说出对应口令即可 **0 云端延迟 `<1ms` 触发**。
+`DeviceAssetCard` 与 `FastNluEngine` 支持把已验证成功的指令与执行载荷存入 `files/device-assets.json` 的 `verifiedRoutes` 字段中；一旦写入，下次直接说出对应口令即可 **不联网本地秒执行**。
 
 `actionSpec` 支持以下几种原生载荷格式：
 
 | 前缀 / 语法 | 执行路径 (`PrivilegeExecutor` / `XRayPortalScanner`) | 示例 |
 | :--- | :--- | :--- |
-| `settings get/put global\|secure\|system <key> <val>` | 若通过 `SEED✓` 授予了 `WRITE_SECURE_SETTINGS`，进程内直走 `ContentResolver` 执行（**单条命令，不可含 `&&` / `;` / `\|`**） | `settings put global charge_separation_switch 1` |
+| `settings get/put global\|secure\|system <key> <val>` | 若已授予 `WRITE_SECURE_SETTINGS` 永久授权，进程内直走 `ContentResolver` 执行（**单条命令，不可含 `&&` / `;` / `\|`**） | `settings put global charge_separation_switch 1` |
 | `comp:<pkg>/<activity>` | 直接拉起指定组件页（可附带 `\|act:<ACTION>`） | `comp:cn.nubia.fan/cn.nubia.fan.components.GameFanSettingsActivity` |
 | `pkg:<pkg>` | 通过 Launcher Intent 启动目标应用 | `pkg:com.android.settings` |
 | `intent:...` | 解析并拉起标准 Android Intent URI | `intent:#Intent;...;end` |
@@ -50,7 +50,7 @@
 | `oem:<role>:<payload>` | 按能力角色路由至动态探测到的系统 AI | `oem:agent_gui:打开蓝牙` |
 
 > [!TIP]
-> 在手机端无需手工编辑 `device-assets.json`，只要在对话里对大管家说一次某条真实可用的 `settings` 命令或组件路径，并让它调用 `record_asset_route` 记下关键词，即可永久 `<1ms` 复用。
+> 在手机端无需手工编辑 `device-assets.json`，只要在对话里对 AI 助手说一次某条真实可用的 `settings` 命令或组件路径，并让它调用 `record_asset_route` 记下关键词，即可永久本地秒执行。
 
 ---
 

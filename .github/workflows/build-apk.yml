@@ -33,6 +33,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --stacktrace
+
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
@@ -44,14 +47,24 @@ jobs:
 
       - name: Determine Release Mode
         id: release_ctx
+        env:
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_VAL="${GITHUB_REF_NAME}"
+            if ! [[ "$TAG_VAL" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid git tag format: $TAG_VAL (expected vX.Y.Z)"
+              exit 1
+            fi
             echo "should_release=true" >> "$GITHUB_OUTPUT"
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "tag=${TAG_VAL}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG_INPUT="${{ github.event.inputs.release_tag }}"
-            TAG_INPUT="$(echo "$TAG_INPUT" | xargs)"
+            TAG_INPUT="$(printf '%s' "$RELEASE_TAG_INPUT" | xargs)"
             if [ -n "$TAG_INPUT" ]; then
+              if ! [[ "$TAG_INPUT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+                echo "::error::Invalid release_tag format: $TAG_INPUT (expected vX.Y.Z)"
+                exit 1
+              fi
               echo "should_release=true" >> "$GITHUB_OUTPUT"
               echo "tag=${TAG_INPUT}" >> "$GITHUB_OUTPUT"
             else
@@ -137,13 +150,13 @@ jobs:
           SHA_PATH: ${{ steps.build_release.outputs.sha_path }}
         run: |
           cat > dist/release-notes.md <<'EOF'
-          ## ShellMind 正式版安装包（免 Root 安卓随身 AI 大管家）
+          ## ShellMind 正式版安装包（免 Root 安卓随身 AI 助手）
 
-          - **直接安装**：在下方 Assets 直接点击 `.apk` 文件下载并安装到 Android 8.0+ 手机（无需登录 GitHub、无需解压源码包）。
-          - **同签名无损升级**：本安装包由仓库配置固定 Release 证书在 GitHub Actions 自动签名验证生成，后续新版本直接覆盖安装即可保留本地 API Key、记忆账本与永久火种权限（**切勿先卸载或清数据**）。
+          - **怎么装**：在下方 Assets 直接点击 `.apk` 文件下载并安装到 Android 8.0+ 手机（不用登录 GitHub，也不用解压）。
+          - **升级不丢配置**：由固定正式签名证书在 GitHub Actions 自动编译并验签生成，后续新版本直接点开覆盖安装，API Key、备忘记忆和电脑授权全部保留（**千万别先卸载或清数据**）。
           - **新手帮助**：
-            - [纯小白避坑详细指南](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
-            - [AI 自动安装与永久火种授权剧本](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/AI_SETUP.md)
+            - [纯小白安装与避坑指南](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
+            - [AI 自动装机与一次性授权剧本](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/AI_SETUP.md)
 
           ### 校验信息
           ```text

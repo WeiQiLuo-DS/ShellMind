@@ -235,7 +235,10 @@ public class SelfAdbReviver {
         bb.getInt(); // checksum
         bb.getInt(); // magic
         byte[] payload = new byte[0];
-        if (len > 0 && len <= MAX_PAYLOAD) {
+        if (len < 0 || len > MAX_PAYLOAD) {
+            throw new IOException("ADB frame length out of bounds: " + len);
+        }
+        if (len > 0) {
             payload = new byte[len];
             dis.readFully(payload);
         }

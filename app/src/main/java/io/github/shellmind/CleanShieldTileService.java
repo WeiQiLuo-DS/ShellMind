@@ -22,7 +22,7 @@ public class CleanShieldTileService extends TileService {
     public void onClick() {
         super.onClick();
         String msg = PrivilegeSeedManager.enterCleanShieldMode(getApplicationContext(), false);
-        OverlayHudManager.updateStatus(getApplicationContext(), "🛡 素机净空", msg);
+        OverlayHudManager.updateStatus(getApplicationContext(), "🛡 防检测隐身模式", msg);
         Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
         refreshTileState();
     }

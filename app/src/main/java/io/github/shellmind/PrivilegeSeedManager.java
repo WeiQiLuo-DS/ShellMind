@@ -90,25 +90,31 @@ public class PrivilegeSeedManager {
         if (takeover) {
             String curAssist = Settings.Secure.getString(ctx.getContentResolver(), "assistant");
             String curVis = Settings.Secure.getString(ctx.getContentResolver(), "voice_interaction_service");
+            String curRec = Settings.Secure.getString(ctx.getContentResolver(), "voice_recognition_service");
             if (curAssist != null && !curAssist.contains("io.github.shellmind") && !curAssist.isEmpty()) {
                 ConfigManager.prefs(ctx).edit().putString("prev_system_assistant", curAssist).apply();
             }
             if (curVis != null && !curVis.contains("io.github.shellmind") && !curVis.isEmpty()) {
                 ConfigManager.prefs(ctx).edit().putString("prev_voice_interaction", curVis).apply();
             }
+            if (curRec != null && !curRec.contains("io.github.shellmind") && !curRec.isEmpty()) {
+                ConfigManager.prefs(ctx).edit().putString("prev_voice_recognition", curRec).apply();
+            }
             putSecure(ctx, "assistant", myVis);
             putSecure(ctx, "voice_interaction_service", myVis);
             putSecure(ctx, "voice_recognition_service", myRec);
             ConfigManager.prefs(ctx).edit().putBoolean("replace_assistant_niche", true).apply();
-            return "✅ 已接管系统默认语音助手生态位（唤起即直听）";
+            return "✅ 已接管系统默认语音助手位置（唤起即语音直听）";
         } else {
             String prevAssist = ConfigManager.prefs(ctx).getString("prev_system_assistant",
                     "com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService");
             String prevVis = ConfigManager.prefs(ctx).getString("prev_voice_interaction", "");
+            String prevRec = ConfigManager.prefs(ctx).getString("prev_voice_recognition", "");
             putSecure(ctx, "assistant", prevAssist);
             putSecure(ctx, "voice_interaction_service", prevVis);
+            putSecure(ctx, "voice_recognition_service", prevRec);
             ConfigManager.prefs(ctx).edit().putBoolean("replace_assistant_niche", false).apply();
-            return "↩ 已退还系统默认语音助手生态位 (" + prevAssist + ")";
+            return "↩ 已恢复系统默认语音助手 (" + prevAssist + ")";
         }
     }
 
@@ -123,75 +129,94 @@ public class PrivilegeSeedManager {
         }
     }
 
+    private static final Object A11Y_PULSE_LOCK = new Object();
+
     public static boolean putGlobal(Context ctx, String key, String value) {
+        if (!PrivilegeExecutor.isValidSettingKey(key)) return false;
         try {
             if (hasWriteSecureSettings(ctx)) {
                 return Settings.Global.putString(ctx.getContentResolver(), key, value);
             }
         } catch (Throwable ignored) {}
-        String out = PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(),
-                "settings put global " + key + " " + value);
+        PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
+        if (mode != PrivilegeExecutor.Mode.SHIZUKU && mode != PrivilegeExecutor.Mode.ROOT) {
+            return false;
+        }
+        String out = PrivilegeExecutor.execute(mode,
+                "settings put global " + key + " " + PrivilegeExecutor.shQuote(value));
         return !out.contains("失败") && !out.contains("SecurityException");
     }
 
     public static boolean putSecure(Context ctx, String key, String value) {
+        if (!PrivilegeExecutor.isValidSettingKey(key)) return false;
         try {
             if (hasWriteSecureSettings(ctx)) {
                 return Settings.Secure.putString(ctx.getContentResolver(), key, value);
             }
         } catch (Throwable ignored) {}
-        String out = PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(),
-                "settings put secure " + key + " " + value);
+        PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
+        if (mode != PrivilegeExecutor.Mode.SHIZUKU && mode != PrivilegeExecutor.Mode.ROOT) {
+            return false;
+        }
+        String out = PrivilegeExecutor.execute(mode,
+                "settings put secure " + key + " " + PrivilegeExecutor.shQuote(value));
         return !out.contains("失败") && !out.contains("SecurityException");
     }
 
     public static boolean putSystem(Context ctx, String key, String value) {
+        if (!PrivilegeExecutor.isValidSettingKey(key)) return false;
         try {
             if (hasWriteSettings(ctx)) {
                 return Settings.System.putString(ctx.getContentResolver(), key, value);
             }
         } catch (Throwable ignored) {}
-        String out = PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(),
-                "settings put system " + key + " " + value);
+        PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
+        if (mode != PrivilegeExecutor.Mode.SHIZUKU && mode != PrivilegeExecutor.Mode.ROOT) {
+            return false;
+        }
+        String out = PrivilegeExecutor.execute(mode,
+                "settings put system " + key + " " + PrivilegeExecutor.shQuote(value));
         return !out.contains("失败") && !out.contains("SecurityException");
     }
 
     /**
-     * 毫秒级脉冲幽灵无障碍：用时瞬开，读完即刻恢复原值（平时 enabled_accessibility_services = null / 0）
+     * 临时无障碍操作：平时自动关闭无障碍，只在需要读屏/点按的那一刻开启、完成后立即恢复原状
      */
     public static <T> T withAccessibilityPulse(Context ctx, long waitMs, AccessibilityTask<T> task) throws Exception {
-        ShellMindAccessibilityService already = ShellMindAccessibilityService.getActiveInstance();
-        if (already != null) {
-            return task.run(already);
-        }
-        if (!hasWriteSecureSettings(ctx)) {
-            throw new IllegalStateException("尚未植入 WRITE_SECURE_SETTINGS 永久火种权限，无法执行零驻留脉冲感知");
-        }
-        ContentResolver cr = ctx.getContentResolver();
-        String prevServices = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        String prevEnabled = Settings.Secure.getString(cr, Settings.Secure.ACCESSIBILITY_ENABLED);
-
-        String merged;
-        if (prevServices == null || prevServices.trim().isEmpty() || "null".equalsIgnoreCase(prevServices.trim())) {
-            merged = A11Y_COMPONENT;
-        } else if (prevServices.contains(A11Y_COMPONENT)) {
-            merged = prevServices;
-        } else {
-            merged = prevServices + ":" + A11Y_COMPONENT;
-        }
-
-        try {
-            ShellMindAccessibilityService.prepareConnectLatch();
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged);
-            Settings.Secure.putString(cr, Settings.Secure.ACCESSIBILITY_ENABLED, "1");
-
-            ShellMindAccessibilityService svc = ShellMindAccessibilityService.awaitInstance(waitMs);
-            if (svc == null) {
-                throw new IllegalStateException("脉冲拉起无障碍超时（" + waitMs + "ms）");
+        synchronized (A11Y_PULSE_LOCK) {
+            ShellMindAccessibilityService already = ShellMindAccessibilityService.getActiveInstance();
+            if (already != null) {
+                return task.run(already);
             }
-            return task.run(svc);
-        } finally {
-            restoreAccessibilityQuietly(cr, prevServices, prevEnabled);
+            if (!hasWriteSecureSettings(ctx)) {
+                throw new IllegalStateException("尚未完成电脑授权 (WRITE_SECURE_SETTINGS)，无法临时开启无障碍");
+            }
+            ContentResolver cr = ctx.getContentResolver();
+            String prevServices = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String prevEnabled = Settings.Secure.getString(cr, Settings.Secure.ACCESSIBILITY_ENABLED);
+
+            String merged;
+            if (prevServices == null || prevServices.trim().isEmpty() || "null".equalsIgnoreCase(prevServices.trim())) {
+                merged = A11Y_COMPONENT;
+            } else if (prevServices.contains(A11Y_COMPONENT)) {
+                merged = prevServices;
+            } else {
+                merged = prevServices + ":" + A11Y_COMPONENT;
+            }
+
+            try {
+                ShellMindAccessibilityService.prepareConnectLatch();
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged);
+                Settings.Secure.putString(cr, Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+
+                ShellMindAccessibilityService svc = ShellMindAccessibilityService.awaitInstance(waitMs);
+                if (svc == null) {
+                    throw new IllegalStateException("临时开启无障碍超时（" + waitMs + "ms）");
+                }
+                return task.run(svc);
+            } finally {
+                restoreAccessibilityQuietly(cr, prevServices, prevEnabled);
+            }
         }
     }
 

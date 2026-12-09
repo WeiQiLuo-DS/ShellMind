@@ -93,18 +93,24 @@ public class ThemeManager {
         return updated;
     }
 
+    private static String optNonNullString(JSONObject obj, String key, String fallback) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback;
+        String v = obj.optString(key, "").trim();
+        return v.isEmpty() ? fallback : v;
+    }
+
     public static ThemeManager fromJson(JSONObject obj, ThemeManager fallback) {
         if (obj == null) return fallback;
         return new ThemeManager(
-                obj.optString("name", fallback.name),
-                obj.optString("bg", fallback.bg),
-                obj.optString("surface", fallback.surface),
-                obj.optString("card", fallback.card),
-                obj.optString("userCard", fallback.userCard),
-                obj.optString("border", fallback.border),
-                obj.optString("accent", fallback.accent),
-                obj.optInt("cornerRadiusDp", fallback.cornerRadiusDp),
-                (float) obj.optDouble("fontScale", fallback.fontScale)
+                optNonNullString(obj, "name", fallback.name),
+                optNonNullString(obj, "bg", fallback.bg),
+                optNonNullString(obj, "surface", fallback.surface),
+                optNonNullString(obj, "card", fallback.card),
+                optNonNullString(obj, "userCard", fallback.userCard),
+                optNonNullString(obj, "border", fallback.border),
+                optNonNullString(obj, "accent", fallback.accent),
+                obj.has("cornerRadiusDp") && !obj.isNull("cornerRadiusDp") ? obj.optInt("cornerRadiusDp", fallback.cornerRadiusDp) : fallback.cornerRadiusDp,
+                obj.has("fontScale") && !obj.isNull("fontScale") ? (float) obj.optDouble("fontScale", fallback.fontScale) : fallback.fontScale
         );
     }
 
@@ -145,11 +151,9 @@ public class ThemeManager {
         String s = raw.trim();
         if (s.isEmpty()) return fallback;
         if (!s.startsWith("#")) s = "#" + s;
-        try {
-            Color.parseColor(s);
-            return s.toUpperCase();
-        } catch (Exception e) {
-            return fallback;
+        if (s.matches("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")) {
+            return s.toUpperCase(java.util.Locale.ROOT);
         }
+        return fallback;
     }
 }

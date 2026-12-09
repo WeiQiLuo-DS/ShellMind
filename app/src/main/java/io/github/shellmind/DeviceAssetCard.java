@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -32,7 +33,7 @@ public class DeviceAssetCard {
     private static final String ASSET_FILENAME = "device-assets.json";
     private static volatile JSONObject cachedRoot;
     private static volatile String frozenSessionPromptBlock;
-    private static final Map<String, String> APP_LABEL_TO_PKG = new LinkedHashMap<>();
+    private static final Map<String, String> APP_LABEL_TO_PKG = new ConcurrentHashMap<>();
 
     private static final String[][] KNOWN_PORTALS = {
             {"支付宝扫一扫", "com.eg.android.AlipayGphone", "alipays://platformapi/startapp?appId=10000007", "P0直达扫码"},
@@ -84,6 +85,7 @@ public class DeviceAssetCard {
 
         JSONObject root = new JSONObject();
         try {
+            root.put("verifiedRoutes", prevRoutes);
             root.put("schema", CURRENT_SCHEMA);
             root.put("deviceTag", Build.MANUFACTURER + " " + Build.MODEL + " (SDK " + Build.VERSION.SDK_INT + ")");
             root.put("defaultIme", Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD));

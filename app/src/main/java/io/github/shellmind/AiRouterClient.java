@@ -14,7 +14,9 @@ import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 鲁班多模型容灾路由器 (AiRouterClient)：
@@ -130,7 +132,7 @@ public class AiRouterClient {
             String candidateModel = models.get(i);
             boolean first = (i == 0);
             int connTimeout = first ? 6000 : 8000;
-            int readTimeout = first ? 28000 : 45000;
+            int readTimeout = candidateModel.startsWith("gemini-4") ? 90000 : (first ? 45000 : 60000);
             try {
                 JSONObject resp = requestGeminiNative(
                         ctx, baseUrl, apiKey, candidateModel, slotRoute, effectiveThink, sysPrompt, toolDecls,
@@ -172,7 +174,13 @@ public class AiRouterClient {
 
     private static boolean isModalityRejectedHttp(String msg) {
         if (msg == null) return false;
-        return msg.contains("HTTP 400") || msg.contains("HTTP 415") || msg.contains("HTTP 422");
+        boolean statusMatch = msg.contains("HTTP 400") || msg.contains("HTTP 415") || msg.contains("HTTP 422");
+        if (!statusMatch) return false;
+        String low = msg.toLowerCase(Locale.ROOT);
+        return low.contains("image") || low.contains("audio") || low.contains("vision")
+                || low.contains("multimodal") || low.contains("media") || low.contains("mime")
+                || low.contains("unsupported") || low.contains("input_audio") || low.contains("image_url")
+                || low.contains("格式") || low.contains("多模态") || low.contains("不支持图片") || low.contains("不支持音频");
     }
 
     private static String buildFrozenSystemInstruction(
@@ -457,65 +465,55 @@ public class AiRouterClient {
         URL url = new URL(cleanBase + "/models/" + model + ":generateContent");
         Proxy proxy = ModelProfileManager.resolveProxy(ctx, cleanBase, networkRoute);
         HttpURLConnection conn = (HttpURLConnection) (proxy == Proxy.NO_PROXY ? url.openConnection() : url.openConnection(proxy));
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(connectTimeoutMs);
-        conn.setReadTimeout(readTimeoutMs);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setRequestProperty("x-goog-api-key", apiKey);
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
 
-        JSONObject payload = new JSONObject()
-                .put("systemInstruction", new JSONObject().put("parts",
-                        new JSONArray().put(new JSONObject().put("text", sysPrompt))))
-                .put("contents", history)
-                .put("tools", new JSONArray().put(new JSONObject().put("functionDeclarations", toolDecls)));
+            JSONObject payload = new JSONObject()
+                    .put("systemInstruction", new JSONObject().put("parts",
+                            new JSONArray().put(new JSONObject().put("text", sysPrompt))))
+                    .put("contents", history)
+                    .put("tools", new JSONArray().put(new JSONObject().put("functionDeclarations", toolDecls)));
 
-        if (withThinking) {
-            payload.put("generationConfig", new JSONObject().put("thinkingConfig",
-                    new JSONObject().put("includeThoughts", true).put("thinkingLevel", thinkingLevel)));
+            if (withThinking) {
+                payload.put("generationConfig", new JSONObject().put("thinkingConfig",
+                        new JSONObject().put("includeThoughts", true).put("thinkingLevel", thinkingLevel)));
+            }
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) {
+                throw new RuntimeException("HTTP " + code + ": " + body);
+            }
+            return new JSONObject(body);
+        } finally {
+            conn.disconnect();
         }
-
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-        }
-
-        int code = conn.getResponseCode();
-        String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-        if (code < 200 || code >= 300) {
-            throw new RuntimeException("HTTP " + code + ": " + body);
-        }
-        return new JSONObject(body);
     }
 
     /**
-     * OpenAI / 火山方舟豆包 / DeepSeek / 通义 / OpenRouter (/chat/completions) 工具调用 + 图文/音频桥接器
+     * OpenAI / 火山方舟豆包 / DeepSeek / 通义 / OpenRouter (/chat/completions) 请求体构建（纯静态可测）
      */
-    private static JSONObject requestOpenAiCompatible(
-            Context ctx,
-            String baseUrl,
-            String apiKey,
+    static JSONObject buildOpenAiRequestBody(
             String model,
-            String networkRoute,
             String sysPrompt,
-            JSONArray geminiDecls,
-            JSONArray geminiHistory
+            JSONArray geminiHistory,
+            JSONArray geminiDecls
     ) throws Exception {
-        String cleanBase = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        String endpoint = cleanBase.endsWith("/chat/completions") ? cleanBase : (cleanBase + "/chat/completions");
-        Proxy proxy = ModelProfileManager.resolveProxy(ctx, cleanBase, networkRoute);
-        HttpURLConnection conn = (HttpURLConnection) (proxy == Proxy.NO_PROXY
-                ? new URL(endpoint).openConnection() : new URL(endpoint).openConnection(proxy));
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(60000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-
         JSONArray messages = new JSONArray();
-        messages.put(new JSONObject().put("role", "system").put("content", sysPrompt));
+        messages.put(new JSONObject().put("role", "system").put("content", sysPrompt != null ? sysPrompt : ""));
 
-        for (int i = 0; i < geminiHistory.length(); i++) {
+        ArrayDeque<String> pendingCallIds = new ArrayDeque<>();
+        int len = geminiHistory != null ? geminiHistory.length() : 0;
+        for (int i = 0; i < len; i++) {
             JSONObject turn = geminiHistory.optJSONObject(i);
             if (turn == null) continue;
             String role = turn.optString("role", "user");
@@ -533,7 +531,9 @@ public class AiRouterClient {
                     }
                     if (part.has("functionCall")) {
                         JSONObject fc = part.getJSONObject("functionCall");
-                        String callId = fc.optString("id", "call_" + i + "_" + p);
+                        String callId = fc.optString("id", "").trim();
+                        if (callId.isEmpty()) callId = "call_" + i + "_" + p;
+                        pendingCallIds.addLast(callId);
                         toolCalls.put(new JSONObject()
                                 .put("id", callId)
                                 .put("type", "function")
@@ -542,6 +542,9 @@ public class AiRouterClient {
                                         .put("arguments", fc.optJSONObject("args") != null
                                                 ? fc.getJSONObject("args").toString() : "{}")));
                     }
+                }
+                if (textBuf.length() == 0 && toolCalls.length() == 0) {
+                    continue;
                 }
                 JSONObject assistantMsg = new JSONObject().put("role", "assistant");
                 assistantMsg.put("content", textBuf.length() > 0 ? textBuf.toString() : JSONObject.NULL);
@@ -579,9 +582,15 @@ public class AiRouterClient {
                         }
                     } else if (part.has("functionResponse")) {
                         JSONObject fr = part.getJSONObject("functionResponse");
+                        String respId = fr.optString("id", "").trim();
+                        if (respId.isEmpty()) {
+                            respId = !pendingCallIds.isEmpty() ? pendingCallIds.pollFirst() : ("call_prev_" + p);
+                        } else {
+                            pendingCallIds.remove(respId);
+                        }
                         messages.put(new JSONObject()
                                 .put("role", "tool")
-                                .put("tool_call_id", fr.optString("id", "call_prev"))
+                                .put("tool_call_id", respId)
                                 .put("content", fr.optJSONObject("response") != null
                                         ? fr.getJSONObject("response").toString() : "{}"));
                     }
@@ -595,59 +604,95 @@ public class AiRouterClient {
             }
         }
 
-        JSONArray oaiTools = new JSONArray();
-        for (int i = 0; i < geminiDecls.length(); i++) {
-            JSONObject d = geminiDecls.getJSONObject(i);
-            oaiTools.put(new JSONObject()
-                    .put("type", "function")
-                    .put("function", new JSONObject()
-                            .put("name", d.getString("name"))
-                            .put("description", d.optString("description"))
-                            .put("parameters", lowerSchemaTypes(d.optJSONObject("parameters")))));
-        }
-
         JSONObject req = new JSONObject()
                 .put("model", model)
-                .put("messages", messages)
-                .put("tools", oaiTools);
+                .put("messages", messages);
 
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(req.toString().getBytes(StandardCharsets.UTF_8));
-        }
-
-        int code = conn.getResponseCode();
-        String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-        if (code < 200 || code >= 300) {
-            throw new RuntimeException("OpenAI-API HTTP " + code + ": " + body);
-        }
-
-        // 归一化为 Gemini candidates 结构，供上层零分叉处理
-        JSONObject oaiResp = new JSONObject(body);
-        JSONObject choiceMsg = oaiResp.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
-        JSONArray normParts = new JSONArray();
-        if (choiceMsg.has("reasoning_content") && !choiceMsg.isNull("reasoning_content")) {
-            normParts.put(new JSONObject().put("thought", true).put("text", choiceMsg.getString("reasoning_content")));
-        }
-        if (choiceMsg.has("content") && !choiceMsg.isNull("content")) {
-            String c = choiceMsg.getString("content");
-            if (!c.isEmpty()) normParts.put(new JSONObject().put("text", c));
-        }
-        JSONArray tcs = choiceMsg.optJSONArray("tool_calls");
-        if (tcs != null) {
-            for (int i = 0; i < tcs.length(); i++) {
-                JSONObject tc = tcs.getJSONObject(i);
-                JSONObject fn = tc.getJSONObject("function");
-                String rawArgs = fn.optString("arguments", "{}");
-                JSONObject parsedArgs;
-                try { parsedArgs = new JSONObject(rawArgs); } catch (Exception e) { parsedArgs = new JSONObject(); }
-                normParts.put(new JSONObject().put("functionCall", new JSONObject()
-                        .put("id", tc.optString("id", "call_" + i))
-                        .put("name", fn.getString("name"))
-                        .put("args", parsedArgs)));
+        if (geminiDecls != null && geminiDecls.length() > 0) {
+            JSONArray oaiTools = new JSONArray();
+            for (int i = 0; i < geminiDecls.length(); i++) {
+                JSONObject d = geminiDecls.getJSONObject(i);
+                oaiTools.put(new JSONObject()
+                        .put("type", "function")
+                        .put("function", new JSONObject()
+                                .put("name", d.getString("name"))
+                                .put("description", d.optString("description"))
+                                .put("parameters", lowerSchemaTypes(d.optJSONObject("parameters")))));
+            }
+            if (oaiTools.length() > 0) {
+                req.put("tools", oaiTools);
             }
         }
-        return new JSONObject().put("candidates", new JSONArray().put(
-                new JSONObject().put("content", new JSONObject().put("role", "model").put("parts", normParts))));
+        return req;
+    }
+
+    /**
+     * OpenAI / 火山方舟豆包 / DeepSeek / 通义 / OpenRouter (/chat/completions) 工具调用 + 图文/音频桥接器
+     */
+    private static JSONObject requestOpenAiCompatible(
+            Context ctx,
+            String baseUrl,
+            String apiKey,
+            String model,
+            String networkRoute,
+            String sysPrompt,
+            JSONArray geminiDecls,
+            JSONArray geminiHistory
+    ) throws Exception {
+        String cleanBase = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        String endpoint = cleanBase.endsWith("/chat/completions") ? cleanBase : (cleanBase + "/chat/completions");
+        Proxy proxy = ModelProfileManager.resolveProxy(ctx, cleanBase, networkRoute);
+        HttpURLConnection conn = (HttpURLConnection) (proxy == Proxy.NO_PROXY
+                ? new URL(endpoint).openConnection() : new URL(endpoint).openConnection(proxy));
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(60000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+
+            JSONObject req = buildOpenAiRequestBody(model, sysPrompt, geminiHistory, geminiDecls);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) {
+                throw new RuntimeException("OpenAI-API HTTP " + code + ": " + body);
+            }
+
+            // 归一化为 Gemini candidates 结构，供上层零分叉处理
+            JSONObject oaiResp = new JSONObject(body);
+            JSONObject choiceMsg = oaiResp.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
+            JSONArray normParts = new JSONArray();
+            if (choiceMsg.has("reasoning_content") && !choiceMsg.isNull("reasoning_content")) {
+                normParts.put(new JSONObject().put("thought", true).put("text", choiceMsg.getString("reasoning_content")));
+            }
+            if (choiceMsg.has("content") && !choiceMsg.isNull("content")) {
+                String c = choiceMsg.getString("content");
+                if (!c.isEmpty()) normParts.put(new JSONObject().put("text", c));
+            }
+            JSONArray tcs = choiceMsg.optJSONArray("tool_calls");
+            if (tcs != null) {
+                for (int i = 0; i < tcs.length(); i++) {
+                    JSONObject tc = tcs.getJSONObject(i);
+                    JSONObject fn = tc.getJSONObject("function");
+                    String rawArgs = fn.optString("arguments", "{}");
+                    JSONObject parsedArgs;
+                    try { parsedArgs = new JSONObject(rawArgs); } catch (Exception e) { parsedArgs = new JSONObject(); }
+                    normParts.put(new JSONObject().put("functionCall", new JSONObject()
+                            .put("id", tc.optString("id", "call_" + i))
+                            .put("name", fn.getString("name"))
+                            .put("args", parsedArgs)));
+                }
+            }
+            return new JSONObject().put("candidates", new JSONArray().put(
+                    new JSONObject().put("content", new JSONObject().put("role", "model").put("parts", normParts))));
+        } finally {
+            conn.disconnect();
+        }
     }
 
     public static String describeImageWithHelper(Context ctx, String jpegBase64, String userQuestion) throws Exception {

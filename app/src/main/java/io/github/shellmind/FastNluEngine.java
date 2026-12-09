@@ -68,8 +68,8 @@ public class FastNluEngine {
             {"ACT_ON", "打开", "开启", "启动", "开一下", "启用", "切到", "切换"},
             {"ACT_OFF", "关闭", "关掉", "关上", "停用", "退出", "取消"},
             {"UNDO", "撤回", "撤销", "恢复刚才", "取消刚才", "回滚", "undo"},
-            {"DOCTOR", "体检", "自检", "6缝体检", "健康检查", "doctor"},
-            {"SHIELD", "素机净空", "净空护盾", "游戏护盾", "素机模式", "防风控净空"},
+            {"DOCTOR", "体检", "自检", "一键体检", "6缝体检", "健康检查", "doctor"},
+            {"SHIELD", "防检测", "隐身模式", "防检测隐身", "隐藏模式", "游戏隐藏", "素机净空", "净空护盾", "游戏护盾", "素机模式", "防风控净空"},
             {"TORCH", "手电筒", "闪光灯", "手电"},
             {"BRIGHTNESS", "亮度", "屏幕亮度", "调亮", "调暗", "亮一点", "暗一点"},
             {"VOLUME", "音量", "声音", "媒体音量", "静音", "大声点", "小声点"},
@@ -79,14 +79,47 @@ public class FastNluEngine {
             {"ALIPAY_SCAN", "扫一扫", "支付宝扫码", "打开扫码"},
             {"ALIPAY_PAY", "付款码", "支付码", "收付款"},
             {"ALIPAY_BUS", "乘车码", "地铁码", "公交码"},
-            {"POCKET_NOTE", "记住取件码", "记一下取件码", "记入跑腿账本", "记一下待办"}
+            {"POCKET_NOTE", "记住取件码", "记一下取件码", "记入跑腿账本", "记一下待办", "记个备忘", "记个待办"}
     };
 
     private static final Pattern NUM_PATTERN = Pattern.compile("(\\d{1,3})");
     private static final Pattern ALARM_TIME_PATTERN = Pattern.compile("(\\d{1,2})\\s*(?:点|:|：)\\s*(半|\\d{1,2})?");
     private static final Pattern TIMER_MIN_SEC_PATTERN = Pattern.compile("(\\d{1,3})\\s*(小时|分钟|分|秒)");
     private static final Pattern SEARCH_PORTAL_PATTERN = Pattern.compile(
-            "(?:在|去|用|打开)?(淘宝|京东|美团|B站|哔哩哔哩|高德|高德地图)(?:上|里)?(?:搜索|搜一下|搜|查一下|导航去|导航到|去)(.+)");
+            "(?:在|去|用|打开)?(淘宝|京东|美团|B站|哔哩哔哩|高德|高德地图)(?:上|里)?(?:搜索|搜一下|搜|查一下|导航去|导航到|去)(.+)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    static String buildJdSearchUri(String query) {
+        try {
+            JSONObject params = new JSONObject()
+                    .put("category", "jump")
+                    .put("des", "search")
+                    .put("keyWord", query != null ? query : "");
+            return "openapp.jdmobile://virtual?params="
+                    + java.net.URLEncoder.encode(params.toString(), "UTF-8").replace("+", "%20");
+        } catch (Throwable t) {
+            return "openapp.jdmobile://virtual";
+        }
+    }
+
+    static Map.Entry<String, String> resolveAppMatch(Map<String, String> installed, String targetApp) {
+        if (installed == null || targetApp == null || targetApp.trim().isEmpty()) return null;
+        String clean = targetApp.trim();
+        String cleanLow = clean.toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, String> entry : installed.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(clean)) {
+                return entry;
+            }
+        }
+        if (clean.length() >= 2) {
+            for (Map.Entry<String, String> entry : installed.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().toLowerCase(Locale.ROOT).contains(cleanLow)) {
+                    return entry;
+                }
+            }
+        }
+        return null;
+    }
 
     private static synchronized AcNode ensureAutomaton() {
         if (automatonRoot != null) return automatonRoot;
@@ -166,22 +199,25 @@ public class FastNluEngine {
             // 1. 一键撤回
             if (tags.contains("UNDO") && text.length() <= 10) {
                 String msg = StateSnapshotManager.undoLast(ctx);
-                return done(t0, "↩ 0.1s 快反射撤回", msg);
+                return done(t0, "↩ 本地秒撤回", msg);
             }
 
-            // 2. 6 缝全链路体检
+            // 2. 一键体检
             if (tags.contains("DOCTOR") && text.length() <= 14) {
                 ShellMindDoctor.DoctorReport rep = ShellMindDoctor.runAll(ctx);
                 return done(t0, "🩺 体检 " + rep.passCount + "/6", rep.toMarkdown());
             }
 
-            // 3. 素机净空护盾
+            // 3. 防检测隐身模式
             if (tags.contains("SHIELD")) {
+                if (wantOff) {
+                    return done(t0, "🔓 防检测隐身模式说明", "需要重新启用调试辅助功能时，打开手机开发者选项或在「快捷开关」唤醒即可。");
+                }
                 String msg = PrivilegeSeedManager.enterCleanShieldMode(ctx, false);
-                return done(t0, "🛡 素机净空已开启", msg);
+                return done(t0, "🛡 已进入防检测隐身模式", msg);
             }
 
-            // 3.5 已学习确定性写回路径闭环（<1ms 优先命中，一次跑通终身直达）
+            // 3.5 已学会的快捷操作闭环
             Map<String, String> learned = getDynamicRouteCache(ctx);
             String cleanLow = text.replaceAll("[。！？，、\\s]+$", "").toLowerCase(Locale.ROOT);
             for (Map.Entry<String, String> e : learned.entrySet()) {
@@ -193,19 +229,19 @@ public class FastNluEngine {
                         || (kl.length() >= 3 && cleanLow.contains(kl))) {
                     if (DeviceAssetCard.launchActionSpec(ctx, e.getValue())) {
                         FeedbackController.pulseSuccess(ctx);
-                        return done(t0, "🧠 已学快反射 · " + k, "已从本地闭环表直达 `" + e.getValue() + "`");
+                        return done(t0, "🧠 已学会的快捷操作 · " + k, "已直接打开 `" + e.getValue() + "`");
                     }
                 }
             }
 
-            // 4. 瞬态跑腿账本快速记账
-            if (tags.contains("POCKET_NOTE") || text.startsWith("记住取件码") || text.startsWith("记一下")) {
-                String body = text.replaceFirst("^(记住取件码|记一下取件码|记一下待办|记一下)[：:\\s]*", "").trim();
+            // 4. 临时备忘快速记账
+            if (tags.contains("POCKET_NOTE") || text.startsWith("记住取件码") || text.startsWith("记一下") || text.startsWith("记个")) {
+                String body = text.replaceFirst("^(记住取件码|记一下取件码|记一下待办|记一下|记个备忘|记个待办)[：:\\s]*", "").trim();
                 if (!body.isEmpty()) {
                     DualMemoryVault.addPocketItem(ctx, "errand",
                             body.length() > 18 ? body.substring(0, 18) : body, body, 24);
                     FeedbackController.pulseSuccess(ctx);
-                    return done(t0, "📒 已记入跑腿账本", "已存入一本多相跑腿账本（24h 到期自动归档，不污染长期记忆）：" + body);
+                    return done(t0, "📒 已记入临时备忘", "已记下（24h 到期自动清理，不占用长期偏好）：" + body);
                 }
             }
 
@@ -226,7 +262,7 @@ public class FastNluEngine {
                 if (m.find()) {
                     int pct = Math.max(1, Math.min(100, Integer.parseInt(m.group(1))));
                     nextVal = Math.round(pct * 255f / 100f);
-                } else if (text.contains("暗")) {
+                } else if (text.contains("暗") || text.contains("低") || text.contains("小") || text.contains("减") || text.contains("降") || wantOff) {
                     nextVal = Math.max(12, cur - 55);
                 } else {
                     nextVal = Math.min(255, cur + 55);
@@ -246,14 +282,16 @@ public class FastNluEngine {
                     int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
                     int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                     int next;
-                    if (text.contains("静音")) {
+                    if (text.contains("取消静音") || text.contains("解除静音") || text.contains("关闭静音") || text.contains("恢复声音")) {
+                        next = Math.max(1, Math.round(max * 0.5f));
+                    } else if (text.contains("静音") || wantOff) {
                         next = 0;
                     } else {
                         Matcher m = NUM_PATTERN.matcher(text);
                         if (m.find()) {
                             int pct = Math.max(0, Math.min(100, Integer.parseInt(m.group(1))));
                             next = Math.round(pct * max / 100f);
-                        } else if (text.contains("小") || text.contains("低")) {
+                        } else if (text.contains("小") || text.contains("低") || text.contains("降") || text.contains("减")) {
                             next = Math.max(0, cur - Math.max(1, max / 6));
                         } else {
                             next = Math.min(max, cur + Math.max(1, max / 6));
@@ -355,8 +393,7 @@ public class FastNluEngine {
                     if ("淘宝".equals(appWord)) {
                         uri = "taobao://s.taobao.com/?q=" + enc;
                     } else if ("京东".equals(appWord)) {
-                        uri = "openapp.jdmobile://virtual?params="
-                                + Uri.encode("{\"category\":\"jump\",\"des\":\"search\",\"keyWord\":\"" + query + "\"}");
+                        uri = buildJdSearchUri(query);
                     } else if ("美团".equals(appWord)) {
                         uri = "imeituan://www.meituan.com/search?q=" + enc;
                     } else if ("B站".equalsIgnoreCase(appWord) || "哔哩哔哩".equals(appWord)) {
@@ -397,19 +434,14 @@ public class FastNluEngine {
             // 16. 秒开本机任意已安装应用（"打开微信" / "启动设置"）
             if ((text.startsWith("打开") || text.startsWith("启动")) && text.length() <= 16) {
                 String targetApp = text.substring(2).trim();
-                if (!targetApp.isEmpty()) {
-                    for (Map.Entry<String, String> entry : DeviceAssetCard.getInstalledAppMap(ctx).entrySet()) {
-                        String label = entry.getKey();
-                        if (label.equalsIgnoreCase(targetApp)
-                                || (targetApp.length() >= 2 && label.toLowerCase(Locale.ROOT).contains(targetApp.toLowerCase(Locale.ROOT)))) {
-                            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(entry.getValue());
-                            if (launch != null) {
-                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                ctx.startActivity(launch);
-                                FeedbackController.pulseSuccess(ctx);
-                                return done(t0, "🚀 已启动 " + label, "P0 秒开 `" + entry.getValue() + "`");
-                            }
-                        }
+                Map.Entry<String, String> hit = resolveAppMatch(DeviceAssetCard.getInstalledAppMap(ctx), targetApp);
+                if (hit != null) {
+                    Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(hit.getValue());
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(launch);
+                        FeedbackController.pulseSuccess(ctx);
+                        return done(t0, "🚀 已打开 " + hit.getKey(), "已直接启动 `" + hit.getValue() + "`");
                     }
                 }
             }

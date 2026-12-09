@@ -19,7 +19,7 @@ public class ShellMindRecognitionService extends RecognitionService {
         OverlayHudManager.showInspector(getApplicationContext(), true);
         try {
             if (listener != null) {
-                listener.readyForSpeech(new Bundle());
+                listener.error(SpeechRecognizer.ERROR_NO_MATCH);
             }
         } catch (Throwable ignored) {}
     }

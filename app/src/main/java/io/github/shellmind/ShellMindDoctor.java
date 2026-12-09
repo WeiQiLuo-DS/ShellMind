@@ -76,7 +76,7 @@ public class ShellMindDoctor {
 
         public String toMarkdown() {
             StringBuilder sb = new StringBuilder();
-            sb.append("### 🩺 ShellMind 6 缝全链路体检 (").append(passCount).append("/").append(seams.size()).append(" PASS)\n");
+            sb.append("### 🩺 ShellMind 一键体检 (").append(passCount).append("/").append(seams.size()).append(" 通过)\n");
             for (SeamResult s : seams) {
                 String icon = "PASS".equals(s.status) ? "✅" : ("WARN".equals(s.status) ? "⚠️" : "❌");
                 sb.append("- ").append(icon).append(" **").append(s.title).append("** [`").append(s.status).append("`]：")
@@ -89,18 +89,18 @@ public class ShellMindDoctor {
     public static DoctorReport runAll(Context ctx) {
         List<SeamResult> list = new ArrayList<>();
 
-        // Seam 1: 无抢焦悬浮窗通道
+        // 检查 1: 悬浮窗权限
         boolean canOverlay = PrivilegeSeedManager.canDrawOverlays(ctx);
         list.add(new SeamResult(
                 "seam-1:overlay-window",
-                "Seam 1 · 无抢焦悬浮窗通道",
+                "检查 1 · 悬浮球与语音小窗权限",
                 canOverlay ? "PASS" : "FAIL",
                 canOverlay
-                        ? "SYSTEM_ALERT_WINDOW 已就绪，FLAG_NOT_FOCUSABLE 三态悬浮胶囊可零抢焦挂载"
+                        ? "悬浮窗权限已就绪，可在其他应用上方安全展示语音小窗"
                         : "尚未授予悬浮窗权限 (cmd appops set io.github.shellmind SYSTEM_ALERT_WINDOW allow)"
         ));
 
-        // Seam 2: 输入法语音直通 + RecognitionService
+        // 检查 2: 输入法与语音识别
         String defaultIme = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         List<ResolveInfo> recSvcs = ctx.getPackageManager().queryIntentServices(
                 new Intent("android.speech.RecognitionService"), 0);
@@ -116,14 +116,14 @@ public class ShellMindDoctor {
         boolean iflytek = defaultIme != null && defaultIme.contains("iflytek");
         list.add(new SeamResult(
                 "seam-2:ime-speech",
-                "Seam 2 · 输入法语音直通与助理三件套",
+                "检查 2 · 语音输入与系统助理",
                 (defaultIme != null && !defaultIme.isEmpty() && hasOwnRec) ? "PASS" : "WARN",
                 "默认输入法=" + (iflytek ? "讯飞输入法 (" + defaultIme + ")" : defaultIme)
-                        + "，合规 RecognitionService=" + (hasOwnRec ? "已注册" : "未找到")
-                        + "，TTS默认=" + ConfigManager.getTtsMode(ctx)
+                        + "，内置语音识别服务=" + (hasOwnRec ? "已启用" : "未找到")
+                        + "，语音播报=" + ConfigManager.getTtsMode(ctx)
         ));
 
-        // Seam 3: 永久过户火种权限 & 幽灵脉冲无障碍
+        // 检查 3: 永久免连电脑权限 & 临时屏幕辅助
         boolean wsSec = PrivilegeSeedManager.hasWriteSecureSettings(ctx);
         boolean wsSys = PrivilegeSeedManager.hasWriteSettings(ctx);
         boolean dump = PrivilegeSeedManager.hasDump(ctx);
@@ -133,14 +133,14 @@ public class ShellMindDoctor {
         boolean zeroRestBefore = (a11yBefore == null || !a11yBefore.contains(PrivilegeSeedManager.A11Y_COMPONENT));
         list.add(new SeamResult(
                 "seam-3:privilege-seed",
-                "Seam 3 · 永久过户火种与零驻留无障碍",
+                "检查 3 · 永久授权与临时无障碍",
                 (wsSec && wsSys) ? "PASS" : "FAIL",
                 "WRITE_SECURE=" + wsSec + ", WRITE_SETTINGS=" + wsSys
                         + ", DUMP=" + dump + ", USAGE_STATS=" + usage
-                        + ", 静息零无障碍驻留=" + zeroRestBefore
+                        + ", 平时无障碍自动关闭=" + zeroRestBefore
         ));
 
-        // Seam 4: 原厂助手与本机资产卡
+        // 检查 4: 手机自带助手与功能清单
         JSONObject assets = DeviceAssetCard.ensureLoaded(ctx);
         JSONObject sa = assets.optJSONObject("stockAssistant");
         boolean saInstalled = sa != null && sa.optBoolean("installed", false);
@@ -149,30 +149,30 @@ public class ShellMindDoctor {
         int appTotal = assets.optInt("installedAppsTotal", 0);
         list.add(new SeamResult(
                 "seam-4:stock-assistant",
-                "Seam 4 · 原厂助手与本机资产卡",
+                "检查 4 · 手机自带助手与功能清单",
                 (hwCount > 0 && appTotal > 0) ? "PASS" : "WARN",
                 "原厂助手=" + (sa != null ? sa.optString("brandLabel") : "未知")
-                        + " (installed=" + saInstalled + ")，硬件直控=" + hwCount + "项，索引应用=" + appTotal + "个"
+                        + " (installed=" + saInstalled + ")，系统快捷开关=" + hwCount + "项，已扫描应用=" + appTotal + "个"
         ));
 
-        // Seam 5: 通知感知与双账本 SQLite FTS 全文引擎
+        // 检查 5: 通知快捷回复与备忘搜索
         boolean notifAllowed = PrivilegeSeedManager.isNotificationListenerEnabled(ctx);
         boolean ftsOk = DualMemoryVault.isFts5Supported(ctx);
         String ftsLabel = DualMemoryVault.getFtsEngineLabel(ctx);
         list.add(new SeamResult(
                 "seam-5:notif-memory",
-                "Seam 5 · 通知秒回与双账本 FTS 记忆库",
+                "检查 5 · 通知回复与本地搜索记忆",
                 (notifAllowed && ftsOk) ? "PASS" : (ftsOk ? "WARN" : "FAIL"),
-                "NotificationListener=" + (notifAllowed ? "已授权" : "未开启")
-                        + "，SQLite " + ftsLabel + " 全文索引=" + (ftsOk ? "原生就绪" : "降级模式")
+                "通知读取权限=" + (notifAllowed ? "已开启" : "未开启")
+                        + "，本地全文搜索 (" + ftsLabel + ")=" + (ftsOk ? "正常" : "降级")
         ));
 
-        // Seam 6: 桌面端 dsh-luban 联动桥
+        // 检查 6: 桌面鲁班联动
         LubanRemoteClient.ProbeStatus luban = LubanRemoteClient.probeAndFetchState(ctx, false);
-        String s6Status = luban.authorized ? "PASS" : (luban.reachable ? "PASS" : "WARN");
+        String s6Status = luban.authorized ? "PASS" : "WARN";
         list.add(new SeamResult(
                 "seam-6:luban-bridge",
-                "Seam 6 · 桌面端鲁班 (:8952) 双向远控桥",
+                "检查 6 · 桌面鲁班 (dsh-luban :8952) 远程联动",
                 s6Status,
                 luban.message
         ));
@@ -183,7 +183,7 @@ public class ShellMindDoctor {
             if ("PASS".equals(r.status)) pass++;
             else if ("WARN".equals(r.status)) warn++;
         }
-        String summary = pass + "/" + list.size() + " 缝通过 · "
+        String summary = pass + "/" + list.size() + " 项通过 · "
                 + PrivilegeSeedManager.describeBestPrivilegeSummary(ctx);
         DoctorReport report = new DoctorReport(list, pass, warn, summary);
         try (java.io.FileOutputStream fos = new java.io.FileOutputStream(

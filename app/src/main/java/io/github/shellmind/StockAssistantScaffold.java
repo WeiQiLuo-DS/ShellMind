@@ -68,7 +68,7 @@ public class StockAssistantScaffold {
     public static String compileAtomicCommand(String rawCommand) {
         if (rawCommand == null) return "";
         return rawCommand
-                .replaceAll("^(麻烦帮我|请帮我|帮我|能不能|帮我把|让原厂助手)", "")
+                .replaceAll("^(麻烦帮我|请帮我|帮我把|帮我|能不能|让原厂助手)", "")
                 .replaceAll("(好吗|可以吗|谢谢|一下吧|呗)$", "")
                 .trim();
     }

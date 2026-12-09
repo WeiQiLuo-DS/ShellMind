@@ -67,7 +67,7 @@ public class OverlayHudManager {
     private static volatile boolean keyboardModeActive = false;
     private static volatile boolean imeAutoVoiceArmed = false;
     private static int savedRestingY = -1;
-    private static volatile String currentStatusBadge = "⚡ 鲁班待命";
+    private static volatile String currentStatusBadge = "⚡ AI 助手待命";
     private static volatile String currentDetailText = "请直接说话，或点右上 [⌨ 键盘] 文字输入";
 
     public static boolean isShowingAny() {
@@ -80,7 +80,8 @@ public class OverlayHudManager {
         MAIN.post(() -> {
             if (!PrivilegeSeedManager.canDrawOverlays(app)) return;
             UniversalVoiceEngine.stopListening(app);
-            HudForegroundService.ensureStarted(app);
+            HudForegroundService.demoteMicQuietly(app);
+            HudForegroundService.ensureStarted(app, false);
             hideL1Internal();
             ensureL0BallMounted(app);
             refreshViews(app);
@@ -96,7 +97,7 @@ public class OverlayHudManager {
         final Context app = ctx.getApplicationContext();
         MAIN.post(() -> {
             if (!PrivilegeSeedManager.canDrawOverlays(app)) return;
-            HudForegroundService.ensureStarted(app);
+            HudForegroundService.ensureStarted(app, startListeningImmediately);
             hideL0Internal();
             ensureL1PodMounted(app);
             refreshViews(app);
@@ -577,7 +578,7 @@ public class OverlayHudManager {
         btnL1Listen = makePillBtn(app, "🎙 说话", theme.accent, "#FFFFFF");
         btnL1Undo = makePillBtn(app, "↩ 撤回", "#1E2434", "#FBBF24");
         Button btnStop = makePillBtn(app, "⏹ 急停", "#2B1820", "#F87171");
-        Button btnShield = makePillBtn(app, "🛡 净空", "#162A22", "#4ADE80");
+        Button btnShield = makePillBtn(app, "🛡 隐身", "#162A22", "#4ADE80");
 
         Button[] rowBtns = {btnL1Listen, btnL1Undo, btnStop, btnShield};
         for (int i = 0; i < rowBtns.length; i++) {
@@ -612,7 +613,7 @@ public class OverlayHudManager {
             UniversalVoiceEngine.stopListening(app);
             if (waveView != null) waveView.setActive(false);
             switchKeyboardMode(app, false);
-            CommandCoordinator.requestEmergencyStop(app, "用户点击灵动舱 [⏹ 急停]");
+            CommandCoordinator.requestEmergencyStop(app, "用户点击语音小窗 [⏹ 急停]");
         });
 
         btnShield.setOnClickListener(v -> {
@@ -620,7 +621,7 @@ public class OverlayHudManager {
             switchKeyboardMode(app, false);
             String msg = PrivilegeSeedManager.enterCleanShieldMode(app, false);
             ShizukuCompatHub.stopHubQuietly();
-            updateStatus(app, "🛡 素机净空", msg);
+            updateStatus(app, "🛡 防检测隐身模式", msg);
         });
 
         l1Root.addView(actionRow);
@@ -745,6 +746,9 @@ public class OverlayHudManager {
     }
 
     private static void hideL1Internal() {
+        if (waveView != null) {
+            waveView.setActive(false);
+        }
         if (l1Root != null && wm != null && showingL1) {
             try { wm.removeView(l1Root); } catch (Throwable ignored) {}
         }
@@ -752,7 +756,14 @@ public class OverlayHudManager {
         keyboardModeActive = false;
         l1Root = null;
         waveView = null;
+        tvL1Title = null;
+        tvL1Transcript = null;
+        boxKeyboardRow = null;
+        etL1Input = null;
+        btnToggleKeyboard = null;
         boxLubanQuestion = null;
+        btnL1Listen = null;
+        btnL1Undo = null;
     }
 
     public static void renderLubanQuestion(Context ctx, JSONObject questionObj) {
@@ -760,7 +771,10 @@ public class OverlayHudManager {
         final Context app = ctx.getApplicationContext();
         MAIN.post(() -> {
             if (!showingL1 && questionObj != null && PrivilegeSeedManager.canDrawOverlays(app)) {
-                showInspector(app, false);
+                HudForegroundService.ensureStarted(app, false);
+                hideL0Internal();
+                ensureL1PodMounted(app);
+                refreshViews(app);
             }
             if (boxLubanQuestion == null) return;
             boxLubanQuestion.removeAllViews();

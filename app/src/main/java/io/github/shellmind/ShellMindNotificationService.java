@@ -168,12 +168,14 @@ public class ShellMindNotificationService extends NotificationListenerService {
                     }
                 }
             }
-        }
-        if (holder == null) {
+            if (holder == null) {
+                return "未找到联系人或应用「" + target.trim() + "」的近期可回复通知，为避免发错人已取消。";
+            }
+        } else {
             holder = REPLY_MAP.get("LATEST_ANY");
         }
         if (holder == null) {
-            return "当前没有可免解锁直接回复的近期通知。";
+            return "当前没有可直接回复的近期通知。";
         }
 
         try {

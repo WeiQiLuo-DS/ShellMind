@@ -61,7 +61,7 @@ public class ShizukuCompatHub {
 
     public static boolean isClientAllowed(Context ctx, String pkg) {
         if ("io.github.shellmind".equals(pkg)) return true;
-        return ConfigManager.prefs(ctx).getBoolean("shz_allow_" + pkg, true);
+        return ConfigManager.prefs(ctx).getBoolean("shz_allow_" + pkg, false);
     }
 
     public static void setClientAllowed(Context ctx, String pkg, boolean allowed) {
@@ -80,7 +80,8 @@ public class ShizukuCompatHub {
         List<ClientAppInfo> clients = scanShizukuClientApps(ctx);
         StringBuilder allowCsv = new StringBuilder("io.github.shellmind");
         for (ClientAppInfo c : clients) {
-            if (c.allowed && !c.packageName.equals("io.github.shellmind")) {
+            if (c.allowed && !c.packageName.equals("io.github.shellmind")
+                    && c.packageName.matches("^[a-zA-Z0-9._]+$")) {
                 allowCsv.append(',').append(c.packageName);
             }
         }

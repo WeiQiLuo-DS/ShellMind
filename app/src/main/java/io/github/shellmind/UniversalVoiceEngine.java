@@ -76,11 +76,14 @@ public class UniversalVoiceEngine {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile boolean listening = false;
+    private static volatile boolean userCancelled = false;
     private static volatile ISpeechRecognizer iflyBoundService;
     private static volatile ServiceConnection iflyConn;
+    private static volatile Context iflyBoundCtx;
     private static volatile SpeechRecognizer sysRecognizer;
     private static volatile Thread vadMicThread;
-    private static volatile boolean stopVadFlag = false;
+    private static volatile AtomicBoolean activeVadStopToken = new AtomicBoolean(true);
+    private static final Object VAD_THREAD_LOCK = new Object();
     private static final StringBuilder iflySessionBuf = new StringBuilder();
 
     public static boolean isListening() {
@@ -178,7 +181,7 @@ public class UniversalVoiceEngine {
     }
 
     public static void finishAndCommitNow(Context ctx) {
-        stopVadFlag = true;
+        activeVadStopToken.set(true);
         try {
             ISpeechRecognizer ifly = iflyBoundService;
             if (ifly != null) ifly.stopListening();
@@ -192,11 +195,16 @@ public class UniversalVoiceEngine {
 
     public static void stopListening(Context ctx) {
         listening = false;
-        stopVadFlag = true;
+        userCancelled = true;
+        activeVadStopToken.set(true);
         try {
             ISpeechRecognizer ifly = iflyBoundService;
             if (ifly != null) ifly.cancel();
         } catch (Throwable ignored) {}
+        unbindIflyQuietly();
+        if (ctx != null) {
+            HudForegroundService.demoteMicQuietly(ctx.getApplicationContext());
+        }
         MAIN.post(() -> {
             if (sysRecognizer != null) {
                 try {
@@ -206,6 +214,17 @@ public class UniversalVoiceEngine {
                 sysRecognizer = null;
             }
         });
+    }
+
+    private static void unbindIflyQuietly() {
+        ServiceConnection conn = iflyConn;
+        Context c = iflyBoundCtx;
+        iflyConn = null;
+        iflyBoundCtx = null;
+        iflyBoundService = null;
+        if (conn != null && c != null) {
+            try { c.unbindService(conn); } catch (Throwable ignored) {}
+        }
     }
 
     // ==================== Tier 1: 讯飞输入法原生 SpeechService AIDL 直连（带 1.1s 首帧看门狗无感降级） ====================
@@ -222,16 +241,20 @@ public class UniversalVoiceEngine {
     }
 
     private static void startIflytekDirectBinder(Context app, VoiceCallback cb, Runnable onFallback) {
+        userCancelled = false;
         iflySessionBuf.setLength(0);
         final AtomicBoolean fallbackFired = new AtomicBoolean(false);
         final AtomicBoolean gotLiveSignal = new AtomicBoolean(false);
+        final AtomicBoolean sessionDone = new AtomicBoolean(false);
 
         final Runnable triggerSafeFallback = () -> {
+            if (userCancelled || sessionDone.get()) return;
             if (fallbackFired.compareAndSet(false, true)) {
                 listening = false;
                 try {
                     if (iflyBoundService != null) iflyBoundService.cancel();
                 } catch (Throwable ignored) {}
+                unbindIflyQuietly();
                 SelfDiagnostics.log("VOICE", "iFlytek background binder inactive/restricted -> seamless fallback");
                 MAIN.post(onFallback);
             }
@@ -240,6 +263,7 @@ public class UniversalVoiceEngine {
         final ISpeechListener listener = new ISpeechListener.Stub() {
             @Override
             public void onVolumeChanged(int volume) {
+                if (sessionDone.get() || fallbackFired.get()) return;
                 gotLiveSignal.set(true);
                 int scaled = Math.max(5, Math.min(100, volume * 4));
                 MAIN.post(() -> cb.onVolumeLevel(scaled));
@@ -247,6 +271,7 @@ public class UniversalVoiceEngine {
 
             @Override
             public void onBeginOfSpeech() {
+                if (sessionDone.get() || fallbackFired.get()) return;
                 gotLiveSignal.set(true);
                 listening = true;
                 SelfDiagnostics.log("VOICE", "iFlytek onBeginOfSpeech OK");
@@ -260,13 +285,17 @@ public class UniversalVoiceEngine {
             @Override
             public void onResult(SpeechResult result) {
                 gotLiveSignal.set(true);
-                if (result == null || fallbackFired.get()) return;
+                if (result == null || fallbackFired.get() || sessionDone.get()) return;
                 String piece = parseIflyResultText(result.getResult());
                 if (!piece.isEmpty()) {
                     iflySessionBuf.append(piece);
                 }
                 final String currentFull = iflySessionBuf.toString().trim();
                 final boolean last = result.isLast();
+                if (last) {
+                    sessionDone.set(true);
+                    unbindIflyQuietly();
+                }
                 MAIN.post(() -> {
                     if (!last) {
                         if (!currentFull.isEmpty()) cb.onPartialTranscript(currentFull);
@@ -285,36 +314,34 @@ public class UniversalVoiceEngine {
             @Override
             public void onError(int errorCode) {
                 listening = false;
+                if (userCancelled || sessionDone.get() || fallbackFired.get()) {
+                    unbindIflyQuietly();
+                    return;
+                }
                 SelfDiagnostics.log("VOICE", "iFlytek onError code=" + errorCode);
                 String partial = iflySessionBuf.toString().trim();
                 if (!partial.isEmpty()) {
+                    sessionDone.set(true);
+                    unbindIflyQuietly();
                     MAIN.post(() -> cb.onFinalTranscript(partial, "讯飞直听"));
                 } else {
-                    // 任何后台录音受限或未初始化错误码均无条件平滑降级至原生麦克风 VAD 直听！
                     triggerSafeFallback.run();
                 }
             }
         };
 
         try {
-            if (iflyBoundService != null && iflyBoundService.asBinder().pingBinder()) {
-                listening = true;
-                MAIN.post(() -> cb.onListeningStarted("讯飞直听"));
-                iflyBoundService.startListening(new Intent(), listener);
-                MAIN.postDelayed(() -> {
-                    if (!gotLiveSignal.get() && !fallbackFired.get()) {
-                        triggerSafeFallback.run();
-                    }
-                }, 1150);
-                return;
-            }
-
+            unbindIflyQuietly();
             Intent bindIntent = new Intent("com.iflytek.inputmethod.speech");
             bindIntent.setPackage("com.iflytek.inputmethod");
 
             iflyConn = new ServiceConnection() {
                 @Override
                 public void onServiceConnected(ComponentName name, IBinder service) {
+                    if (userCancelled || sessionDone.get() || fallbackFired.get()) {
+                        unbindIflyQuietly();
+                        return;
+                    }
                     try {
                         iflyBoundService = ISpeechRecognizer.Stub.asInterface(service);
                         listening = true;
@@ -332,6 +359,7 @@ public class UniversalVoiceEngine {
                     iflyBoundService = null;
                 }
             };
+            iflyBoundCtx = app;
 
             boolean bound = app.bindService(bindIntent, iflyConn, Context.BIND_AUTO_CREATE);
             if (!bound) {
@@ -339,9 +367,8 @@ public class UniversalVoiceEngine {
                 triggerSafeFallback.run();
                 return;
             }
-            // 1.15s 首帧活跃看门狗：若 Android 15 限制了后台输入法进程拿麦，0 感知瞬间切入本进程 VAD 直听
             MAIN.postDelayed(() -> {
-                if (!gotLiveSignal.get() && !fallbackFired.get()) {
+                if (!userCancelled && !sessionDone.get() && !gotLiveSignal.get() && !fallbackFired.get()) {
                     triggerSafeFallback.run();
                 }
             }, 1150);
@@ -430,7 +457,7 @@ public class UniversalVoiceEngine {
                     @Override public void onError(int error) {
                         listening = false;
                         SelfDiagnostics.log("VOICE", "External RecognitionService err=" + error);
-                        onFallback.run();
+                        if (!userCancelled) onFallback.run();
                     }
                     @Override public void onResults(Bundle results) {
                         listening = false;
@@ -521,14 +548,28 @@ public class UniversalVoiceEngine {
             triggerImeAutoVoicePanel(app, cb);
             return;
         }
-        stopVadFlag = false;
+        userCancelled = false;
+        final AtomicBoolean sessionStop = new AtomicBoolean(false);
+        final Thread prevThread;
+        synchronized (VAD_THREAD_LOCK) {
+            activeVadStopToken.set(true);
+            activeVadStopToken = sessionStop;
+            prevThread = vadMicThread;
+        }
         listening = true;
         AudioDeviceInfo headsetMic = findHeadsetInputDevice(app);
-        final String badge = headsetMic != null ? "蓝牙/耳机直听" : "灵动直听";
+        final String badge = headsetMic != null ? "蓝牙/耳机直听" : "直接语音";
         SelfDiagnostics.log("VOICE", "Starting AudioRecord VAD, headsetMic=" + (headsetMic != null ? headsetMic.getProductName() : "builtin"));
         MAIN.post(() -> cb.onListeningStarted(badge));
 
-        vadMicThread = new Thread(() -> {
+        Thread newThread = new Thread(() -> {
+            if (prevThread != null && prevThread.isAlive()) {
+                try { prevThread.join(700); } catch (InterruptedException ignored) {}
+            }
+            if (sessionStop.get()) {
+                listening = false;
+                return;
+            }
             final int sampleRate = 16000;
             int minBuf = AudioRecord.getMinBufferSize(
                     sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -546,8 +587,9 @@ public class UniversalVoiceEngine {
                         Math.max(minBuf * 2, 6400)
                 );
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    listening = false;
                     SelfDiagnostics.log("VOICE", "AudioRecord STATE_UNINITIALIZED -> fallback IME panel");
-                    MAIN.post(() -> triggerImeAutoVoicePanel(app, cb));
+                    if (!sessionStop.get()) MAIN.post(() -> triggerImeAutoVoicePanel(app, cb));
                     return;
                 }
 
@@ -568,12 +610,25 @@ public class UniversalVoiceEngine {
                 boolean speechDetected = false;
                 int silentFramesAfterSpeech = 0;
                 int totalFrames = 0;
+                int zeroReads = 0;
                 double ambientFloor = 160.0;
                 double peakRms = 0.0;
 
-                while (!stopVadFlag && totalFrames < 120) {
+                while (!sessionStop.get() && totalFrames < 120) {
                     int read = recorder.read(frame, 0, frame.length);
-                    if (read <= 0) continue;
+                    if (read < 0) {
+                        SelfDiagnostics.log("VOICE", "AudioRecord read error=" + read);
+                        break;
+                    }
+                    if (read == 0) {
+                        if (++zeroReads >= 10) {
+                            SelfDiagnostics.log("VOICE", "AudioRecord consecutive zero reads=" + zeroReads);
+                            break;
+                        }
+                        try { Thread.sleep(10); } catch (InterruptedException ie) { break; }
+                        continue;
+                    }
+                    zeroReads = 0;
                     totalFrames++;
 
                     double sumSq = 0;
@@ -665,10 +720,14 @@ public class UniversalVoiceEngine {
                 if (recorder != null) {
                     try { recorder.release(); } catch (Throwable ignored) {}
                 }
+                HudForegroundService.demoteMicQuietly(app);
             }
         }, "sm_vad_mic");
-        vadMicThread.setDaemon(true);
-        vadMicThread.start();
+        synchronized (VAD_THREAD_LOCK) {
+            vadMicThread = newThread;
+        }
+        newThread.setDaemon(true);
+        newThread.start();
     }
 
     private static byte[] wrapPcm16MonoAsWav(byte[] pcm, int sampleRate) {

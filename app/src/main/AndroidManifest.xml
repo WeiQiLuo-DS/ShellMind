@@ -48,7 +48,7 @@
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -94,7 +94,6 @@
                 <action android:name="io.github.shellmind.ACTION_VOICE_TRIGGER" />
                 <action android:name="io.github.shellmind.ACTION_TOGGLE_HUD" />
                 <action android:name="io.github.shellmind.ACTION_CLEAN_SHIELD" />
-                <action android:name="io.github.shellmind.ACTION_DIAG_COMMAND" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

@@ -132,7 +132,7 @@ public class StealthShizukuServer extends IShizukuService.Stub {
                     cm.invoke(provider, attr, authority, "sendBinder", null, extras);
                     break;
                 } else if (pts.length == 5 && pts[0] == String.class) {
-                    cm.invoke(provider, "com.android.shell", null, authority, "sendBinder", null);
+                    cm.invoke(provider, "com.android.shell", authority, "sendBinder", null, extras);
                     break;
                 } else if (pts.length == 6 && pts[0] == String.class) {
                     cm.invoke(provider, "com.android.shell", null, authority, "sendBinder", null, extras);
@@ -155,10 +155,39 @@ public class StealthShizukuServer extends IShizukuService.Stub {
         }
     }
 
-    private boolean isUidAllowed(int uid) {
+    private static String[] resolvePackagesForUid(int uid) {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder pmBinder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "package");
+            if (pmBinder == null) return new String[0];
+            Class<?> stub = Class.forName("android.content.pm.IPackageManager$Stub");
+            Object ipm = stub.getMethod("asInterface", IBinder.class).invoke(null, pmBinder);
+            if (ipm == null) return new String[0];
+            String[] pkgs = (String[]) ipm.getClass().getMethod("getPackagesForUid", int.class).invoke(ipm, uid);
+            return pkgs != null ? pkgs : new String[0];
+        } catch (Throwable t) {
+            return new String[0];
+        }
+    }
+
+    private boolean isManagerOrShellUid(int uid) {
         if (uid == 0 || uid == 2000 || uid == Os.getuid()) return true;
-        String pkg = uidToPkg.get(uid);
-        return pkg != null && allowedPackages.contains(pkg);
+        for (String p : resolvePackagesForUid(uid)) {
+            if ("io.github.shellmind".equals(p)) return true;
+        }
+        return false;
+    }
+
+    private boolean isUidAllowed(int uid) {
+        if (isManagerOrShellUid(uid)) return true;
+        String[] realPkgs = resolvePackagesForUid(uid);
+        for (String real : realPkgs) {
+            if (real != null && allowedPackages.contains(real)) {
+                uidToPkg.put(uid, real);
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override public int getVersion() { return SERVER_VERSION; }
@@ -202,6 +231,9 @@ public class StealthShizukuServer extends IShizukuService.Stub {
 
     @Override
     public int addUserService(IShizukuServiceConnection conn, Bundle args) {
+        if (!isUidAllowed(Binder.getCallingUid())) {
+            throw new SecurityException("ShellMind StealthShizukuServer: caller UID not authorized");
+        }
         try {
             ComponentName cn = args != null ? args.getParcelable(ShizukuApiConstants.USER_SERVICE_ARG_COMPONENT) : null;
             if (conn != null && cn != null && "io.github.shellmind.ShellUserService".equals(cn.getClassName())) {
@@ -277,12 +309,31 @@ public class StealthShizukuServer extends IShizukuService.Stub {
     @Override
     public void attachApplication(IShizukuApplication application, Bundle args) {
         int uid = Binder.getCallingUid();
-        String pkg = args != null ? args.getString(ShizukuApiConstants.ATTACH_APPLICATION_PACKAGE_NAME, "") : "";
-        if (pkg != null && !pkg.isEmpty()) {
-            uidToPkg.put(uid, pkg);
+        String claimedPkg = args != null ? args.getString(ShizukuApiConstants.ATTACH_APPLICATION_PACKAGE_NAME, "") : "";
+        String[] realPkgs = resolvePackagesForUid(uid);
+        String verifiedPkg = "";
+        for (String real : realPkgs) {
+            if (real != null && real.equals(claimedPkg)) {
+                verifiedPkg = real;
+                break;
+            }
+        }
+        if (verifiedPkg.isEmpty()) {
+            for (String real : realPkgs) {
+                if (real != null && allowedPackages.contains(real)) {
+                    verifiedPkg = real;
+                    break;
+                }
+            }
+        }
+        if (verifiedPkg.isEmpty() && realPkgs.length > 0 && realPkgs[0] != null) {
+            verifiedPkg = realPkgs[0];
+        }
+        if (!verifiedPkg.isEmpty()) {
+            uidToPkg.put(uid, verifiedPkg);
         }
         boolean granted = isUidAllowed(uid);
-        System.out.println("[sm_shz_hub] attached uid=" + uid + " pkg=" + pkg + " granted=" + granted);
+        System.out.println("[sm_shz_hub] attached uid=" + uid + " pkg=" + verifiedPkg + " granted=" + granted);
         if (application != null) {
             attachedApps.put(uid, application);
             try {
@@ -300,6 +351,9 @@ public class StealthShizukuServer extends IShizukuService.Stub {
 
     @Override
     public void exit() {
+        if (!isManagerOrShellUid(Binder.getCallingUid())) {
+            throw new SecurityException("ShellMind StealthShizukuServer: exit denied");
+        }
         System.exit(0);
     }
 
@@ -310,8 +364,15 @@ public class StealthShizukuServer extends IShizukuService.Stub {
     @Override public int getFlagsForUid(int uid, int mask) { return isUidAllowed(uid) ? (1 & mask) : 0; }
     @Override
     public void updateFlagsForUid(int uid, int mask, int value) {
+        if (!isManagerOrShellUid(Binder.getCallingUid())) {
+            throw new SecurityException("ShellMind StealthShizukuServer: updateFlagsForUid denied");
+        }
         String pkg = uidToPkg.get(uid);
-        if (pkg != null) {
+        if (pkg == null) {
+            String[] realPkgs = resolvePackagesForUid(uid);
+            if (realPkgs.length > 0) pkg = realPkgs[0];
+        }
+        if (pkg != null && !"io.github.shellmind".equals(pkg)) {
             if ((value & 1) != 0) allowedPackages.add(pkg);
             else allowedPackages.remove(pkg);
         }

@@ -261,13 +261,13 @@ public class OemPrivilegeDiscovery {
 
         // 2. 若当前 uid=2000 (隐身 Shizuku 中枢已授权) 或 Root 可用，可无视 exported/signature 限制直接拉起半屏特权入口！
         boolean canRunShellUid = PrivilegeExecutor.isShizukuGranted() || PrivilegeExecutor.hasSuBinary();
-        if (!privComp.isEmpty() && canRunShellUid) {
-            String safeArg = cleanText.replace("\"", "\\\"");
-            String cmd = "am start -n " + privComp
-                    + (safeArg.isEmpty() ? "" : (" --es query \"" + safeArg + "\" --es text \"" + safeArg + "\""));
+        if (!privComp.isEmpty() && canRunShellUid && PrivilegeExecutor.isValidPackageOrComponent(privComp)) {
+            String cmd = "am start -n " + PrivilegeExecutor.shQuote(privComp)
+                    + (cleanText.isEmpty() ? ""
+                    : (" --es query " + PrivilegeExecutor.shQuote(cleanText) + " --es text " + PrivilegeExecutor.shQuote(cleanText)));
             String res = PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd);
             if (!res.contains("SecurityException") && !res.contains("Error")) {
-                return "✅ 管家已通过 uid=2000 特权通道拉起「" + name + "」半屏组件 (" + privComp + ")";
+                return "✅ 管家已通过高权限通道拉起「" + name + "」半屏组件 (" + privComp + ")";
             }
         }
 

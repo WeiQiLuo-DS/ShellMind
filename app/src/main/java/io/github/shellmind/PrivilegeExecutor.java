@@ -10,8 +10,10 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -74,6 +76,28 @@ public class PrivilegeExecutor {
         if (isShizukuGranted()) {
             ensureUserServiceAsync();
         }
+    }
+
+    public static String shQuote(String raw) {
+        if (raw == null) return "''";
+        return "'" + raw.replace("'", "'\"'\"'") + "'";
+    }
+
+    public static boolean isValidSettingKey(String key) {
+        return key != null && key.matches("^[A-Za-z0-9._:-]{1,128}$");
+    }
+
+    public static boolean isValidPackageOrComponent(String s) {
+        return s != null && s.matches("^[A-Za-z0-9._/$]{1,256}$") && !s.contains("..");
+    }
+
+    public static String unwrapSingleOrDoubleQuotes(String val) {
+        if (val != null && val.length() >= 2
+                && ((val.startsWith("\"") && val.endsWith("\""))
+                || (val.startsWith("'") && val.endsWith("'")))) {
+            return val.substring(1, val.length() - 1);
+        }
+        return val;
     }
 
     public static boolean isHighRisk(String cmd) {
@@ -241,29 +265,45 @@ public class PrivilegeExecutor {
         String op = parts[1].toLowerCase();
         String ns = parts[2].toLowerCase();
         String key = parts[3];
+        if (!isValidSettingKey(key)) {
+            return null;
+        }
         ContentResolver cr = ctx.getContentResolver();
 
         if ("get".equals(op)) {
-            String val;
-            if ("global".equals(ns)) val = Settings.Global.getString(cr, key);
-            else if ("secure".equals(ns)) val = Settings.Secure.getString(cr, key);
-            else if ("system".equals(ns)) val = Settings.System.getString(cr, key);
-            else return null;
-            return val != null ? val : "null";
+            try {
+                String val;
+                if ("global".equals(ns)) val = Settings.Global.getString(cr, key);
+                else if ("secure".equals(ns)) val = Settings.Secure.getString(cr, key);
+                else if ("system".equals(ns)) val = Settings.System.getString(cr, key);
+                else return null;
+                return val != null ? val : "null";
+            } catch (Throwable t) {
+                return null;
+            }
         }
 
         if ("put".equals(op) && parts.length >= 5) {
-            String val = parts[4];
-            if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'"))) {
-                val = val.substring(1, val.length() - 1);
+            String val = unwrapSingleOrDoubleQuotes(parts[4]);
+            try {
+                boolean ok;
+                if ("global".equals(ns)) {
+                    if (!PrivilegeSeedManager.hasWriteSecureSettings(ctx)) return null;
+                    ok = Settings.Global.putString(cr, key, val);
+                } else if ("secure".equals(ns)) {
+                    if (!PrivilegeSeedManager.hasWriteSecureSettings(ctx)) return null;
+                    ok = Settings.Secure.putString(cr, key, val);
+                } else if ("system".equals(ns)) {
+                    if (!PrivilegeSeedManager.hasWriteSettings(ctx)) return null;
+                    ok = Settings.System.putString(cr, key, val);
+                } else {
+                    return null;
+                }
+                return ok ? "(已通过系统授权直接修改 " + ns + ":" + key + "=" + val + ")"
+                        : "修改失败：系统拒绝写入 " + ns + ":" + key;
+            } catch (Throwable t) {
+                return "修改失败: " + t.getMessage();
             }
-            boolean ok;
-            if ("global".equals(ns)) ok = PrivilegeSeedManager.putGlobal(ctx, key, val);
-            else if ("secure".equals(ns)) ok = PrivilegeSeedManager.putSecure(ctx, key, val);
-            else if ("system".equals(ns)) ok = PrivilegeSeedManager.putSystem(ctx, key, val);
-            else return null;
-            return ok ? "(已通过 SEED 永久火种直接写入 " + ns + ":" + key + "=" + val + ")"
-                    : "写入失败：请检查 WRITE_SECURE_SETTINGS / WRITE_SETTINGS 火种状态";
         }
         return null;
     }
@@ -278,15 +318,17 @@ public class PrivilegeExecutor {
                 return ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", cmd}, DEFAULT_TIMEOUT_SEC);
             }
 
+            try { process.getOutputStream().close(); } catch (Throwable ignored) {}
             final Process pRef = process;
-            final StringBuilder out = new StringBuilder();
+            final ByteArrayOutputStream baos = new ByteArrayOutputStream();
             Thread t = new Thread(() -> {
                 byte[] buf = new byte[4096];
                 int n;
                 try {
                     while ((n = pRef.getInputStream().read(buf)) != -1) {
-                        if (out.length() < 48000) {
-                            out.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                        synchronized (baos) {
+                            int remain = 48000 - baos.size();
+                            if (remain > 0) baos.write(buf, 0, Math.min(n, remain));
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -295,10 +337,18 @@ public class PrivilegeExecutor {
             t.start();
             if (!process.waitFor(DEFAULT_TIMEOUT_SEC, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
-                return out.toString().trim() + "\n⚠ 命令执行超时已终止。";
+                t.join(500);
+                String partial;
+                synchronized (baos) {
+                    partial = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+                }
+                return (partial.isEmpty() ? "" : partial + "\n") + "⚠ 命令执行超时已终止。";
             }
             t.join(800);
-            String res = out.toString().trim();
+            String res;
+            synchronized (baos) {
+                res = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+            }
             return res.isEmpty() ? "(执行完成，无输出)" : res;
         } catch (Throwable e) {
             return ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", cmd}, DEFAULT_TIMEOUT_SEC);
