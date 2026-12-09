@@ -291,6 +291,51 @@ public class PrivilegeSeedManager {
     }
 
     /**
+     * 判断「开发者选项」当前是否处于被隐藏/关闭状态
+     */
+    public static boolean isDeveloperOptionsHidden(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            String dev = Settings.Global.getString(ctx.getContentResolver(), "development_settings_enabled");
+            return !"1".equals(dev);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 🔓 一键退出「防检测隐身模式」：恢复隐藏的开发者选项与 USB 调试开关
+     */
+    public static String exitCleanShieldMode(Context ctx, boolean openDevSettingsIfAdbBlocked) {
+        putGlobal(ctx, "development_settings_enabled", "1");
+        putGlobal(ctx, "adb_enabled", "1");
+
+        boolean devOn = false;
+        boolean adbOn = false;
+        try {
+            ContentResolver cr = ctx.getContentResolver();
+            devOn = "1".equals(Settings.Global.getString(cr, "development_settings_enabled"));
+            adbOn = "1".equals(Settings.Global.getString(cr, "adb_enabled"));
+        } catch (Throwable ignored) {}
+
+        if (devOn && adbOn) {
+            FeedbackController.pulseSuccess(ctx);
+            return "🔓 已退出「防检测隐身模式」：开发者选项=已恢复(1)、USB调试=已开启(1)，插线即可直接连电脑 ADB（如需后台隐身副屏可再点「本机无线调试唤醒」）。";
+        }
+        if (devOn) {
+            FeedbackController.pulseSuccess(ctx);
+            if (openDevSettingsIfAdbBlocked) {
+                try {
+                    ctx.startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Throwable ignored) {}
+            }
+            return "🔓 已恢复隐藏的「开发者选项」(1)；当前系统限制应用直接打开 USB 调试开关，已自动为你打开「开发者选项」页面，请顺手拨开「USB 调试」。";
+        }
+        return "⚠ 当前尚未授予永久设置权限（WRITE_SECURE_SETTINGS），请先前往「设置 → 关于本机」连续点击 7 次版本号开启开发者选项。";
+    }
+
+    /**
      * 无线调试自复活端口探测：自动拉起 adb_wifi_enabled=1 并通过 mDNS (_adb-tls-connect._tcp) 扫描本机端口
      */
     public static int autoReviveAndDiscoverWirelessAdbPort(Context ctx, long timeoutMs) {

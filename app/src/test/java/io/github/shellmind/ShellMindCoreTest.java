@@ -223,4 +223,15 @@ public class ShellMindCoreTest {
                 new JSONObject().put("pkg", "").put("recipeId", "recipe_hot_spring"),
                 "pkg", "package", "packageName", "recipeId"));
     }
+
+    @Test
+    public void cleanShieldRestoreNluRouting() {
+        Set<String> offShield = FastNluEngine.scanTags("关闭防检测隐身模式");
+        assertTrue(offShield.contains("SHIELD"));
+        assertTrue(offShield.contains("ACT_OFF"));
+
+        assertTrue(FastNluEngine.scanTags("退出隐身模式").contains("RESTORE_DEV"));
+        assertTrue(FastNluEngine.scanTags("恢复开发者选项").contains("RESTORE_DEV"));
+        assertTrue(FastNluEngine.scanTags("打开USB调试").contains("RESTORE_DEV"));
+    }
 }

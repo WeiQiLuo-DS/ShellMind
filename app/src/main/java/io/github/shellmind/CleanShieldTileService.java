@@ -21,9 +21,15 @@ public class CleanShieldTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        String msg = PrivilegeSeedManager.enterCleanShieldMode(getApplicationContext(), false);
-        OverlayHudManager.updateStatus(getApplicationContext(), "🛡 防检测隐身模式", msg);
-        Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
+        if (PrivilegeSeedManager.isDeveloperOptionsHidden(getApplicationContext())) {
+            String msg = PrivilegeSeedManager.exitCleanShieldMode(getApplicationContext(), true);
+            OverlayHudManager.updateStatus(getApplicationContext(), "🔓 退出防检测隐身模式", msg);
+            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
+        } else {
+            String msg = PrivilegeSeedManager.enterCleanShieldMode(getApplicationContext(), false);
+            OverlayHudManager.updateStatus(getApplicationContext(), "🛡 防检测隐身模式", msg);
+            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
+        }
         refreshTileState();
     }
 
@@ -32,8 +38,9 @@ public class CleanShieldTileService extends TileService {
         if (t == null) return;
         String wifiAdb = Settings.Global.getString(getContentResolver(), "adb_wifi_enabled");
         String a11y = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        boolean clean = !"1".equals(wifiAdb)
-                && (a11y == null || !a11y.contains(PrivilegeSeedManager.A11Y_COMPONENT));
+        boolean clean = PrivilegeSeedManager.isDeveloperOptionsHidden(getApplicationContext())
+                || (!"1".equals(wifiAdb)
+                && (a11y == null || !a11y.contains(PrivilegeSeedManager.A11Y_COMPONENT)));
         t.setState(clean ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         t.updateTile();
     }

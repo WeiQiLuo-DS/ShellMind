@@ -66,10 +66,11 @@ public class FastNluEngine {
 
     private static final String[][] SYNONYM_DICT = {
             {"ACT_ON", "打开", "开启", "启动", "开一下", "启用", "切到", "切换"},
-            {"ACT_OFF", "关闭", "关掉", "关上", "停用", "退出", "取消"},
+            {"ACT_OFF", "关闭", "关掉", "关上", "停用", "退出", "取消", "解除"},
             {"UNDO", "撤回", "撤销", "恢复刚才", "取消刚才", "回滚", "undo"},
             {"DOCTOR", "体检", "自检", "一键体检", "6缝体检", "健康检查", "doctor"},
             {"SHIELD", "防检测", "隐身模式", "防检测隐身", "隐藏模式", "游戏隐藏", "素机净空", "净空护盾", "游戏护盾", "素机模式", "防风控净空"},
+            {"RESTORE_DEV", "恢复开发者", "找回开发者", "开启开发者", "打开开发者", "恢复调试", "恢复usb调试", "开启usb调试", "打开usb调试", "退出隐身"},
             {"TORCH", "手电筒", "闪光灯", "手电"},
             {"BRIGHTNESS", "亮度", "屏幕亮度", "调亮", "调暗", "亮一点", "暗一点"},
             {"VOLUME", "音量", "声音", "媒体音量", "静音", "大声点", "小声点"},
@@ -209,10 +210,11 @@ public class FastNluEngine {
             }
 
             // 3. 防检测隐身模式
+            if (tags.contains("RESTORE_DEV") || (tags.contains("SHIELD") && wantOff)) {
+                String msg = PrivilegeSeedManager.exitCleanShieldMode(ctx, true);
+                return done(t0, "🔓 已退出防检测隐身模式", msg);
+            }
             if (tags.contains("SHIELD")) {
-                if (wantOff) {
-                    return done(t0, "🔓 防检测隐身模式说明", "需要重新启用调试辅助功能时，打开手机开发者选项或在「快捷开关」唤醒即可。");
-                }
                 String msg = PrivilegeSeedManager.enterCleanShieldMode(ctx, false);
                 return done(t0, "🛡 已进入防检测隐身模式", msg);
             }

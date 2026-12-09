@@ -418,7 +418,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         row3.setPadding(0, dp(6), 0, 0);
         addFlexBtn(row3, "🛡 防检测隐身模式", "#162A22", "#4ADE80",
                 v -> runQuickLocal("开启防检测隐身模式"));
-        addFlexBtn(row3, "🎯 3秒学习原厂助手", "#251E34", "#C084FC", v -> {
+        addFlexBtn(row3, "🔓 退出隐身恢复调试", "#17253B", "#38BDF8",
+                v -> runQuickLocal("关闭防检测隐身模式"));
+        ctrlCard.addView(row3);
+
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setPadding(0, dp(6), 0, 0);
+        addFlexBtn(row4, "🎯 3秒学习原厂助手", "#251E34", "#C084FC", v -> {
             Toast.makeText(this, "请在 3 秒内呼出你的原厂语音助手窗口...", Toast.LENGTH_LONG).show();
             new Thread(() -> {
                 String res = StockAssistantScaffold.learnForegroundAssistantAfterDelay(getApplicationContext(), 3200);
@@ -428,7 +435,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 });
             }).start();
         });
-        ctrlCard.addView(row3);
+        ctrlCard.addView(row4);
 
         TextView tvHwTip = new TextView(this);
         tvHwTip.setText("提示：机型专属硬件开关无需硬编码，直接让 AI 助手实测并写入「已学会的快捷操作」或放入 oem-recipes/*.json 即可本地秒执行。");
@@ -496,7 +503,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         shzCard.addView(makeSectionHeader("🔌 内置权限共享（可免装 Shizuku）· " + (hubAlive ? "🟢 运行中 (uid=2000)" : "⚪ 待命（进游戏零驻留）")));
 
         TextView tvShzHint = new TextView(this);
-        tvShzHint.setText("无需安装原版 Shizuku 即可规避部分检测；勾选下方需要权限的应用即可共享，点击「防检测隐身模式」可立即断供隐藏。");
+        tvShzHint.setText("无需安装原版 Shizuku 即可规避部分检测；勾选下方需要权限的应用即可共享，点击「防检测隐身模式」可立即断供隐藏，需要连电脑调试时点击「退出隐身恢复调试」即可一键恢复隐藏的开发者选项与 USB 调试。");
         tvShzHint.setTextColor(Color.parseColor("#94A3B8"));
         tvShzHint.setTextSize(11.5f);
         tvShzHint.setPadding(0, dp(4), 0, dp(6));
