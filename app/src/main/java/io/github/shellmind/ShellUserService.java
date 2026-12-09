@@ -13,6 +13,7 @@ import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.system.Os;
 import android.util.Base64;
 import android.view.Display;
@@ -24,6 +25,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -34,6 +36,9 @@ import java.util.concurrent.TimeUnit;
 public class ShellUserService extends IShellService.Stub {
 
     private static final int MAX_IPC_CHARS = 48000;
+
+    private static volatile Context sCachedBaseContext;
+    private static volatile String sContextInitDiag = "";
 
     private final Object bgLock = new Object();
     private VirtualDisplay bgDisplay;
@@ -99,7 +104,7 @@ public class ShellUserService extends IShellService.Stub {
                 exemptHiddenApisQuietly();
                 Context sysCtx = resolvePrivilegedShellContext();
                 if (sysCtx == null) {
-                    bgDiag = "no_system_context";
+                    bgDiag = "no_system_context" + (sContextInitDiag.isEmpty() ? "" : (": " + sContextInitDiag));
                     return -1;
                 }
 
@@ -158,7 +163,9 @@ public class ShellUserService extends IShellService.Stub {
                         bgDisplay = null;
                     }
                 }
-                bgDiag = "create_failed: " + errs;
+                bgDiag = "create_failed"
+                        + (sContextInitDiag.isEmpty() ? "" : (" [ctx=" + sContextInitDiag + "]"))
+                        + ": " + errs;
                 releaseBgDisplay();
                 return -1;
             } catch (Throwable e) {
@@ -250,24 +257,111 @@ public class ShellUserService extends IShellService.Stub {
         } catch (Throwable ignored) {}
     }
 
-    private static Context resolvePrivilegedShellContext() {
-        Context base = null;
+    public static void prewarmSystemContextOnMainLooper() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            initBaseContextDirect();
+        }
+    }
+
+    private static void initBaseContextDirect() {
+        if (sCachedBaseContext != null) return;
+        StringBuilder diag = new StringBuilder();
+        Context found = null;
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             try {
-                base = (Context) at.getMethod("currentApplication").invoke(null);
-            } catch (Throwable ignored) {}
-            if (base == null) {
-                Object thread = at.getMethod("systemMain").invoke(null);
-                if (thread != null) {
-                    base = (Context) at.getMethod("getSystemContext").invoke(thread);
+                found = (Context) at.getMethod("currentApplication").invoke(null);
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                diag.append("curApp:").append(cause.getClass().getSimpleName())
+                        .append(":").append(cause.getMessage()).append("; ");
+            }
+            if (found == null) {
+                try {
+                    Object thread = at.getMethod("systemMain").invoke(null);
+                    if (thread != null) {
+                        found = (Context) at.getMethod("getSystemContext").invoke(thread);
+                    }
+                } catch (Throwable t) {
+                    Throwable cause = t.getCause() != null ? t.getCause() : t;
+                    diag.append("sysMain:").append(cause.getClass().getSimpleName())
+                            .append(":").append(cause.getMessage()).append("; ");
                 }
             }
-        } catch (Throwable ignored) {}
-        if (base == null) return null;
+        } catch (Throwable t) {
+            diag.append("at:").append(t.getClass().getSimpleName())
+                    .append(":").append(t.getMessage()).append("; ");
+        }
+        if (found != null) {
+            sCachedBaseContext = found;
+            sContextInitDiag = "";
+        } else if (diag.length() > 0) {
+            sContextInitDiag = diag.toString().trim();
+        } else {
+            sContextInitDiag = "null_system_context";
+        }
+    }
 
+    private static Context resolvePrivilegedShellContext() {
+        if (sCachedBaseContext == null) {
+            Looper mainLooper = Looper.getMainLooper();
+            if (Looper.myLooper() == mainLooper) {
+                initBaseContextDirect();
+            } else if (mainLooper != null) {
+                CountDownLatch latch = new CountDownLatch(1);
+                new Handler(mainLooper).post(() -> {
+                    try {
+                        initBaseContextDirect();
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+                try {
+                    latch.await(2000L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        Context base = sCachedBaseContext;
         final int uid = Os.getuid();
-        final String shellPkg = uid == 2000 ? "com.android.shell" : base.getPackageName();
+        final String shellPkg = uid == 2000
+                ? "com.android.shell"
+                : (base != null ? base.getPackageName() : (uid == 0 ? "android" : "io.github.shellmind"));
+
+        if (base == null) {
+            return new ContextWrapper(null) {
+                @Override
+                public String getPackageName() {
+                    return shellPkg;
+                }
+
+                @Override
+                public String getOpPackageName() {
+                    return shellPkg;
+                }
+
+                @Override
+                public AttributionSource getAttributionSource() {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        return new AttributionSource.Builder(uid).setPackageName(shellPkg).build();
+                    }
+                    return null;
+                }
+
+                @Override
+                public Looper getMainLooper() {
+                    return Looper.getMainLooper();
+                }
+
+                @Override
+                public Object getSystemService(String name) {
+                    return null;
+                }
+            };
+        }
+
         return new ContextWrapper(base) {
             @Override
             public String getPackageName() {

@@ -1,5 +1,6 @@
 package io.github.shellmind;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -82,6 +83,7 @@ public class ShareLinkResolver {
             out.put("title", "");
             out.put("description", "");
             out.put("snippet", "");
+            out.put("imageUrls", new JSONArray());
         } catch (Throwable ignored) {}
 
         if (originalUrl.isEmpty()) {
@@ -153,6 +155,7 @@ public class ShareLinkResolver {
             out.put("title", parsed.optString("title", ""));
             out.put("description", parsed.optString("description", ""));
             out.put("snippet", parsed.optString("snippet", ""));
+            out.put("imageUrls", extractImageUrls(html));
             if (finalCode < 200 || finalCode >= 400) {
                 out.put("error", "http_" + finalCode);
             }
@@ -250,8 +253,75 @@ public class ShareLinkResolver {
             res.put("title", title);
             res.put("description", description);
             res.put("snippet", snippet);
+            res.put("imageUrls", extractImageUrls(safeHtml));
         } catch (Throwable ignored) {}
         return res;
+    }
+
+    /**
+     * 从 HTML 的 og:image meta 标签提取最多 8 张去重清洗后的图片 URL。
+     */
+    public static JSONArray extractImageUrls(String html) {
+        JSONArray out = new JSONArray();
+        if (html == null || html.isEmpty()) return out;
+        Set<String> seen = new LinkedHashSet<>();
+        Matcher mm = META_TAG_PATTERN.matcher(html);
+        while (mm.find() && seen.size() < 8) {
+            String attrs = mm.group(1);
+            String key = "";
+            String content = "";
+            Matcher am = ATTR_PATTERN.matcher(attrs);
+            while (am.find()) {
+                String attrName = am.group(1).toLowerCase(Locale.ROOT);
+                String attrVal = am.group(2) != null ? am.group(2)
+                        : (am.group(3) != null ? am.group(3) : am.group(4));
+                if (attrVal == null) attrVal = "";
+                if ("name".equals(attrName) || "property".equals(attrName)) {
+                    key = attrVal.trim().toLowerCase(Locale.ROOT);
+                } else if ("content".equals(attrName)) {
+                    content = attrVal;
+                }
+            }
+            if (!"og:image".equals(key) || content.isEmpty()) continue;
+            String cleanUrl = normalizeExtractedImageUrl(content);
+            if (!cleanUrl.isEmpty() && seen.add(cleanUrl)) {
+                out.put(cleanUrl);
+            }
+        }
+        return out;
+    }
+
+    private static String normalizeExtractedImageUrl(String raw) {
+        if (raw == null) return "";
+        String u = raw.trim();
+        u = stripWrappingQuotes(u);
+        u = u.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/");
+        u = unescapeHtml(u).trim();
+        u = stripWrappingQuotes(u).trim();
+        if (u.isEmpty() || u.matches(".*\\s.*")) return "";
+        String lower = u.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return "";
+        }
+        if (lower.startsWith("http://") && lower.contains("xhscdn.com")) {
+            u = "https://" + u.substring("http://".length());
+        }
+        return u;
+    }
+
+    private static String stripWrappingQuotes(String s) {
+        if (s == null) return "";
+        String out = s.trim();
+        while (out.length() >= 2) {
+            char first = out.charAt(0);
+            char last = out.charAt(out.length() - 1);
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                out = out.substring(1, out.length() - 1).trim();
+            } else {
+                break;
+            }
+        }
+        return out;
     }
 
     private static Charset resolveCharset(String contentType) {

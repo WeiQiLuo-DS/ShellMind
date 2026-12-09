@@ -494,4 +494,86 @@ public class ShellMindCoreTest {
         assertTrue(FastNluEngine.isStaticShortcutMatch("打开美团的搜酒店", "美团的搜酒店", "美团", "搜酒店"));
         assertTrue(FastNluEngine.isStaticShortcutMatch("支付宝付款码", "支付宝付款码", "支付宝", "付款码"));
     }
+
+    @Test
+    public void aiRouterPrimaryTimeoutCircuitBreakerLifecycleAndIsolation() {
+        AiRouterClient.resetPrimaryCooldownForTest();
+        try {
+            long t0 = 1_700_000_000_000L;
+            assertFalse(AiRouterClient.shouldSkipCoolingPrimary("gemini-4-pro", t0));
+
+            AiRouterClient.recordPrimaryFailoverSuccess("gemini-4-pro", "gemini-3.8-flash", t0);
+
+            // Active before 90_000ms expiry
+            assertTrue(AiRouterClient.shouldSkipCoolingPrimary("gemini-4-pro", t0));
+            assertTrue(AiRouterClient.shouldSkipCoolingPrimary("gemini-4-pro", t0 + 89_999L));
+
+            // Model change isolation: other primaries must not be skipped
+            assertFalse(AiRouterClient.shouldSkipCoolingPrimary("gemini-3.8-flash", t0 + 1_000L));
+            assertFalse(AiRouterClient.shouldSkipCoolingPrimary("deepseek-chat", t0 + 1_000L));
+
+            // Candidate ordering promotes working fallback first and moves cooling primary last
+            List<String> ordered = AiRouterClient.orderCandidatesWithCooldown(
+                    java.util.Arrays.asList("gemini-4-pro", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
+                    "gemini-4-pro",
+                    "gemini-3.8-flash"
+            );
+            assertEquals(java.util.Arrays.asList("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-pro"), ordered);
+
+            // Expired at >= 90_000ms
+            assertFalse(AiRouterClient.shouldSkipCoolingPrimary("gemini-4-pro", t0 + 90_000L));
+            assertFalse(AiRouterClient.shouldSkipCoolingPrimary("gemini-4-pro", t0 + 120_000L));
+        } finally {
+            AiRouterClient.resetPrimaryCooldownForTest();
+        }
+    }
+
+    @Test
+    public void shareLinkResolverExtractsAndDeduplicatesOgImages() {
+        String html = "<html><head>"
+                + "<meta name=\"og:image\" content=\"http://sns-webpic-qc.xhscdn.com/abc/1.jpg?imageView2&amp;format=jpg\">"
+                + "<meta property=\"og:image\" content=\"https://sns-webpic-qc.xhscdn.com/abc/1.jpg?imageView2&amp;format=jpg\">"
+                + "<meta content=\"https:\\u002F\\u002Fexample.com\\u002Fpic2.png?w=800&amp;h=600\" property=\"og:image\">"
+                + "<meta content=\"https://example.com/pic3.webp\" name=\"og:image\">"
+                + "<meta property=\"og:image\" content=\"ftp://ignored.example.com/bad.png\">"
+                + "</head></html>";
+
+        JSONArray urls = ShareLinkResolver.extractImageUrls(html);
+        assertEquals(3, urls.length());
+        assertEquals("https://sns-webpic-qc.xhscdn.com/abc/1.jpg?imageView2&format=jpg", urls.optString(0));
+        assertEquals("https://example.com/pic2.png?w=800&h=600", urls.optString(1));
+        assertEquals("https://example.com/pic3.webp", urls.optString(2));
+    }
+
+    @Test
+    public void harnessSessionStoreReplacesVoicePlaceholderTitleOnRealPrompt() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_voice_title_test").toFile();
+        try {
+            HarnessSessionStore.SessionMeta s1 = HarnessSessionStore.createNewSession(tmpDir, "🎙 [语音指令]");
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpDir, s1.id, HarnessSessionStore.TYPE_USER, "我", "帮我查明天去上海的高铁票", true, null);
+            HarnessSessionStore.SessionMeta loaded1 = findSessionById(HarnessSessionStore.listSessions(tmpDir), s1.id);
+            assertNotNull(loaded1);
+            assertEquals("帮我查明天去上海的高铁票", loaded1.title);
+
+            HarnessSessionStore.SessionMeta s2 = HarnessSessionStore.createNewSession(tmpDir, null);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpDir, s2.id, HarnessSessionStore.TYPE_USER, "我", "🎙 [语音指令]", true, null);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpDir, s2.id, HarnessSessionStore.TYPE_USER, "我", "打开手电筒并调亮屏幕", true, null);
+            HarnessSessionStore.SessionMeta loaded2 = findSessionById(HarnessSessionStore.listSessions(tmpDir), s2.id);
+            assertNotNull(loaded2);
+            assertEquals("打开手电筒并调亮屏幕", loaded2.title);
+        } finally {
+            deleteDirRecursively(tmpDir);
+        }
+    }
+
+    private static HarnessSessionStore.SessionMeta findSessionById(
+            List<HarnessSessionStore.SessionMeta> list, String id) {
+        for (HarnessSessionStore.SessionMeta m : list) {
+            if (id.equals(m.id)) return m;
+        }
+        return null;
+    }
 }

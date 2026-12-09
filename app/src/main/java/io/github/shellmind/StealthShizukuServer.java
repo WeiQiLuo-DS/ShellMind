@@ -71,6 +71,7 @@ public class StealthShizukuServer extends IShizukuService.Stub {
                         .invoke(runtime, new Object[]{new String[]{"L"}});
             } catch (Throwable ignored) {}
             Looper.prepareMainLooper();
+            ShellUserService.prewarmSystemContextOnMainLooper();
             String csv = (args != null && args.length > 0) ? args[0] : "io.github.shellmind";
             System.out.println("[sm_shz_hub] starting uid=" + Os.getuid() + " allowed=" + csv);
             StealthShizukuServer server = new StealthShizukuServer(csv);

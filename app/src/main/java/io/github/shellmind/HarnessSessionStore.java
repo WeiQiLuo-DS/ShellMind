@@ -334,12 +334,8 @@ public class HarnessSessionStore {
         }
         meta.updatedAt = now;
 
-        if (TYPE_USER.equals(type)
-                && (DEFAULT_SESSION_TITLE.equals(meta.title) || NEW_SESSION_TITLE.equals(meta.title))) {
-            String autoTitle = deriveAutoTitle(body);
-            if (!autoTitle.isEmpty()) {
-                meta.title = autoTitle;
-            }
+        if (TYPE_USER.equals(type)) {
+            autoTitleIfPlaceholder(meta, body);
         }
 
         saveIndex(rootDir, state);
@@ -541,6 +537,24 @@ public class HarnessSessionStore {
             if (cmp != 0) return cmp;
             return Long.compare(b.createdAt, a.createdAt);
         });
+    }
+
+    static boolean isPlaceholderTitle(String title) {
+        if (title == null) return true;
+        String clean = title.trim();
+        return clean.isEmpty()
+                || DEFAULT_SESSION_TITLE.equals(clean)
+                || NEW_SESSION_TITLE.equals(clean)
+                || "🎙 [语音指令]".equals(clean)
+                || clean.startsWith("🎙 [语音");
+    }
+
+    private static void autoTitleIfPlaceholder(SessionMeta meta, String body) {
+        if (meta == null || !isPlaceholderTitle(meta.title)) return;
+        String autoTitle = deriveAutoTitle(body);
+        if (!autoTitle.isEmpty() && !isPlaceholderTitle(autoTitle)) {
+            meta.title = autoTitle;
+        }
     }
 
     private static String deriveAutoTitle(String rawBody) {

@@ -44,6 +44,15 @@
 
 ---
 
+## v2.8.1 更新了什么？
+
+- **无感离屏副屏 `no_system_context` 根治修复**：在 `StealthShizukuServer` 主 `Looper` 启动阶段即刻预热系统上下文（`prewarmSystemContextOnMainLooper`），并在 Binder 工作线程未命中缓存时跨线程同步到主 `Looper` 初始化（附带 2000ms 超时保护与精简 `ContextWrapper(null)` 安全兜底），同时在 `bgDiag` 中透传真实初始化诊断信息，彻底消除部分机型出现的 `no_system_context` 建屏失败；
+- **主模型超时 90 秒软熔断 (`AiRouterClient`)**：当首选模型在网络/超时/5xx/429 场景降级至可用备选模型成功后，记录 90 秒冷却窗口并自动将已验证可用的备选模型前置，显著加速多轮工具链连续调用（90 秒后自动恢复探测首选模型）；
+- **分享链接 `og:image` 原图列表提取 (`ShareLinkResolver`)**：新增 `extractImageUrls(html)` 自动提取并去重清洗最多 8 张 `og:image` 原图 URL（兼容 `property`/`name` 与 `content` 任意属性顺序、`&amp;` 与 `\u002F` 反转义，及 `xhscdn.com` 自动升级 `https://`），写入 `resolveAndSummarize` 返回的 `imageUrls` 字段；
+- **语音占位标题自动命名 (`HarnessSessionStore`)**：将 `"🎙 [语音指令]"` 及所有 `"🎙 [语音"` 前缀标题视为可替换占位标题，在下一轮真实用户文字指令到来时自动更新为语义化会话标题。
+
+---
+
 ## v2.8.0 更新了什么？
 
 - **原生移动智能体调度底座 (Mobile Native Agent Harness)**：

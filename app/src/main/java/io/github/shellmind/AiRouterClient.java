@@ -6,15 +6,16 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -46,6 +47,54 @@ public class AiRouterClient {
             super(message);
             this.modality = modality;
         }
+    }
+
+    private static final long PRIMARY_FAILOVER_COOLDOWN_MS = 90_000L;
+    private static volatile String cooldownPrimaryModel = "";
+    private static volatile long primaryCooldownUntilMs = 0L;
+    private static volatile String preferredFailoverModel = "";
+
+    static synchronized void recordPrimaryFailoverSuccess(
+            String failedPrimary, String workingFallback, long nowMs) {
+        String primary = failedPrimary != null ? failedPrimary.trim() : "";
+        String fallback = workingFallback != null ? workingFallback.trim() : "";
+        if (primary.isEmpty() || fallback.isEmpty() || primary.equals(fallback)) {
+            return;
+        }
+        cooldownPrimaryModel = primary;
+        preferredFailoverModel = fallback;
+        primaryCooldownUntilMs = nowMs + PRIMARY_FAILOVER_COOLDOWN_MS;
+    }
+
+    static synchronized boolean shouldSkipCoolingPrimary(String primaryModel, long nowMs) {
+        return primaryModel != null && !primaryModel.isEmpty()
+                && primaryModel.equals(cooldownPrimaryModel)
+                && nowMs < primaryCooldownUntilMs;
+    }
+
+    static synchronized void resetPrimaryCooldownForTest() {
+        cooldownPrimaryModel = "";
+        preferredFailoverModel = "";
+        primaryCooldownUntilMs = 0L;
+    }
+
+    static List<String> orderCandidatesWithCooldown(
+            List<String> models, String primaryModel, String preferredFallback) {
+        ArrayList<String> ordered = new ArrayList<>(models.size());
+        if (preferredFallback != null && !preferredFallback.isEmpty()
+                && !preferredFallback.equals(primaryModel)
+                && models.contains(preferredFallback)) {
+            ordered.add(preferredFallback);
+        }
+        for (String m : models) {
+            if (m != null && !m.equals(primaryModel) && !ordered.contains(m)) {
+                ordered.add(m);
+            }
+        }
+        if (primaryModel != null && !primaryModel.isEmpty() && !ordered.contains(primaryModel)) {
+            ordered.add(primaryModel);
+        }
+        return ordered;
     }
 
     public static boolean isOpenAiProtocol(Context ctx, String baseUrl) {
@@ -174,9 +223,18 @@ public class AiRouterClient {
         }
 
         List<String> models = ModelProfileManager.getFailoverCascade(ctx, preferredModel);
+        String primaryModel = models.isEmpty()
+                ? (preferredModel != null ? preferredModel.trim() : "")
+                : models.get(0);
+        boolean coolingSkipped = false;
+        if (models.size() > 1 && shouldSkipCoolingPrimary(primaryModel, System.currentTimeMillis())) {
+            models = orderCandidatesWithCooldown(models, primaryModel, preferredFailoverModel);
+            coolingSkipped = true;
+        }
         Exception lastErr = null;
         for (int i = 0; i < models.size(); i++) {
             String candidateModel = models.get(i);
+            boolean isPrimaryCandidate = candidateModel.equals(primaryModel);
             boolean first = (i == 0);
             int connTimeout = first ? 6000 : 8000;
             int readTimeout = candidateModel.startsWith("gemini-4") ? 90000 : (first ? 45000 : 60000);
@@ -186,18 +244,24 @@ public class AiRouterClient {
                         history, candidateModel.startsWith("gemini-4"), connTimeout, readTimeout);
                 ModelProfileManager.markCapabilitySupportedOn200(
                         ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
-                return new RouteResponse(resp, candidateModel, !first);
+                if (!coolingSkipped && !isPrimaryCandidate) {
+                    recordPrimaryFailoverSuccess(primaryModel, candidateModel, System.currentTimeMillis());
+                }
+                return new RouteResponse(resp, candidateModel, !isPrimaryCandidate);
             } catch (Exception e) {
                 lastErr = e;
                 String msg = e.getMessage() != null ? e.getMessage() : "";
-                if (msg.contains("HTTP 400") && msg.toLowerCase().contains("thinking")) {
+                if (msg.contains("HTTP 400") && msg.toLowerCase(Locale.ROOT).contains("thinking")) {
                     try {
                         JSONObject resp = requestGeminiNative(
                                 ctx, baseUrl, apiKey, candidateModel, slotRoute, effectiveThink, sysPrompt, toolDecls,
                                 history, false, connTimeout, readTimeout);
                         ModelProfileManager.markCapabilitySupportedOn200(
                                 ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
-                        return new RouteResponse(resp, candidateModel, !first);
+                        if (!coolingSkipped && !isPrimaryCandidate) {
+                            recordPrimaryFailoverSuccess(primaryModel, candidateModel, System.currentTimeMillis());
+                        }
+                        return new RouteResponse(resp, candidateModel, !isPrimaryCandidate);
                     } catch (Exception retryErr) {
                         lastErr = retryErr;
                         msg = retryErr.getMessage() != null ? retryErr.getMessage() : "";
@@ -207,12 +271,13 @@ public class AiRouterClient {
                     ModelProfileManager.markCapabilityUnsupportedOn400(ctx, "primary", mediaModality);
                     throw new UnsupportedModalityException(mediaModality, msg);
                 }
-                boolean retryable = (e instanceof SocketTimeoutException)
-                        || msg.contains("HTTP 503") || msg.contains("HTTP 429")
-                        || msg.contains("HTTP 502") || msg.contains("HTTP 504")
+                boolean retryable = (lastErr instanceof IOException)
+                        || msg.contains("HTTP 500") || msg.contains("HTTP 502")
+                        || msg.contains("HTTP 503") || msg.contains("HTTP 504")
+                        || msg.contains("HTTP 429")
                         || msg.contains("UNAVAILABLE") || msg.contains("RESOURCE_EXHAUSTED");
                 if (!retryable) {
-                    throw e;
+                    throw lastErr;
                 }
             }
         }
