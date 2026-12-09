@@ -49,6 +49,11 @@ import java.util.regex.Pattern;
 public class LubanRemoteClient {
 
     private static final int DEFAULT_PORT = 8952;
+    private static final int POLL_OK_HANDLED = 1;
+    private static final int POLL_OK_IDLE = 0;
+    private static final int POLL_AUTH_FAIL = -1;
+    private static final int POLL_HTTP_404 = -2;
+    private static final int POLL_HTTP_ERR = -3;
     private static volatile long lastSeq = 0;
     private static volatile Context sAppContext;
     private static final AtomicBoolean workerLoopStarted = new AtomicBoolean(false);
@@ -228,6 +233,17 @@ public class LubanRemoteClient {
         return new ArrayList<>(ips);
     }
 
+    static boolean isUrgentCommandText(String cmd) {
+        if (cmd == null) return false;
+        String trimmed = cmd.trim();
+        if (trimmed.isEmpty()) return false;
+        return trimmed.startsWith("⚡")
+                || trimmed.contains("急单：")
+                || trimmed.contains("急单:")
+                || trimmed.contains("加急：")
+                || trimmed.contains("加急:");
+    }
+
     static JSONObject buildContractV2CommandPayload(
             String text,
             String contextMode,
@@ -235,6 +251,19 @@ public class LubanRemoteClient {
             boolean escalateToMainBrain,
             boolean stripL1DraftAdvice,
             String idempotencyKey
+    ) {
+        return buildContractV2CommandPayload(
+                text, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
+    }
+
+    static JSONObject buildContractV2CommandPayload(
+            String text,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey,
+            boolean urgent
     ) {
         JSONObject payload = new JSONObject();
         try {
@@ -247,6 +276,7 @@ public class LubanRemoteClient {
             payload.put("tier", tier != null && !tier.isEmpty() ? tier : "auto");
             payload.put("escalateToMainBrain", escalateToMainBrain);
             payload.put("stripL1DraftAdvice", stripL1DraftAdvice);
+            payload.put("urgent", urgent || isUrgentCommandText(cmd));
             try {
                 if (android.os.Build.MODEL != null) payload.put("senderId", android.os.Build.MODEL);
             } catch (Throwable ignored) {}
@@ -674,6 +704,7 @@ public class LubanRemoteClient {
 
         Thread t = new Thread(() -> {
             int backoffMs = 4000;
+            int consecutiveNetFailures = 0;
             while (ConfigManager.isPartEnabled(app, "luban-remote")) {
                 try {
                     String tkn = ConfigManager.getLubanToken(app);
@@ -681,12 +712,36 @@ public class LubanRemoteClient {
                         Thread.sleep(10000);
                         continue;
                     }
-                    boolean handled = pollAndExecuteOnce(app);
-                    backoffMs = handled ? 300 : 3500;
+                    int pollState = pollAndExecuteOnce(app);
+                    if (pollState == POLL_OK_HANDLED || pollState == POLL_OK_IDLE) {
+                        consecutiveNetFailures = 0;
+                        backoffMs = (pollState == POLL_OK_HANDLED) ? 300 : 3500;
+                    } else if (pollState == POLL_AUTH_FAIL) {
+                        consecutiveNetFailures = 0;
+                        backoffMs = 8000;
+                    } else {
+                        consecutiveNetFailures++;
+                        if (consecutiveNetFailures >= 2) {
+                            try {
+                                discoverDesktopLubanUrl(app);
+                            } catch (Throwable ignored) {}
+                            consecutiveNetFailures = 0;
+                        }
+                        backoffMs = (pollState == POLL_HTTP_404)
+                                ? 10000
+                                : Math.min(20000, backoffMs + 4000);
+                    }
                     Thread.sleep(backoffMs);
                 } catch (InterruptedException ie) {
                     break;
                 } catch (Throwable err) {
+                    consecutiveNetFailures++;
+                    if (consecutiveNetFailures >= 2) {
+                        try {
+                            discoverDesktopLubanUrl(app);
+                        } catch (Throwable ignored) {}
+                        consecutiveNetFailures = 0;
+                    }
                     backoffMs = Math.min(20000, backoffMs + 4000);
                     try { Thread.sleep(backoffMs); } catch (InterruptedException ignored) { break; }
                 }
@@ -697,7 +752,7 @@ public class LubanRemoteClient {
         t.start();
     }
 
-    private static boolean pollAndExecuteOnce(Context app) throws Exception {
+    private static int pollAndExecuteOnce(Context app) throws Exception {
         String base = trimSlash(ConfigManager.getLubanUrl(app));
         String token = ConfigManager.getLubanToken(app);
         String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
@@ -744,17 +799,19 @@ public class LubanRemoteClient {
                 os.write(caps.toString().getBytes(StandardCharsets.UTF_8));
             }
             int code = conn.getResponseCode();
+            if (code == 401 || code == 403) {
+                return POLL_AUTH_FAIL;
+            }
             if (code == 404) {
                 // 兼容尚未升级 /remote/mobile/poll 的 v1 桌面端
-                Thread.sleep(10000);
-                return false;
+                return POLL_HTTP_404;
             }
-            if (code < 200 || code >= 300) return false;
+            if (code < 200 || code >= 300) return POLL_HTTP_ERR;
             String body = readStream(conn.getInputStream());
-            if (body.isEmpty()) return false;
+            if (body.isEmpty()) return POLL_OK_IDLE;
             JSONObject resp = new JSONObject(body);
             JSONObject action = resp.has("op") ? resp : resp.optJSONObject("action");
-            if (action == null || !action.has("op")) return false;
+            if (action == null || !action.has("op")) return POLL_OK_IDLE;
 
             String actionId = action.optString("actionId", "");
             String taskId = action.optString("taskId", "");
@@ -771,7 +828,7 @@ public class LubanRemoteClient {
                     res.optString("packageName", res.optString("pkg", "")));
             if (!currentApp.isEmpty()) res.put("currentApp", currentApp);
             postMobileResult(base, token, res);
-            return true;
+            return POLL_OK_HANDLED;
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -802,6 +859,84 @@ public class LubanRemoteClient {
         String cmd = "/decide " + questionId + " " + oneBasedOptionIndex;
         String idem = "q:" + questionId + ":" + oneBasedOptionIndex;
         return sendRemoteCommand(ctx, cmd, idem);
+    }
+
+    public static JSONObject uploadMobileArtifact(
+            Context ctx,
+            String imageJpegB64,
+            String label,
+            String ticketId,
+            String note,
+            String html
+    ) {
+        captureAppContext(ctx);
+        String img = imageJpegB64 != null ? imageJpegB64.trim() : "";
+        String htmlStr = html != null ? html.trim() : "";
+        if (img.isEmpty() && htmlStr.isEmpty()) {
+            return buildDialogueErrorJson("empty_artifact_payload");
+        }
+        if (ctx == null) {
+            return buildDialogueErrorJson("missing_context");
+        }
+
+        JSONObject body = new JSONObject();
+        try {
+            body.put("imageJpegB64", img);
+            if (label != null && !label.trim().isEmpty()) body.put("label", label.trim());
+            if (ticketId != null && !ticketId.trim().isEmpty()) body.put("ticketId", ticketId.trim());
+            if (note != null && !note.trim().isEmpty()) body.put("note", note.trim());
+            if (!htmlStr.isEmpty()) body.put("html", htmlStr);
+        } catch (Throwable ignored) {}
+
+        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String token = ConfigManager.getLubanToken(ctx);
+        try {
+            return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
+        } catch (IOException firstIoErr) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                try {
+                    return postJsonWithHeaders(newBase + "/remote/mobile/artifact", token, body, 2500, 12000);
+                } catch (Throwable retryErr) {
+                    String errMsg = retryErr.getMessage() != null ? retryErr.getMessage() : retryErr.getClass().getSimpleName();
+                    return buildDialogueErrorJson(errMsg);
+                }
+            }
+            String errMsg = firstIoErr.getMessage() != null ? firstIoErr.getMessage() : firstIoErr.getClass().getSimpleName();
+            return buildDialogueErrorJson(errMsg);
+        } catch (Throwable err) {
+            String errMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+            return buildDialogueErrorJson(errMsg);
+        }
+    }
+
+    private static JSONObject postJsonWithHeaders(
+            String urlStr,
+            String token,
+            JSONObject body,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = openLanAwareConnection(new URL(urlStr));
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-workbench-remote", "1");
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            return parseDialogueResponse(conn);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static JSONObject sendRoleDialogue(

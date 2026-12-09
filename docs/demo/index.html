@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShellMind（随身鲁班）v3.0.0 · 离线可交互架构演示</title>
+  <title>ShellMind（随身鲁班）v3.0.1 · 离线可交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -629,7 +629,7 @@
     <div class="brand">
       <div class="brand-badge">🛠</div>
       <div>
-        <h1>ShellMind（随身鲁班） <span>v3.0.0</span></h1>
+        <h1>ShellMind（随身鲁班） <span>v3.0.1</span></h1>
         <p id="subtitleText">免 Root 安卓原生多会话 AI 管家 &amp; 桌面鲁班工作台 (`dsh-luban`) 无线伴侣 · 100% 离线单文件交互演示</p>
       </div>
     </div>
@@ -651,8 +651,8 @@
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.0.0 设计哲学：真红线 + 弱模型脚手架 + 强模型省 Token</strong>
-        <span id="lblPhilosophyBody">读网页、比价格、点返回全程放行；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结并生成检查点。支持 0 手机 API Key 直连桌面鲁班四级算力与 `:8953` 6 位短码免防火墙无线配对。</span>
+        <strong id="lblPhilosophyTitle">v3.0.1 设计哲学：真红线 + 弱模型脚手架 + 强模型省 Token</strong>
+        <span id="lblPhilosophyBody">读网页、比价格、点返回全程放行；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结并生成检查点。支持 0 手机 API Key 直连桌面鲁班四级算力、急单/草稿/沙盘图传 (`/remote/mobile/artifact`)、`DUMP` 保护静默唤醒与 `:8953` 6 位短码免防火墙无线配对。</span>
       </div>
     </section>
 
@@ -732,7 +732,8 @@
         • <code>ShareLinkResolver</code> (`read_share_link` + `og:image`) &amp; <code>AppRecipeVault</code><br />
         • <code>ShellUserService</code> (`PUBLIC` VirtualDisplay) &amp; <code>BgVirtualDisplayManager</code><br />
         • <code>SelfAdbReviver</code> (RSA + TLS 1.3) &amp; <code>MobileCompanionServer</code> (`:8953` / `:8954`)<br />
-        • <code>LubanRemoteClient</code> (`dsh-luban` 四级路由 / `🧠 升维交主脑` / `/dialogue`)
+        • <code>LubanRemoteClient</code> (`dsh-luban` 四级路由 / `urgent:true` 急单 / `/remote/mobile/artifact` 沙盘 / Worker 自动重发现)<br />
+        • <code>LubanBridgeReceiver</code> (`DUMP` 权限隔离无界面伴侣唤醒)
       </div>
     </section>
   </main>
@@ -941,7 +942,7 @@
       s.messages.push({
         role: 'assistant',
         meta: '09:41 · 桌面鲁班 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.0.0` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.0.1` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
       addLog('LubanRemoteClient', '优先尝试非 VPN 物理局域网 :8952，失败时自动经 :8953 /companion/outbox 中继', 'green');
@@ -1285,6 +1286,11 @@
               ${[['auto','🤖 自动分级'],['l1_web','💬 L1 免费草稿'],['errand_no_qa','⚡ L2 外勤快查'],['l3_main','🧠 L3 主脑精思']].map(([k,v]) =>
                 `<button class="choice-chip ${state.lubanTier===k?'active':''}" onclick="state.lubanTier='${k}';addLog('ConfigManager','切换桌面鲁班档位 -> ${k}','cyan');renderAll();">${v}</button>`
               ).join('')}
+            </div>
+            <div class="chip-row" style="margin-top:6px;">
+              <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="addLog('LubanRemoteClient.sendRemoteCommand','⚡ 发送急单：绕过错峰限流 (urgent=true)','gold');renderAll();">⚡ 发急单</button>
+              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="addLog('LubanRemoteClient.sendRemoteCommand','📝 记草稿：写入桌面蓝图草稿本','cyan');renderAll();">📝 记草稿</button>
+              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="addLog('LubanRemoteClient.uploadMobileArtifact','🖼 截屏送沙盘：POST /remote/mobile/artifact','green');renderAll();">🖼 截屏送沙盘</button>
             </div>
           </div>
           <div class="ui-card">

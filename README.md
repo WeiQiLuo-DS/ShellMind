@@ -1,6 +1,6 @@
 # ShellMind（随身鲁班）
 
-**免 Root 安卓原生多会话 AI 管家 & [桌面鲁班（DSH 鲁班工作台）](https://github.com/WeiQiLuo-DS/dsh-luban)无线伴侣 (`v3.0.0`)**
+**免 Root 安卓原生多会话 AI 管家 & [桌面鲁班（DSH 鲁班工作台）](https://github.com/WeiQiLuo-DS/dsh-luban)无线伴侣 (`v3.0.1`)**
 
 纯原生 Java 构建、零 Termux 依赖、零遥测上报。装到手机即可使用：悬浮球随时呼出说话、常用开关本地秒执行、离屏公共副屏后台跑第三方 App 比价查房态、一键隐藏调试痕迹防游戏/银行风控，还能通过 **`:8953` 零防火墙反向伴侣网关 + 6 位短码配对** 与电脑端 **[🖥 桌面鲁班 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** 全闭环无线协同，手机 **0 本地 API Key** 也能跑通四级智能调度。
 
@@ -10,32 +10,23 @@
 > [!IMPORTANT]
 > **第一次用 GitHub？20 秒看懂怎么在手机上安装：**
 > 1. **不要点绿色的 `Code -> Download ZIP`！** 那里是源码工程，直接下载到手机里**没有安装包**也没法点开运行。
-> 2. **直接去右边的 [Releases 正式发布页](https://github.com/WeiQiLuo-DS/ShellMind/releases)**，下载名字叫 **`ShellMind-v3.0.0.apk`** 的安装包文件，点开即可安装到 Android 8.0+ 手机。
+> 2. **直接去右边的 [Releases 正式发布页](https://github.com/WeiQiLuo-DS/ShellMind/releases)**，下载名字叫 **`ShellMind-v3.0.1.apk`** 的安装包文件，点开即可安装到 Android 8.0+ 手机。
 > 3. **升级不丢配置**：所有正式版 `.apk` 都由 GitHub Actions 自动使用同一套正式证书签名打包；以后更新直接点新包**覆盖安装**即可保留你本机的密钥、备忘、历史会话、应用配方和电脑授权（**千万不要先卸载**）。
 > 4. **电脑用户一键配置**：把这串网址发给电脑上的 AI 助手并说一句 **「帮我把这个手机助手装好并授权」**，AI 会自动照着 [AI 自动装机与一次性授权剧本](./AI_SETUP.md) 帮你全流程搞定：`https://github.com/WeiQiLuo-DS/ShellMind`
 
 ---
 
-## v3.0.0 更新了什么？
+## v3.0.1 更新了什么？
 
-1. **原生手机端多会话 Agent Harness（`HarnessSessionStore`）**：
-   - 持久化会话索引 (`index.json`) 与完整时间轴 (`timeline.jsonl`)，原生支持安全上下文压缩（`/compact`，绝不截断在孤立的 `functionResponse` 或 `model` 轮次上）与会话 Markdown 一键导出（`/export`）；
-   - 悬浮球语音小窗与主界面共享同一活动会话上下文，切出切回同流同步；
-   - 遇到登录、人机验证或最终确认支付交由机主处理时，自动挂起可恢复检查点，操作完轻点 **`▶ 我处理完了，继续执行`** 无缝续跑。
-2. **真 `PUBLIC` 离屏后台副屏 & 应用技能配方（`ShellUserService` + `BgVirtualDisplayManager` + `AppRecipeVault`）**：
-   - 按 AOSP `PUBLIC` 标志梯队创建不抢占主屏的公共后台副屏，搭配专属 `displayId` 无障碍手势点击/滑动与剪贴板粘贴兜底，熄屏/静音零打扰执行比价、查房态与页面抓取；
-   - 在「🗂 功能清单 → 🧩 应用配方」新增可视化 UI 增删改查，自动沉淀与复用常见 App 直达路由与跳过开屏提示。
-3. **内置无线 ADB 按需自唤醒 & 零防火墙伴侣网关（`SelfAdbReviver` + `MobileCompanionServer`）**：
-   - 纯 Java 实现 Android 标准 RSA 公钥编码与 TLS 1.3 本地无线 ADB 握手，在信任无线调试环境下脱机按需唤醒 `uid=2000` 权限共享服务；
-   - 新增手机端 **`:8953` HTTP + `:8954` UDP + `_shellmind._tcp.` mDNS** 反向免防火墙伴侣网关与 **6 位随机配对码**，即使电脑开启入站防火墙也能从电脑端主动反连手机。
-4. **桌面端 [DSH 鲁班工作台 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban) 全闭环联调**：
-   - 支持**手机零本地 API Key** 无线接入桌面端，并在「🖥 桌面鲁班」面板切换路由通道与 **四级算力档位**（`🤖 自动分级` / `💬 L1 免费草稿` / `⚡ L2 外勤快查` / `🧠 L3 主脑精思`）；
-   - 气泡内嵌一键 **`🧠 升维交主脑`**（剥离浅层草稿直达主脑深思），并内置工作台多角色直聊 **`/dialogue`**（支持 `@coordinator`、`@worker.errand`、`@qa.blackbox`）。
-5. **术语全面口语化与核心设计哲学落地**：
-   - 界面与提示全部使用直观大白话（`已授权✓`、`本地秒执行`、`防检测隐身模式`、`内置权限共享`、`一键体检`、`应用配方`）；
-   - 全面贯彻 **「真红线 + 弱模型扁平脚手架 + 强模型省 Token 高速通道」** 设计哲学：在支付/密码输入层设置物理动作拦截红线，同时去除冗余嵌套转义与伪限制墙，让弱模型不出错、强模型少浪费 Token。
+1. **桌面原型沙盘图传 (`POST /api/workbench-v2/remote/mobile/artifact`) & `bg_snapshot` 直传**：
+   - `LubanRemoteClient.uploadMobileArtifact`、`luban_remote(action=artifact_upload)` 与 `bg_snapshot(upload_to_luban=true)` 支持将后台虚拟副屏截图或相册图片直传桌面端原型沙盘；网络异常时自动重搜桌面地址重试。
+2. **急单 / 草稿 / 沙盘快捷按钮 & 后台 Worker 自动重发现**：
+   - 「🖥 桌面鲁班」面板新增 **`⚡ 发急单`**（`急单：/加急：/⚡` 自动附带 `"urgent": true` 绕过错峰限流）、**`📝 记草稿`**（`草稿：` 直入桌面蓝图草稿本）与 **`🖼 截屏送沙盘`**；
+   - 后台轮询线程连续遇到 `>= 2` 次网络或非 401 HTTP 异常时自动触发 `discoverDesktopLubanUrl`，无缝在局域网直连与 `127.0.0.1:8952` (`adb reverse`) 间切换。
+3. **`DUMP` 权限隔离的静默伴侣唤醒器 (`LubanBridgeReceiver`)**：
+   - 新增受 `android.permission.DUMP` 保护的静默广播接收器（仅限 `system(1000)` / `shell(2000)` / ADB 调用，第三方应用零权限触发），在熄屏静音状态下无界面唤醒 `:8953` 伴侣网关与远控 Worker，不亮屏、不震动、不发声、不弹出 Activity。
 
-> 完整历史版本演变（`v2.5.0` → `v3.0.0`）请查看 **[更新日志 (`CHANGELOG.md`)](./CHANGELOG.md)**。
+> v3.0.0 核心特性回顾与完整历史演变（`v2.5.0` → `v3.0.1`）请查看 **[更新日志 (`CHANGELOG.md`)](./CHANGELOG.md)**。
 
 ---
 
@@ -77,7 +68,7 @@
 
 ## 从源码自己编译（给开发者）
 
-> 普通用户不需要自己编译，直接下载 [Releases 里的 `ShellMind-v3.0.0.apk`](https://github.com/WeiQiLuo-DS/ShellMind/releases) 安装就行。
+> 普通用户不需要自己编译，直接下载 [Releases 里的 `ShellMind-v3.0.1.apk`](https://github.com/WeiQiLuo-DS/ShellMind/releases) 安装就行。
 
 环境要求：JDK 17、Android SDK 35、`gradle` 8.7：
 

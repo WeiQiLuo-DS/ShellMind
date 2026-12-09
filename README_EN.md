@@ -1,6 +1,6 @@
 # ShellMind (Pocket Luban)
 
-**Rootless Native Multi-Session Android AI Companion & Wireless Counterpart to [Desktop Luban (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban) (`v3.0.0`)**
+**Rootless Native Multi-Session Android AI Companion & Wireless Counterpart to [Desktop Luban (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban) (`v3.0.1`)**
 
 Built in pure native Java with zero Termux dependency and zero telemetry. Install the standalone APK on Android 8.0+ for instant edge-floating voice/text control, sub-millisecond local system toggles, `PUBLIC` offscreen virtual-display app automation, one-tap anti-detection stealth mode, and **firewall-free wireless pairing (`:8953` + 6-digit code)** with **[🖥 Desktop Luban (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** — even with **zero paid API keys on your phone**.
 
@@ -9,24 +9,17 @@ Built in pure native Java with zero Termux dependency and zero telemetry. Instal
 
 ---
 
-## What's New in v3.0.0
+## What's New in v3.0.1
 
-1. **Mobile-Native Multi-Session Agent Harness (`HarnessSessionStore`)**:
-   - Persistent `index.json` + `timeline.jsonl` per session with safe `/compact` history compaction (never slicing onto orphaned `functionResponse` or `model` turns) and one-tap Markdown export (`/export`).
-   - Shared live session state between the main console and the floating voice/text overlay (`OverlayHudManager`).
-   - Human-in-the-loop checkpoints: pauses cleanly for login, CAPTCHA, or final payment confirmation and resumes from **`▶ 我处理完了，继续执行` ("Resume")**.
-2. **True `PUBLIC` Offscreen VirtualDisplay & `AppRecipeVault` Management**:
-   - Tiered `PUBLIC` virtual display creation in `ShellUserService` + display-scoped accessibility gestures and clipboard-paste fallback in `BgVirtualDisplayManager` for silent, screen-off-friendly background app inspection.
-   - Added in-app UI management (create / inspect / edit / delete) for reusable app recipes (`AppRecipeVault`) under **🗂 功能清单 → 🧩 应用配方**.
-3. **Self-Bootstrapping Wireless ADB (`SelfAdbReviver`) & Zero-Firewall Companion Gateway (`MobileCompanionServer :8953`)**:
-   - Pure Java Android `RSAPublicKey` encoding + TLS 1.3 `_adb-tls-connect` handshake (`autoEnsureShizukuHub`) for cable-free `uid=2000` privilege revival when wireless debugging is trusted.
-   - Built-in phone HTTP gateway (`:8953`), UDP discovery (`:8954`), and `_shellmind._tcp.` mDNS broadcast with a **6-digit pairing code** (`/companion/pair`, `/companion/ping`, `/companion/exec`, `/companion/outbox`, `/companion/inbox`), allowing `dsh-luban` to initiate outbound connections to the phone and bypass restrictive desktop inbound firewalls.
-4. **Full Closed-Loop Integration with [DSH Luban Workbench (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)**:
-   - Zero-API-key mobile 4-tier routing (`auto` / `L1 Free Draft` / `L2 Errand Fast-Check` / `L3 Main Brain`).
-   - Inline **`🧠 升维交主脑` ("Escalate to Main Brain")** button on L1 draft bubbles to strip shallow drafts and re-run on the main orchestrator.
-   - Multi-role **`/dialogue`** chat (`@coordinator`, `@worker.errand`, `@qa.blackbox`) right inside the **🖥 桌面鲁班** tab, backed by LAN-aware non-VPN socket routing (`LubanRemoteClient`) and `:8953` reverse relay fallback.
-5. **Core Design Philosophy & Plain-Language UX**:
-   - **Scaffold for small models, Fast-lane for strong models, True action red-lines without fake prison walls**: physical click/input blocking only at real payment confirmation buttons or password keyboards; flat tool schemas; compact `pageDigest` + `ShareLinkResolver` (`read_share_link`) to cut token waste.
+1. **Desktop Sandbox Artifact Upload (`POST /api/workbench-v2/remote/mobile/artifact`)**:
+   - Added `LubanRemoteClient.uploadMobileArtifact(...)`, `luban_remote(action="artifact_upload")`, and `bg_snapshot(upload_to_luban=true)` to send VirtualDisplay screenshots or attached images straight to the Desktop Prototype Sandbox, with automatic desktop rediscovery retry on `IOException`.
+2. **Urgent Errand / Draft Shortcuts & Worker Auto-Rediscovery**:
+   - Added **`⚡ 发急单`** (prefixes `"急单："` and sets `"urgent": true` for `"急单："`/`"急单:"`/`"加急："`/`"加急:"`/`"⚡"` commands to bypass offpeak throttling), **`📝 记草稿`** (`"草稿："`), and **`🖼 截屏送沙盘`** quick-action buttons on the **🖥 桌面鲁班** tab.
+   - `LubanRemoteClient`'s background worker loop now tracks consecutive network/non-401 HTTP failures (`>= 2`) and automatically invokes `discoverDesktopLubanUrl(...)` to switch seamlessly between LAN and `127.0.0.1:8952` (`adb reverse`).
+3. **`DUMP`-Guarded Headless Companion Receiver (`LubanBridgeReceiver`)**:
+   - Added `LubanBridgeReceiver` protected by `android:permission="android.permission.DUMP"` (`system`/`shell`/ADB only; blocked for 3rd-party apps) to silently start `:8953` `MobileCompanionServer` and the worker loop (`ensure_companion` / `probe_state`) with zero Activities, zero screen wake, zero audio, and zero vibration.
+
+*(See [`CHANGELOG.md`](./CHANGELOG.md) for the full `v3.0.0` feature breakdown and earlier release history.)*
 
 ---
 
@@ -34,7 +27,7 @@ Built in pure native Java with zero Termux dependency and zero telemetry. Instal
 
 ```text
 +-----------------------------------------------------------------------+
-|                       ShellMind Android APK (v3.0.0)                  |
+|                       ShellMind Android APK (v3.0.1)                  |
 |                                                                       |
 |  [Floating Pod / MainActivity] ---> [FastNluEngine (<1ms local ops)]  |
 |             |                                                         |
@@ -62,7 +55,7 @@ Built in pure native Java with zero Termux dependency and zero telemetry. Instal
 
 ## Quick Start
 
-1. **Install the APK**: Download **`ShellMind-v3.0.0.apk`** from [GitHub Releases](https://github.com/WeiQiLuo-DS/ShellMind/releases) (do **not** use `Code -> Download ZIP` if you just want the app). Always upgrade by overwriting the existing install so keys, sessions, recipes, and grants stay intact.
+1. **Install the APK**: Download **`ShellMind-v3.0.1.apk`** from [GitHub Releases](https://github.com/WeiQiLuo-DS/ShellMind/releases) (do **not** use `Code -> Download ZIP` if you just want the app). Always upgrade by overwriting the existing install so keys, sessions, recipes, and grants stay intact.
 2. **Choose AI Mode**:
    - **Standalone Mobile Mode**: Configure Gemini, DeepSeek, Ark/Doubao, SiliconFlow, Qwen, or any OpenAI-compatible endpoint in Settings (`⚙`).
    - **Zero-API Desktop Pairing Mode**: Open the **🖥 桌面鲁班** tab, pair with **[DSH Luban Workbench (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** using either USB `adb reverse tcp:8952 tcp:8952`, LAN IP `:8952`, or `:8953` + 6-digit pairing code, and set routing to **Prefer Desktop Luban**.

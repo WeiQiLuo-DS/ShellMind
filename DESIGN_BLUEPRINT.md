@@ -1,6 +1,6 @@
-# ShellMind 架构设计蓝图 (`v3.0.0`)
+# ShellMind 架构设计蓝图 (`v3.0.1`)
 
-> 本文件描述 **ShellMind（随身鲁班）`v3.0.0`** 的真实工程架构、权限模型、离屏后台副屏引擎、安全红线与桌面端 **[DSH 鲁班工作台 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** 联合契约（Joint Contract v2 / v3）。
+> 本文件描述 **ShellMind（随身鲁班）`v3.0.1`** 的真实工程架构、权限模型、离屏后台副屏引擎、安全红线与桌面端 **[DSH 鲁班工作台 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** 联合契约（Joint Contract v2 / v3）。
 
 ---
 
@@ -62,24 +62,32 @@
 ## 5. 桌面端 `dsh-luban` 双端协同架构 (Joint Contract v2 / v3)
 
 ```text
-手机端 ShellMind (v3.0.0)                                   电脑端 DSH 鲁班工作台 (dsh-luban)
+手机端 ShellMind (v3.0.1)                                   电脑端 DSH 鲁班工作台 (dsh-luban)
 +-----------------------------------+                       +----------------------------------+
 | MainActivity / OverlayHudManager  |                       | Workbench v2 HTTP Server (:8952) |
 |   ├── LubanRemoteClient           | === LAN / ADB Rev ==> |   ├── /remote/state & /command   |
-|   │   (非VPN物理网卡绑定 / CIDR)  |                       |   ├── /remote/mobile/poll|result |
-|   │   (4级路由 + 升维交主脑)      |                       |   └── /dialogue (角色直聊路由)   |
-|   └── MobileCompanionServer       | <== 6位短码主动反连 == | Companion Client (绕过入站防火墙)|
-|       (:8953 HTTP + :8954 UDP     |   (/companion/pair    |   ├── 自动发现 _shellmind._tcp.  |
-|        + _shellmind._tcp. mDNS)   |    /exec /outbox/in)  |   └── 调度手机后台副屏外勤任务   |
-+-----------------------------------+                       +----------------------------------+
+|   │   (非VPN物理网卡绑定 / CIDR)  |   (+ /mobile/artifact |   ├── /remote/mobile/poll|result |
+|   │   (4级路由 + 急单 + 沙盘图传) |    + urgent:true)     |   ├── /remote/mobile/artifact    |
+|   │   (Worker >=2次断网自动重发现)|                       |   └── /dialogue (角色直聊路由)   |
+|   ├── LubanBridgeReceiver (DUMP)  |                       +----------------------------------+
+|   │   (仅system/shell无界面唤醒)  |                                      ^
+|   └── MobileCompanionServer       | <== 6位短码主动反连 == Companion Client (绕过入站防火墙)
+|       (:8953 HTTP + :8954 UDP     |   (/companion/pair       ├── 自动发现 _shellmind._tcp.
+|        + _shellmind._tcp. mDNS)   |    /exec /outbox/in)     └── 调度手机后台副屏外勤任务
++-----------------------------------+
 ```
 
-1. **反向免防火墙伴侣网关 (`MobileCompanionServer :8953`)**：
+1. **反向免防火墙伴侣网关 (`MobileCompanionServer :8953`) & `DUMP` 保护静默唤醒 (`LubanBridgeReceiver`)**：
    - 手机监听 `:8953` HTTP、`:8954` UDP (`DSH_LUBAN_DISCOVER`) 并注册 `_shellmind._tcp.` NSD/mDNS 服务；
    - 通过 **6 位一次性配对码** 在 `/companion/pair` 交换 Bearer Token 并回写桌面端地址；提供 `/companion/ping`、`/companion/exec` 与 `/companion/outbox` + `/companion/inbox` 反向队列，让手机向 `:8952` 直连受电脑入站防火墙阻挡时自动经 `:8953` 完成请求与回执。
-2. **VPN 共存物理局域网绑定 (`LubanRemoteClient`)**：
+   - 新增 `LubanBridgeReceiver`（强制声明 `android:permission="android.permission.DUMP"`，仅限 `system(1000)` / `shell(2000)` / ADB 触发），支持 `ensure_companion` 与 `probe_state` 静默唤醒 `:8953` 与 Worker，绝不亮屏、不震动、不发声、不弹出 Activity。
+2. **VPN 共存物理局域网绑定与 Worker 自动重发现 (`LubanRemoteClient`)**：
    - 使用纯 Java `ipv4InCidr` 与 `ConnectivityManager` 非 VPN 物理网卡 `Network.openConnection(url)`，解决手机开启全局 TUN VPN 时无法直连同 Wi-Fi 桌面端的问题。
-3. **零手机 API Key 四级算力路由 + `🧠 升维交主脑` + `/dialogue`**：
+   - 后台轮询线程在连续遇到 `>= 2` 次网络错误或非 401 HTTP 失败时自动调用 `discoverDesktopLubanUrl(app)`，在局域网 IP 与 `127.0.0.1:8952`（`adb reverse`）间平滑无缝切换。
+3. **桌面原型沙盘直传 (`/remote/mobile/artifact`)、`urgent: true` 急单与草稿快捷通道**：
+   - `LubanRemoteClient.uploadMobileArtifact`、`luban_remote(action="artifact_upload")` 与 `bg_snapshot(upload_to_luban=true)` 支持将后台虚拟副屏截图或手机相册附图送入桌面端原型沙盘；网络失败时自动重搜桌面地址并重试。
+   - `isUrgentCommandText` 识别 `急单：`、`急单:`、`加急：`、`加急:` 及 `⚡` 前缀并自动写入 `"urgent": true`；`MainActivity`「🖥 桌面鲁班」面板内置 **`⚡ 发急单`**、**`📝 记草稿`**（`草稿：`）与 **`🖼 截屏送沙盘`** 快捷按钮。
+4. **零手机 API Key 四级算力路由 + `🧠 升维交主脑` + `/dialogue`**：
    - 路由通道支持 `auto` / `prefer_luban` / `local_only`，四级算力档位支持 `auto` / `l1_web`（L1 免费草稿）/ `errand_no_qa`（L2 外勤快查）/ `l3_main`（L3 主脑精思），支持 `life` / `engineering` 上下文模式切换。
    - L1 草稿气泡附带 **`🧠 升维交主脑`** 按钮，结构化剥离草稿并唤醒桌面主脑重算。
    - `/dialogue` 接口支持手机与桌面工作台角色（`@coordinator`、`@worker.errand`、`@qa.blackbox`）按 `target` 与可选 `ticketId` 实时直聊。

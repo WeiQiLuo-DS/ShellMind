@@ -458,6 +458,7 @@ public class AiRouterClient {
                                 .put("key_action", prop("STRING", "op=act 时单步按键或翻页：back | scroll_down | scroll_up | enter"))
                                 .put("steps", new JSONObject().put("type", "ARRAY").put("description", "op=act 时的多步动作数组").put("items", stepItemSchema))
                                 .put("include_image", prop("BOOLEAN", "op=snapshot 时是否附带后台屏 JPEG 截图"))
+                                .put("upload_to_luban", prop("BOOLEAN", "op=snapshot 时是否自动将截图上传到桌面鲁班原型沙盘"))
                                 .put("recipe", new JSONObject().put("type", "OBJECT").put("description", "op=recipe 保存配方对象")
                                         .put("properties", new JSONObject()
                                                 .put("pkg", prop("STRING", "应用包名"))
@@ -591,22 +592,7 @@ public class AiRouterClient {
 
         // 9. 桌面鲁班远控
         if (ConfigManager.isPartEnabled(ctx, "luban-remote")) {
-            decls.put(new JSONObject()
-                    .put("name", "luban_remote")
-                    .put("description", "联动桌面端鲁班工作台 (dsh-luban :8952)：查状态、发指令、拍板及跨角色对话")
-                    .put("parameters", new JSONObject().put("type", "OBJECT")
-                            .put("properties", new JSONObject()
-                                    .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list"))
-                                    .put("command", prop("STRING", "command 时的远控指令如 /continue 或 /compact"))
-                                    .put("question_id", prop("STRING", "decide 拍板时的 questionId"))
-                                    .put("option_index", prop("INTEGER", "decide 拍板时的 1-based 选项序号"))
-                                    .put("target", prop("STRING", "目标角色或工单：@coordinator | @worker.errand | @qa.blackbox | @T-..."))
-                                    .put("message", prop("STRING", "dialogue_send 时的消息内容"))
-                                    .put("ticket_id", prop("STRING", "可选工单 ID（如 T-...）"))
-                                    .put("urgent", prop("BOOLEAN", "是否加急对话"))
-                                    .put("tier", prop("STRING", "执行档位：auto | l1_web | errand_no_qa | l3_main"))
-                                    .put("context_mode", prop("STRING", "上下文模式：life | engineering")))
-                            .put("required", new JSONArray().put("action"))));
+            decls.put(buildLubanRemoteToolDeclaration());
         }
 
         // 10 & 11. 热配置与热换肤
@@ -644,6 +630,28 @@ public class AiRouterClient {
                         .put("required", new JSONArray().put("purpose"))));
 
         return decls;
+    }
+
+    static JSONObject buildLubanRemoteToolDeclaration() throws Exception {
+        return new JSONObject()
+                .put("name", "luban_remote")
+                .put("description", "联动桌面端鲁班工作台 (dsh-luban :8952)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list | artifact_upload"))
+                                .put("command", prop("STRING", "command 时的远控指令如 /continue 或 /compact"))
+                                .put("question_id", prop("STRING", "decide 拍板时的 questionId"))
+                                .put("option_index", prop("INTEGER", "decide 拍板时的 1-based 选项序号"))
+                                .put("target", prop("STRING", "目标角色或工单：@coordinator | @worker.errand | @qa.blackbox | @T-..."))
+                                .put("message", prop("STRING", "dialogue_send 时的消息内容"))
+                                .put("ticket_id", prop("STRING", "可选工单 ID（如 T-...）"))
+                                .put("urgent", prop("BOOLEAN", "是否加急对话"))
+                                .put("label", prop("STRING", "artifact_upload 时的产物标签/标题"))
+                                .put("note", prop("STRING", "artifact_upload 时的补充说明"))
+                                .put("image_b64", prop("STRING", "artifact_upload 时的可选 JPEG Base64（留空则自动截取当前后台副屏）"))
+                                .put("tier", prop("STRING", "执行档位：auto | l1_web | errand_no_qa | l3_main"))
+                                .put("context_mode", prop("STRING", "上下文模式：life | engineering")))
+                        .put("required", new JSONArray().put("action")));
     }
 
     private static JSONObject prop(String type, String desc) throws Exception {

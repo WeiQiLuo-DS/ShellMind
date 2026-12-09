@@ -1,6 +1,20 @@
 # 更新日志 (CHANGELOG)
 
-本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.0.0` 的完整演进历程。
+本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.0.1` 的完整演进历程。
+
+---
+
+## [v3.0.1] - 2026-12-10
+
+### 新增与优化
+- **桌面原型沙盘直传 (`POST /api/workbench-v2/remote/mobile/artifact`)**：
+  - `LubanRemoteClient.uploadMobileArtifact` 支持将后台虚拟副屏截图或相册附图附带 `label`/`ticketId`/`note`/`html` 直传桌面端原型沙盘，若当前桌面端地址 `IOException` 失联则自动重搜桌面端并重试一次。
+  - `BgVirtualDisplayManager`（`bg_snapshot` 支持 `upload_to_luban=true`）、`AiRouterClient` 与 `CommandCoordinator`（`luban_remote` 新增 `artifact_upload` 动作）全链路打通，在无活跃后台副屏且未传 `image_b64` 时返回明确错误提示。
+- **急单直通 / 草稿快捷按钮与 Worker 自动重发现**：
+  - `LubanRemoteClient` 新增 `isUrgentCommandText`（识别 `急单：`、`急单:`、`加急：`、`加急:` 或 `⚡` 前缀）并在 `buildContractV2CommandPayload` 自动注入 `"urgent": true`；后台 Worker 轮询连续遇到 `>= 2` 次网络或非 401 HTTP 异常时自动触发 `discoverDesktopLubanUrl`，无缝在局域网直连与 `127.0.0.1:8952` (`adb reverse`) 间切换。
+  - `MainActivity`「🖥 桌面鲁班」面板新增 **`⚡ 发急单`**、**`📝 记草稿`** 与 **`🖼 截屏送沙盘`** 快捷操作按钮。
+- **受 `DUMP` 权限保护的无界面伴侣唤醒器 (`LubanBridgeReceiver`)**：
+  - 新增 `LubanBridgeReceiver`（注册于 `AndroidManifest.xml`，`android:exported="true"` 且强制要求 `android:permission="android.permission.DUMP"`，仅限 `system(1000)` / `shell(2000)` / ADB 调用），仅接受空指令、`ensure_companion` 或 `probe_state`，纯后台拉起 `:8953` 伴侣网关与远控 Worker，不亮屏、不震动、不发声、不拉起任何 Activity。
 
 ---
 

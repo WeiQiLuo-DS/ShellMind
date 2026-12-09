@@ -887,6 +887,7 @@ public class BgVirtualDisplayManager {
                 }
                 int maxNodes = safeArgs.optInt("max_nodes", 70);
                 boolean includeImage = safeArgs.optBoolean("include_image", false);
+                boolean uploadToLuban = safeArgs.optBoolean("upload_to_luban", false);
 
                 JSONObject tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1200,
                         svc -> svc.dumpDisplaySnapshotJson(displayId, preferPkg, maxNodes));
@@ -897,10 +898,18 @@ public class BgVirtualDisplayManager {
                 attachSnapshotSummary(out, tree, preferPkg);
                 out.put("uiTree", tree);
 
-                if (includeImage && !"payment_blocked".equals(guardState)) {
+                if ((includeImage || uploadToLuban) && !"payment_blocked".equals(guardState)) {
                     String b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1024, 76);
                     if (b64 != null && !b64.isEmpty()) {
                         out.put("screenshotJpegB64", b64);
+                        if (uploadToLuban) {
+                            String label = firstNonEmptyArg(safeArgs, "label", "app", "prefer_pkg");
+                            String ticketId = firstNonEmptyArg(safeArgs, "ticket_id", "ticketId");
+                            String note = firstNonEmptyArg(safeArgs, "note", "query");
+                            JSONObject art = LubanRemoteClient.uploadMobileArtifact(
+                                    app, b64, label, ticketId, note, null);
+                            out.put("lubanArtifact", art);
+                        }
                     }
                 }
                 return out;

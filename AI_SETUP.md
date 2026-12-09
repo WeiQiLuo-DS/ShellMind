@@ -9,7 +9,7 @@
 ## 给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.0.0.apk`**（https://github.com/WeiQiLuo-DS/ShellMind/releases）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.0.1.apk`**（https://github.com/WeiQiLuo-DS/ShellMind/releases）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -21,7 +21,7 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v3.0.0.apk
+adb install -r ShellMind-v3.0.1.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 
@@ -48,7 +48,11 @@ adb shell cmd notification allow_listener io.github.shellmind/io.github.shellmin
 如果用户电脑安装了开源项目 **[dsh-luban (DSH 鲁班工作台)](https://github.com/WeiQiLuo-DS/dsh-luban)**：
 - **插线模式**：`adb reverse tcp:8952 tcp:8952`（手机默认填 `http://127.0.0.1:8952/api/workbench-v2` 即可直接互通）；
 - **同 Wi-Fi / 热点反向免防火墙配对（推荐）**：手机在「🖥 桌面鲁班」开启 `:8953` 伴侣端口与 `:8954` UDP 发现后，电脑端 `dsh-luban` 可主动反连手机并输入屏幕上显示的 **6 位随机配对码**完成互信交换（绕过 Windows 入站防火墙对 `:8952` 的拦截）；
-- **同 Wi-Fi / 热点直连模式**：手机「🖥 桌面鲁班」标签页也可直接一键扫描或填入电脑局域网 `http://<电脑IP>:8952/api/workbench-v2` 与 Bearer Token，实现手机 **0 本地 API Key** 下的四级算力路由与 `@coordinator` 角色直聊。
+- **同 Wi-Fi / 热点直连模式**：手机「🖥 桌面鲁班」标签页也可直接一键扫描或填入电脑局域网 `http://<电脑IP>:8952/api/workbench-v2` 与 Bearer Token，实现手机 **0 本地 API Key** 下的四级算力路由、**`⚡ 发急单`** / **`📝 记草稿`** / **`🖼 截屏送沙盘`** 与 `@coordinator` 角色直聊。
+- **ADB 静默无界面唤醒伴侣（不亮屏、不弹出界面）**：已授 `DUMP` 权限且经由 ADB (`uid=2000`) 可发送受 `android.permission.DUMP` 保护的广播静默拉起 `:8953` 伴侣端口与远控 Worker：
+  ```bash
+  adb shell am broadcast -n io.github.shellmind/.LubanBridgeReceiver --es cmd ensure_companion
+  ```
 
 ### 6. 验收（纯只读命令，禁止随意弹出录音悬浮窗）
 

@@ -936,6 +936,53 @@ public class ShellMindCoreTest {
         assertEquals(0, empty.length());
     }
 
+    @Test
+    public void urgentCommandDetectionAndPayloadFlag() throws Exception {
+        assertTrue(LubanRemoteClient.isUrgentCommandText("急单：查酒店"));
+        assertTrue(LubanRemoteClient.isUrgentCommandText("急单:查机票"));
+        assertTrue(LubanRemoteClient.isUrgentCommandText("  加急：修bug"));
+        assertTrue(LubanRemoteClient.isUrgentCommandText("请加急:核对订单"));
+        assertTrue(LubanRemoteClient.isUrgentCommandText("⚡ 修bug"));
+        assertFalse(LubanRemoteClient.isUrgentCommandText("普通问题"));
+        assertFalse(LubanRemoteClient.isUrgentCommandText(""));
+        assertFalse(LubanRemoteClient.isUrgentCommandText(null));
+
+        JSONObject urgentPayload = LubanRemoteClient.buildContractV2CommandPayload(
+                "急单：查酒店", "life", "auto", false, false, "k_urg");
+        assertTrue(urgentPayload.getBoolean("urgent"));
+
+        JSONObject normalPayload = LubanRemoteClient.buildContractV2CommandPayload(
+                "普通问题", "life", "auto", false, false, "k_norm");
+        assertFalse(normalPayload.getBoolean("urgent"));
+
+        JSONObject forcedUrgentPayload = LubanRemoteClient.buildContractV2CommandPayload(
+                "普通问题", "life", "auto", false, false, "k_force", true);
+        assertTrue(forcedUrgentPayload.getBoolean("urgent"));
+    }
+
+    @Test
+    public void artifactUploadValidationAndSchema() throws Exception {
+        JSONObject emptyRes = LubanRemoteClient.uploadMobileArtifact(
+                null, "", "测试截图", "T-1", "note", "");
+        assertNotNull(emptyRes);
+        assertFalse(emptyRes.getBoolean("ok"));
+        assertEquals("empty_artifact_payload", emptyRes.getString("error"));
+
+        JSONObject missingCtxRes = LubanRemoteClient.uploadMobileArtifact(
+                null, "ZmFrZS1qcGVn", "测试截图", "T-1", "note", null);
+        assertNotNull(missingCtxRes);
+        assertFalse(missingCtxRes.getBoolean("ok"));
+        assertEquals("missing_context", missingCtxRes.getString("error"));
+
+        JSONObject lubanDecl = AiRouterClient.buildLubanRemoteToolDeclaration();
+        assertEquals("luban_remote", lubanDecl.getString("name"));
+        JSONObject props = lubanDecl.getJSONObject("parameters").getJSONObject("properties");
+        assertTrue(props.getJSONObject("action").getString("description").contains("artifact_upload"));
+        assertTrue(props.has("label"));
+        assertTrue(props.has("note"));
+        assertTrue(props.has("image_b64"));
+    }
+
     private static HarnessSessionStore.SessionMeta findSessionById(
             List<HarnessSessionStore.SessionMeta> list, String id) {
         for (HarnessSessionStore.SessionMeta m : list) {

@@ -110,6 +110,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private final List<CountDownLatch> pendingLatches = new CopyOnWriteArrayList<>();
     private final List<String> spinnerModelItems = new ArrayList<>();
     private volatile String pendingImageJpegB64 = null;
+    private volatile boolean pendingSandboxUploadAfterPick = false;
     private boolean suppressModelSpinnerEvent = false;
     private volatile boolean busy = false;
     private String lastRenderedSessionId = null;
@@ -1115,6 +1116,61 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, "", null);
         });
         card.addView(cmdRow);
+
+        // 急单 / 草稿 / 原型沙盘快捷栏
+        LinearLayout shortcutRow = new LinearLayout(this);
+        shortcutRow.setOrientation(LinearLayout.HORIZONTAL);
+        shortcutRow.setPadding(0, dp(6), 0, 0);
+        addFlexBtn(shortcutRow, "⚡ 发急单", "#2B1D0E", "#FBBF24", v ->
+                dispatchLubanQuickPrefixedCommand(
+                        "急单：",
+                        "⚡ 发送桌面鲁班急单（绕过错峰限流）",
+                        "输入急单指令，或先在顶部输入框写好再点此按钮",
+                        tvStatus));
+        addFlexBtn(shortcutRow, "📝 记草稿", "#13232C", "#38BDF8", v ->
+                dispatchLubanQuickPrefixedCommand(
+                        "草稿：",
+                        "📝 写入桌面蓝图草稿本",
+                        "输入草稿想法或待办条目，直达桌面端草稿本",
+                        tvStatus));
+        addFlexBtn(shortcutRow, "🖼 截屏送沙盘", "#18241C", "#4ADE80", v -> {
+            String attached = pendingImageJpegB64;
+            if (attached != null && !attached.trim().isEmpty()) {
+                pendingImageJpegB64 = null;
+                if (btnAttachImage != null) btnAttachImage.setText("🖼");
+                tvStatus.setText("⏳ 正在上传附图到桌面原型沙盘...");
+                new Thread(() -> uploadArtifactToLubanSandbox(
+                        attached, "手机附图", "from_luban_tab", tvStatus)).start();
+                return;
+            }
+            tvStatus.setText("⏳ 正在抓取后台副屏画面并送入桌面原型沙盘...");
+            new Thread(() -> {
+                int activeDid = PrivilegeExecutor.getActiveBgDisplayId();
+                String b64 = (activeDid > 0)
+                        ? PrivilegeExecutor.captureBgDisplayJpegBase64(1080, 78)
+                        : "";
+                if (b64 != null && !b64.trim().isEmpty()) {
+                    uploadArtifactToLubanSandbox(b64, "后台副屏截图", "bg_virtual_display", tvStatus);
+                } else {
+                    runOnUiThread(() -> {
+                        tvStatus.setText("ℹ 当前没有活跃的后台虚拟副屏画面，可从相册选图送入桌面沙盘。");
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("🖼 截屏送桌面原型沙盘")
+                                .setMessage("当前没有活跃的后台虚拟副屏画面，是否从手机相册选择一张图片或截图上传到桌面原型沙盘？")
+                                .setPositiveButton("从相册选图上传", (d, w) -> {
+                                    pendingSandboxUploadAfterPick = true;
+                                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                                    pick.setType("image/*");
+                                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                                    startActivityForResult(Intent.createChooser(pick, "选择要送入桌面沙盘的图片"), REQ_PICK_IMAGE);
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    });
+                }
+            }).start();
+        });
+        card.addView(shortcutRow);
         layoutTabPanel.addView(card);
 
         // 算力通道与四级分层选择卡
@@ -1254,6 +1310,89 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 tvLiveSummary.setText(formatLubanLiveStateSummary(ps));
             });
         }).start();
+    }
+
+    private void dispatchLubanQuickPrefixedCommand(
+            String prefix,
+            String dialogTitle,
+            String hint,
+            TextView tvStatus
+    ) {
+        String existing = etInput != null ? etInput.getText().toString().trim() : "";
+        if (!existing.isEmpty()) {
+            etInput.setText("");
+            sendPrefixedLubanCommandAsync(prefix, existing, tvStatus);
+            return;
+        }
+        EditText et = makeStyledEdit("", hint, false);
+        et.setSingleLine(false);
+        et.setMinLines(2);
+        new AlertDialog.Builder(this)
+                .setTitle(dialogTitle)
+                .setView(et)
+                .setPositiveButton("发送", (d, w) -> {
+                    String raw = et.getText().toString().trim();
+                    if (raw.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "内容为空，已取消", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    sendPrefixedLubanCommandAsync(prefix, raw, tvStatus);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void sendPrefixedLubanCommandAsync(String prefix, String rawText, TextView tvStatus) {
+        String clean = rawText != null ? rawText.trim() : "";
+        if (clean.isEmpty()) return;
+        String altPrefix = prefix.replace("：", ":");
+        String fullCmd = (clean.startsWith(prefix) || clean.startsWith(altPrefix) || clean.startsWith("⚡"))
+                ? clean
+                : (prefix + clean);
+        if (tvStatus != null) {
+            tvStatus.setText("⏳ 正在发送 " + fullCmd + "...");
+        }
+        new Thread(() -> {
+            String ctxMode = ConfigManager.getLubanContextMode(getApplicationContext());
+            String tier = ConfigManager.getLubanPreferredTier(getApplicationContext());
+            String res = LubanRemoteClient.sendRemoteCommand(
+                    getApplicationContext(), fullCmd, ctxMode, tier, null);
+            String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
+            boolean ok = !res.startsWith("❌") && !res.startsWith("⚠");
+            HarnessSessionStore.appendTimelineEvent(
+                    getApplicationContext(),
+                    sid,
+                    HarnessSessionStore.TYPE_SYSTEM,
+                    "🖥 桌面鲁班 · " + prefix.replace("：", ""),
+                    res,
+                    ok,
+                    null);
+            runOnUiThread(() -> {
+                if (tvStatus != null) tvStatus.setText(res);
+                syncSessionBarFromDiskQuietly();
+                Toast.makeText(MainActivity.this,
+                        ok ? "✅ 已投递至桌面鲁班" : "⚠ 投递异常，请检查状态",
+                        Toast.LENGTH_SHORT).show();
+            });
+        }).start();
+    }
+
+    private void uploadArtifactToLubanSandbox(
+            String imageJpegB64,
+            String label,
+            String note,
+            TextView tvStatus
+    ) {
+        JSONObject res = LubanRemoteClient.uploadMobileArtifact(
+                getApplicationContext(), imageJpegB64, label, "", note, null);
+        boolean ok = res.optBoolean("ok", false);
+        String msg = ok
+                ? "✅ 已送入桌面原型沙盘 (" + res.optString("assetId", res.optString("label", "OK")) + ")"
+                : ("⚠ 上传沙盘失败: " + res.optString("error", "unknown"));
+        runOnUiThread(() -> {
+            if (tvStatus != null) tvStatus.setText(msg);
+            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+        });
     }
 
     private interface ChipSelectCallback {
@@ -1777,9 +1916,19 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
             final Uri uri = data.getData();
+            final boolean uploadToSandbox = pendingSandboxUploadAfterPick;
+            pendingSandboxUploadAfterPick = false;
             new Thread(() -> {
                 VisionGateway.ImagePayload payload = VisionGateway.compressImageToJpegBase64(
                         getApplicationContext(), uri, null);
+                if (uploadToSandbox) {
+                    if (payload != null) {
+                        uploadArtifactToLubanSandbox(payload.base64, "手机相册附图", "from_gallery", null);
+                    } else {
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "图片读取失败", Toast.LENGTH_SHORT).show());
+                    }
+                    return;
+                }
                 runOnUiThread(() -> {
                     if (payload != null) {
                         pendingImageJpegB64 = payload.base64;
@@ -1791,6 +1940,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     }
                 });
             }).start();
+        } else if (requestCode == REQ_PICK_IMAGE) {
+            pendingSandboxUploadAfterPick = false;
         }
     }
 

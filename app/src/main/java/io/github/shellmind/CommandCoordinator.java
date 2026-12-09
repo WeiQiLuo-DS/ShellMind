@@ -1059,6 +1059,28 @@ public class CommandCoordinator {
                             args.optString("ticket_id", ""),
                             args.optInt("limit", 30)
                     ).toString(2);
+                } else if ("artifact_upload".equalsIgnoreCase(act)) {
+                    String b64 = args.optString("image_b64", "").trim();
+                    if (b64.isEmpty()) {
+                        int activeDid = PrivilegeExecutor.getActiveBgDisplayId();
+                        if (activeDid > 0) {
+                            PrivilegeExecutor.ensureBgDisplay(720, 1600, 320);
+                            b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1080, 78);
+                        }
+                    }
+                    if (b64 == null || b64.trim().isEmpty()) {
+                        out = new JSONObject()
+                                .put("ok", false)
+                                .put("error", "no_image_or_active_bg_display")
+                                .put("message", "未提供 image_b64 且当前没有活跃后台副屏画面，请先启动后台副屏或传入图片")
+                                .toString(2);
+                    } else {
+                        String label = args.optString("label", "");
+                        String ticketId = args.optString("ticket_id", args.optString("ticketId", ""));
+                        String note = args.optString("note", "");
+                        out = LubanRemoteClient.uploadMobileArtifact(
+                                app, b64, label, ticketId, note, null).toString(2);
+                    }
                 } else {
                     LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(app, false);
                     out = ps.message + (ps.statePayload != null ? ("\n" + ps.statePayload.toString()) : "");
