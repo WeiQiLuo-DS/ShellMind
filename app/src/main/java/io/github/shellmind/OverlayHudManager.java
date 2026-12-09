@@ -893,7 +893,16 @@ public class OverlayHudManager {
             l0Ball.setUndoAvailable(undoable);
         }
         if (showingL1 && tvL1Title != null && tvL1Transcript != null) {
-            tvL1Title.setText(currentStatusBadge);
+            String titleBadge = currentStatusBadge;
+            if ("⚡ AI 助手待命".equals(titleBadge) && app != null) {
+                try {
+                    HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(app);
+                    if (meta != null && meta.title != null && !meta.title.isEmpty()) {
+                        titleBadge = "⚡ " + meta.title;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            tvL1Title.setText(titleBadge);
             if (!UniversalVoiceEngine.isListening()) {
                 tvL1Transcript.setText(currentDetailText);
                 tvL1Transcript.setTextColor(Color.parseColor("#F1F5F9"));

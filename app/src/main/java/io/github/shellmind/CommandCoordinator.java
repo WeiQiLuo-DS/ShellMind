@@ -29,6 +29,7 @@ public class CommandCoordinator {
         void onConfigUpdated();
         boolean requestHighRiskApproval(String purpose, String cmd, String expectedChange);
         void onBusyStateChanged(boolean busy);
+        default void onCheckpoint(String pkg, String reason, String resumePrompt) {}
         default String requestCredentialCard(String slot, String title, String presetProvider, String reason) {
             return "当前无交互界面，请打开 ShellMind 主台面进行安全配置。";
         }
@@ -41,6 +42,8 @@ public class CommandCoordinator {
     private static final AtomicBoolean agentLoopRunning = new AtomicBoolean(false);
     private static volatile boolean emergencyStopRequested = false;
     private static final JSONArray SESSION_HISTORY = new JSONArray();
+    private static volatile String loadedSessionId = null;
+    private static volatile boolean sessionLoadedFromDisk = false;
 
     public static void attachSink(UiSink sink) {
         activeSink = sink;
@@ -54,6 +57,33 @@ public class CommandCoordinator {
         return agentLoopRunning.get();
     }
 
+    public static synchronized void reloadActiveSessionIntoMemory(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(app);
+        while (SESSION_HISTORY.length() > 0) {
+            SESSION_HISTORY.remove(SESSION_HISTORY.length() - 1);
+        }
+        JSONArray saved = HarnessSessionStore.loadLlmHistory(app, meta.id);
+        for (int i = 0; i < saved.length(); i++) {
+            Object item = saved.opt(i);
+            if (item != null) SESSION_HISTORY.put(item);
+        }
+        DeviceAssetCard.resetFrozenSessionCache();
+        DualMemoryVault.resetFrozenSessionCache();
+        loadedSessionId = meta.id;
+        sessionLoadedFromDisk = true;
+    }
+
+    private static synchronized String ensureSessionLoaded(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(app);
+        if (!sessionLoadedFromDisk || !meta.id.equals(loadedSessionId)) {
+            reloadActiveSessionIntoMemory(app);
+        }
+        return meta.id;
+    }
+
     public static synchronized void clearSessionHistory() {
         while (SESSION_HISTORY.length() > 0) {
             SESSION_HISTORY.remove(SESSION_HISTORY.length() - 1);
@@ -62,23 +92,114 @@ public class CommandCoordinator {
         DualMemoryVault.resetFrozenSessionCache();
     }
 
+    public static synchronized void clearSessionHistory(Context ctx) {
+        clearSessionHistory();
+        if (ctx != null) {
+            Context app = ctx.getApplicationContext();
+            HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(app);
+            HarnessSessionStore.clearSessionMessages(app, meta.id);
+            loadedSessionId = meta.id;
+            sessionLoadedFromDisk = true;
+        }
+    }
+
+    private static synchronized JSONArray snapshotHistory() {
+        JSONArray copy = new JSONArray();
+        for (int i = 0; i < SESSION_HISTORY.length(); i++) {
+            Object item = SESSION_HISTORY.opt(i);
+            if (item != null) copy.put(item);
+        }
+        return copy;
+    }
+
+    private static synchronized void appendTextPairToHistory(String userText, String modelText) {
+        try {
+            if (userText != null && !userText.trim().isEmpty()) {
+                SESSION_HISTORY.put(new JSONObject()
+                        .put("role", "user")
+                        .put("parts", new JSONArray().put(new JSONObject().put("text", userText.trim()))));
+            }
+            if (modelText != null && !modelText.trim().isEmpty()) {
+                SESSION_HISTORY.put(new JSONObject()
+                        .put("role", "model")
+                        .put("parts", new JSONArray().put(new JSONObject().put("text", modelText.trim()))));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static synchronized void appendSingleTurnToHistory(String role, String text) {
+        try {
+            if (text != null && !text.trim().isEmpty()) {
+                SESSION_HISTORY.put(new JSONObject()
+                        .put("role", role)
+                        .put("parts", new JSONArray().put(new JSONObject().put("text", text.trim()))));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void emitUserTurn(Context app, String sessionId, String text) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_USER, "你", text, true, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onUserTurn(text);
+    }
+
+    private static void emitFastReflexHit(Context app, String sessionId, FastNluEngine.FastResult result) {
+        String body = "**" + result.badge + "**\n" + result.summary;
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_FAST_REFLEX, "⚡ 本地秒执行", body, true, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onFastReflexHit(result);
+    }
+
+    private static void emitSystemNote(Context app, String sessionId, String note) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_SYSTEM, "系统提示", note, true, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onSystemNote(note);
+    }
+
+    private static void emitThought(Context app, String sessionId, String thought) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_THOUGHT, "💡 思考过程", thought, true, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onThought(thought);
+    }
+
+    private static void emitAssistantMessage(Context app, String sessionId, String markdown, String modelTag) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_ASSISTANT, "ShellMind · " + modelTag, markdown, true, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onAssistantMessage(markdown, modelTag);
+    }
+
+    private static void emitToolAudit(Context app, String sessionId, boolean approved, String title, String detail) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_TOOL, title, detail, approved, null);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onToolAudit(approved, title, detail);
+    }
+
+    private static void emitCheckpoint(Context app, String sessionId, String pkg, String reason, String resumePrompt, JSONObject cp) {
+        HarnessSessionStore.appendTimelineEvent(app, sessionId, HarnessSessionStore.TYPE_CHECKPOINT, "⏸ 待人工接手", reason, true, cp);
+        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_WAITING_HUMAN, cp);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onCheckpoint(pkg, reason, resumePrompt);
+    }
+
     public static void injectUserSteer(Context ctx, String steerText) {
         if (steerText == null || steerText.trim().isEmpty()) return;
+        Context app = ctx.getApplicationContext();
+        String sid = ensureSessionLoaded(app);
         DualMemoryVault.enqueuePulse("机主中途插话纠偏：" + steerText.trim());
-        FeedbackController.pulseListen(ctx);
-        OverlayHudManager.updateStatus(ctx, "✋ 已注入插话", steerText.trim());
-        UiSink sink = activeSink;
-        if (sink != null) sink.onSystemNote("✋ 已向下一轮推理尾部注入插话纠偏：" + steerText.trim());
+        FeedbackController.pulseListen(app);
+        OverlayHudManager.updateStatus(app, "✋ 已注入插话", steerText.trim());
+        emitSystemNote(app, sid, "✋ 已向下一轮推理尾部注入插话纠偏：" + steerText.trim());
     }
 
     public static void requestEmergencyStop(Context ctx, String reason) {
         emergencyStopRequested = true;
-        PrivilegeSeedManager.forceDisableOwnAccessibility(ctx);
-        FeedbackController.pulseWarn(ctx);
+        Context app = ctx.getApplicationContext();
+        String sid = ensureSessionLoaded(app);
+        PrivilegeSeedManager.forceDisableOwnAccessibility(app);
+        FeedbackController.pulseWarn(app);
         String msg = "⏹ 已紧急制动：" + (reason != null ? reason : "人工中止");
-        OverlayHudManager.updateStatus(ctx, "⏹ 已急停", msg);
-        UiSink sink = activeSink;
-        if (sink != null) sink.onSystemNote(msg);
+        OverlayHudManager.updateStatus(app, "⏹ 已急停", msg);
+        emitSystemNote(app, sid, msg);
     }
 
     public static void dispatchAsync(Context ctx, String rawInput, boolean fromVoiceWake) {
@@ -150,14 +271,14 @@ public class CommandCoordinator {
         final String text = (rawInput != null && !rawInput.trim().isEmpty())
                 ? rawInput.trim()
                 : (hasImage ? "请帮我查看并处理这张图片里的内容" : "请听取并执行语音指令");
+        final String sessionId = ensureSessionLoaded(app);
 
         if (agentLoopRunning.get()) {
             if (!hasImage && !hasAudio) {
                 injectUserSteer(app, text);
             } else {
-                UiSink busySink = activeSink;
                 String msg = "⏳ 上一轮任务还在执行中，请等几秒完成或先点 [⏹ 急停] 再发送图片/语音。";
-                if (busySink != null) busySink.onSystemNote(msg);
+                emitSystemNote(app, sessionId, msg);
                 OverlayHudManager.updateStatus(app, "⏳ 任务执行中", msg);
             }
             return;
@@ -168,18 +289,19 @@ public class CommandCoordinator {
         if (hasImage) displayTurn = "🖼 [附图片] " + text;
         else if (hasAudio) displayTurn = "🎙 [语音指令]";
 
-        UiSink sink = activeSink;
-        if (sink != null) sink.onUserTurn(displayTurn);
+        emitUserTurn(app, sessionId, displayTurn);
 
         new Thread(() -> {
             // Stage 0: <1ms 本地快匹配拦截（仅纯文本直达，强制升维时不拦截）
             if (!hasImage && !hasAudio && !forceEscalateMainBrain) {
                 FastNluEngine.FastResult fast = FastNluEngine.tryExecuteLocal(app, text);
                 if (fast.matched) {
+                    appendTextPairToHistory(text, "[⚡ 本地秒执行] " + fast.badge + "：" + fast.summary);
+                    HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                     OverlayHudManager.updateStatus(app, fast.badge, fast.summary);
                     FeedbackController.speakIfAllowed(app, fast.badge, fromVoiceWake);
-                    UiSink s0 = activeSink;
-                    if (s0 != null) s0.onFastReflexHit(fast);
+                    emitFastReflexHit(app, sessionId, fast);
+                    HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                     return;
                 }
             }
@@ -208,10 +330,12 @@ public class CommandCoordinator {
                             LubanRemoteClient.delegatePromptToLuban(app, lubanPrompt, forceEscalateMainBrain);
                     if (dr.accepted) {
                         String modelTag = forceEscalateMainBrain ? "桌面鲁班·主脑" : "桌面鲁班·ACP";
+                        appendTextPairToHistory(lubanPrompt, dr.replyMarkdown);
+                        HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                         OverlayHudManager.updateStatus(app, "✅ " + modelTag,
                                 dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
-                        UiSink s0 = activeSink;
-                        if (s0 != null) s0.onAssistantMessage(dr.replyMarkdown, modelTag);
+                        emitAssistantMessage(app, sessionId, dr.replyMarkdown, modelTag);
+                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                         return;
                     }
                 }
@@ -219,17 +343,17 @@ public class CommandCoordinator {
             if (apiKey.isEmpty()) {
                 String warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面鲁班」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
                 OverlayHudManager.updateStatus(app, "⚠ 未连桌面鲁班 / 缺 Key", warn);
-                UiSink s0 = activeSink;
-                if (s0 != null) s0.onSystemNote(warn);
+                emitSystemNote(app, sessionId, warn);
                 return;
             }
 
             if (!agentLoopRunning.compareAndSet(false, true)) {
-                UiSink busySink = activeSink;
-                if (busySink != null) busySink.onSystemNote("⏳ 上一轮任务仍在执行中，请稍后再试或先点 [⏹ 急停]。");
+                emitSystemNote(app, sessionId, "⏳ 上一轮任务仍在执行中，请稍后再试或先点 [⏹ 急停]。");
                 return;
             }
             emergencyStopRequested = false;
+            boolean waitingHumanCheckpoint = false;
+            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
             UiSink sStart = activeSink;
             if (sStart != null) sStart.onBusyStateChanged(true);
             OverlayHudManager.updateStatus(app, hasAudio ? "🎙 正在原生听声规划..." : "🧠 思考规划中...",
@@ -290,8 +414,7 @@ public class CommandCoordinator {
                                             .put("role", "user").put("parts", fallbackVr.parts));
                                 }
                             }
-                            UiSink sNote = activeSink;
-                            if (sNote != null) sNote.onSystemNote("⚡ 已自动探测到当前主模型不支持直传图片，已无感降级为 `" + fallbackVr.tierNote + "` 重试。");
+                            emitSystemNote(app, sessionId, "⚡ 已自动探测到当前主模型不支持直传图片，已无感降级为 `" + fallbackVr.tierNote + "` 重试。");
                             routeResp = AiRouterClient.generateWithFailover(
                                     app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
                                     themeJson, SESSION_HISTORY, sensitive, text, stepGuard);
@@ -308,17 +431,16 @@ public class CommandCoordinator {
                                 }
                                 FastNluEngine.FastResult voiceFast = FastNluEngine.tryExecuteLocal(app, cleanVoice);
                                 if (voiceFast.matched) {
+                                    appendSingleTurnToHistory("model", "[⚡ 本地秒执行] " + voiceFast.badge + "：" + voiceFast.summary);
                                     OverlayHudManager.updateStatus(app, voiceFast.badge, voiceFast.summary);
-                                    UiSink s0 = activeSink;
-                                    if (s0 != null) s0.onFastReflexHit(voiceFast);
+                                    emitFastReflexHit(app, sessionId, voiceFast);
                                     break;
                                 }
                                 routeResp = AiRouterClient.generateWithFailover(
                                         app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
                                         themeJson, SESSION_HISTORY, sensitive, cleanVoice, stepGuard);
                             } else {
-                                UiSink sNote = activeSink;
-                                if (sNote != null) sNote.onSystemNote("⚠ 当前模型不支持原生语音直听，且未配转写副手。亮屏请用输入法语音键，或在台面让大管家弹出配 Key 卡。");
+                                emitSystemNote(app, sessionId, "⚠ 当前模型不支持原生语音直听，且未配转写副手。亮屏请用输入法语音键，或在台面让大管家弹出配 Key 卡。");
                                 break;
                             }
                         } else {
@@ -329,10 +451,7 @@ public class CommandCoordinator {
                     if (emergencyStopRequested) break;
 
                     if (routeResp.degraded) {
-                        UiSink s = activeSink;
-                        if (s != null) {
-                            s.onSystemNote("⚡ 主模型超时或繁忙，已自动切换至备用模型 `" + routeResp.actualModelUsed + "`");
-                        }
+                        emitSystemNote(app, sessionId, "⚡ 主模型超时或繁忙，已自动切换至备用模型 `" + routeResp.actualModelUsed + "`");
                     }
 
                     JSONArray cands = routeResp.normalizedGeminiResponse.optJSONArray("candidates");
@@ -361,11 +480,10 @@ public class CommandCoordinator {
 
                     String th = thoughts.toString().trim();
                     String an = answers.toString().trim();
-                    UiSink s = activeSink;
-                    if (!th.isEmpty() && s != null) s.onThought(th);
+                    if (!th.isEmpty()) emitThought(app, sessionId, th);
                     if (!an.isEmpty()) {
                         emittedAssistantReply = true;
-                        if (s != null) s.onAssistantMessage(an, routeResp.actualModelUsed);
+                        emitAssistantMessage(app, sessionId, an, routeResp.actualModelUsed);
                         String plainPreview = an.replaceAll("[#*`]", "").trim();
                         OverlayHudManager.updateStatus(app, "✅ " + routeResp.actualModelUsed,
                                 plainPreview.length() > 110 ? plainPreview.substring(0, 110) + "…" : plainPreview);
@@ -388,7 +506,10 @@ public class CommandCoordinator {
 
                         String plainStep = describeToolInPlainChinese(name, args);
                         OverlayHudManager.updateStatus(app, plainStep, "第 " + stepGuard + " 步执行中");
-                        String toolOut = executeSingleTool(app, name, args);
+                        String toolOut = executeSingleTool(app, sessionId, name, args);
+                        if (detectAndEmitCheckpointIfNeeded(app, sessionId, name, args, toolOut)) {
+                            waitingHumanCheckpoint = true;
+                        }
 
                         JSONObject fr = new JSONObject()
                                 .put("id", callId)
@@ -408,18 +529,18 @@ public class CommandCoordinator {
                 }
                 if (!emergencyStopRequested && !emittedAssistantReply) {
                     OverlayHudManager.updateStatus(app, "⚠ 执行未输出正文", "已达步骤上限或模型返回空结果");
-                    UiSink sEnd = activeSink;
-                    if (sEnd != null) {
-                        sEnd.onSystemNote("⚠ 本轮执行已达到步骤上限或模型未返回正文，请查看上方工具记录或直接继续追问。");
-                    }
+                    emitSystemNote(app, sessionId, "⚠ 本轮执行已达到步骤上限或模型未返回正文，请查看上方工具记录或直接继续追问。");
                 }
             } catch (Throwable e) {
                 String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 OverlayHudManager.updateStatus(app, "❌ 执行异常", msg);
-                UiSink s = activeSink;
-                if (s != null) s.onSystemNote("❌ 请求异常: " + msg);
+                emitSystemNote(app, sessionId, "❌ 请求异常: " + msg);
             } finally {
                 scrubBinaryInlineDataFromHistory();
+                HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
+                if (!waitingHumanCheckpoint) {
+                    HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                }
                 agentLoopRunning.set(false);
                 PrivilegeSeedManager.forceDisableOwnAccessibility(app);
                 UiSink s = activeSink;
@@ -494,7 +615,7 @@ public class CommandCoordinator {
         return "🤖 大管家正在处理...";
     }
 
-    private static String executeSingleTool(Context app, String name, JSONObject args) {
+    private static String executeSingleTool(Context app, String sessionId, String name, JSONObject args) {
         UiSink sink = activeSink;
         try {
             if ("inspect_self_diagnostics".equals(name)) {
@@ -503,14 +624,14 @@ public class CommandCoordinator {
                     DeviceAssetCard.resetFrozenSessionCache();
                 }
                 String out = SelfDiagnostics.runFullSelfInspection(app).toString(2);
-                if (sink != null) sink.onToolAudit(true, "🩺 自检自身权限家底与内部遥测日志", out);
+                emitToolAudit(app, sessionId, true, "🩺 自检自身权限家底与内部遥测日志", out);
                 return out;
             }
 
             if ("inspect_ui_layout".equals(name)) {
                 android.app.Activity fg = sink != null ? sink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
                 String out = UiLayoutInspector.inspectCurrentActivityJson(fg).toString(2);
-                if (sink != null) sink.onToolAudit(true, "📐 本机界面 L0 几何排版自检", out);
+                emitToolAudit(app, sessionId, true, "📐 本机界面 L0 几何排版自检", out);
                 return out;
             }
 
@@ -536,7 +657,7 @@ public class CommandCoordinator {
                     }
                 }
                 String out = res.toString(2);
-                if (sink != null) sink.onToolAudit(true, "🔬 模型能力实测 [" + slot + "]", out);
+                emitToolAudit(app, sessionId, true, "🔬 模型能力实测 [" + slot + "]", out);
                 return out;
             }
 
@@ -548,7 +669,7 @@ public class CommandCoordinator {
                 String out = sink != null
                         ? sink.requestCredentialCard(slot, title, preset, reason)
                         : "当前无交互界面，请打开 ShellMind 主台面进行本地配置。";
-                if (sink != null) sink.onToolAudit(true, "🔐 本地安全配置卡 [" + slot + "]", out);
+                emitToolAudit(app, sessionId, true, "🔐 本地安全配置卡 [" + slot + "]", out);
                 return out;
             }
 
@@ -557,7 +678,7 @@ public class CommandCoordinator {
                 String kw = args.optString("feature_keyword", "");
                 boolean ff = args.optBoolean("freeform", false);
                 String out = OemPrivilegeDiscovery.launchCompanionAi(app, appOrPkg, kw, ff);
-                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "📞 协同 AI [" + appOrPkg + "]", out);
+                emitToolAudit(app, sessionId, out.startsWith("✅"), "📞 协同 AI [" + appOrPkg + "]", out);
                 return out;
             }
 
@@ -574,7 +695,7 @@ public class CommandCoordinator {
                 }
                 String sigCheck = verifySameSignature(app, canonical);
                 if (sigCheck != null) {
-                    if (sink != null) sink.onToolAudit(false, "📦 签名校验拦截", sigCheck);
+                    emitToolAudit(app, sessionId, false, "📦 签名校验拦截", sigCheck);
                     return sigCheck;
                 }
                 String cmd = "pm install -r " + PrivilegeExecutor.shQuote(canonical);
@@ -585,23 +706,21 @@ public class CommandCoordinator {
                 String out = approved
                         ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
                         : "已取消覆盖更新。";
-                if (sink != null) sink.onToolAudit(approved, "📦 APK 覆盖更新", out);
+                emitToolAudit(app, sessionId, approved, "📦 APK 覆盖更新", out);
                 return out;
             }
 
             if ("update_theme".equals(name)) {
                 ThemeManager updated = ThemeManager.applyPatchAndSave(app, args);
-                if (sink != null) {
-                    sink.onThemeUpdated();
-                    sink.onToolAudit(true, "🎨 热换肤 [" + updated.name + "]", updated.toJsonString());
-                }
+                if (sink != null) sink.onThemeUpdated();
+                emitToolAudit(app, sessionId, true, "🎨 热换肤 [" + updated.name + "]", updated.toJsonString());
                 return "主题已实时生效: " + updated.toJson().toString();
             }
 
             if ("read_share_link".equals(name)) {
                 String textOrUrl = args.optString("text_or_url", args.optString("url", ""));
                 String out = ShareLinkResolver.resolveAndSummarize(textOrUrl).toString();
-                if (sink != null) sink.onToolAudit(true, "🔗 解析分享链接", out);
+                emitToolAudit(app, sessionId, true, "🔗 解析分享链接", out);
                 return out;
             }
 
@@ -611,10 +730,8 @@ public class CommandCoordinator {
                     patch = new JSONObject(args.optString("patch_json", "{}"));
                 }
                 String out = ConfigManager.applyConfigPatch(app, patch);
-                if (sink != null) {
-                    sink.onConfigUpdated();
-                    sink.onToolAudit(true, "⚙ 热修改配置", out);
-                }
+                if (sink != null) sink.onConfigUpdated();
+                emitToolAudit(app, sessionId, true, "⚙ 热修改配置", out);
                 return "配置已实时生效: " + out;
             }
 
@@ -622,7 +739,7 @@ public class CommandCoordinator {
                 String op = args.optString("op", "bg_snapshot");
                 JSONObject bgArgs = mergeBgSessionArgs(args);
                 String out = BgVirtualDisplayManager.executeMobileOp(app, op, bgArgs).toString();
-                if (sink != null) sink.onToolAudit(true, "📱 隐身副屏 [" + op + "]", out);
+                emitToolAudit(app, sessionId, true, "📱 隐身副屏 [" + op + "]", out);
                 return out;
             }
 
@@ -631,7 +748,7 @@ public class CommandCoordinator {
                 ShellMindAccessibilityService.SemanticDump dump =
                         PrivilegeSeedManager.withAccessibilityPulse(app, 850, svc -> svc.dumpSemanticTree(maxNodes));
                 String out = dump.toJson().toString();
-                if (sink != null) sink.onToolAudit(true, "👁 脉冲读屏 (" + dump.packageName + ")", out);
+                emitToolAudit(app, sessionId, true, "👁 脉冲读屏 (" + dump.packageName + ")", out);
                 return out;
             }
 
@@ -684,7 +801,7 @@ public class CommandCoordinator {
                     }
                     return log.toString();
                 });
-                if (sink != null) sink.onToolAudit(true, "⚡ 批量 UI 步进 (" + steps.length() + "步)", out);
+                emitToolAudit(app, sessionId, true, "⚡ 批量 UI 步进 (" + steps.length() + "步)", out);
                 return out;
             }
 
@@ -692,7 +809,7 @@ public class CommandCoordinator {
                 String role = args.optString("role", OemPrivilegeDiscovery.ROLE_AGENT_GUI);
                 String payload = args.optString("payload_text", "");
                 String out = OemPrivilegeDiscovery.invokeByRole(app, role, payload);
-                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "🤖 OEM 特权调度 [" + role + "]", out);
+                emitToolAudit(app, sessionId, out.startsWith("✅"), "🤖 OEM 特权调度 [" + role + "]", out);
                 return out;
             }
 
@@ -700,7 +817,7 @@ public class CommandCoordinator {
                 String target = args.optString("package_or_component", "");
                 String preset = args.optString("bounds_preset", "center");
                 String out = ParallelWindowRunner.launchFreeform(app, target, preset);
-                if (sink != null) sink.onToolAudit(out.startsWith("✅"), "🪟 并行小窗 [" + target + "]", out);
+                emitToolAudit(app, sessionId, out.startsWith("✅"), "🪟 并行小窗 [" + target + "]", out);
                 return out;
             }
 
@@ -729,14 +846,14 @@ public class CommandCoordinator {
                     }
                     out = sb.toString();
                 }
-                if (sink != null) sink.onToolAudit(true, "🔌 隐身供血中枢 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "🔌 隐身供血中枢 [" + act + "]", out);
                 return out;
             }
 
             if ("delegate_stock_assistant".equals(name)) {
                 String atomic = args.optString("atomic_command", "");
                 String out = StockAssistantScaffold.delegateAndSupervise(app, atomic);
-                if (sink != null) sink.onToolAudit(true, "🤖 委派原厂助手: " + atomic, out);
+                emitToolAudit(app, sessionId, true, "🤖 委派原厂助手: " + atomic, out);
                 return out;
             }
 
@@ -745,7 +862,7 @@ public class CommandCoordinator {
                 String spec = args.optString("action_spec");
                 String note = args.optString("note");
                 DeviceAssetCard.writebackVerifiedRoute(app, k, spec, note);
-                if (sink != null) sink.onToolAudit(true, "🗂 写回本机资产卡: " + k, spec);
+                emitToolAudit(app, sessionId, true, "🗂 写回本机资产卡: " + k, spec);
                 return "已持久化写回本机资产卡: " + k + " -> " + spec;
             }
 
@@ -764,7 +881,7 @@ public class CommandCoordinator {
                 } else {
                     out = DualMemoryVault.loadPocketItems(app, true).toString(2);
                 }
-                if (sink != null) sink.onToolAudit(true, "📒 跑腿账本 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "📒 跑腿账本 [" + act + "]", out);
                 return out;
             }
 
@@ -778,7 +895,7 @@ public class CommandCoordinator {
                 } else {
                     out = DualMemoryVault.searchMemoryFts(app, qt, 8).toString(2);
                 }
-                if (sink != null) sink.onToolAudit(true, "🧠 长期记忆库 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "🧠 长期记忆库 [" + act + "]", out);
                 return out;
             }
 
@@ -787,7 +904,7 @@ public class CommandCoordinator {
                 String out = "reply".equalsIgnoreCase(act)
                         ? ShellMindNotificationService.replyDirect(app, args.optString("target"), args.optString("message"))
                         : ShellMindNotificationService.getRecentNotificationsJson().toString(2);
-                if (sink != null) sink.onToolAudit(true, "💬 通知快回 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "💬 通知快回 [" + act + "]", out);
                 return out;
             }
 
@@ -803,7 +920,7 @@ public class CommandCoordinator {
                     LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(app, false);
                     out = ps.message + (ps.statePayload != null ? ("\n" + ps.statePayload.toString()) : "");
                 }
-                if (sink != null) sink.onToolAudit(true, "🖥 桌面鲁班 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "🖥 桌面鲁班 [" + act + "]", out);
                 return out;
             }
 
@@ -816,11 +933,111 @@ public class CommandCoordinator {
             String out = approved
                     ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
                     : "高危命令已被拦截（需机主在工作台面当面确认）。";
-            if (sink != null) sink.onToolAudit(approved, cmd, out);
+            emitToolAudit(app, sessionId, approved, cmd, out);
             return out;
         } catch (Throwable t) {
             return "工具执行错误 (" + name + "): " + t.getMessage();
         }
+    }
+
+    private static boolean detectAndEmitCheckpointIfNeeded(
+            Context app,
+            String sessionId,
+            String toolName,
+            JSONObject args,
+            String toolOut
+    ) {
+        if (toolOut == null || toolOut.isEmpty()) return false;
+        if ("inspect_self_diagnostics".equals(toolName)
+                || "inspect_ui_layout".equals(toolName)
+                || "probe_model_capabilities".equals(toolName)
+                || "manage_memory_vault".equals(toolName)
+                || "manage_pocket_ledger".equals(toolName)
+                || "update_config".equals(toolName)
+                || "update_theme".equals(toolName)
+                || "record_asset_route".equals(toolName)
+                || "request_credential_card".equals(toolName)
+                || "read_share_link".equals(toolName)) {
+            return false;
+        }
+
+        String op = args != null ? args.optString("op", "") : "";
+        boolean isHandoffOp = "bg_app_session".equals(toolName)
+                && op.toLowerCase(java.util.Locale.ROOT).contains("handoff");
+        String lowerOut = toolOut.toLowerCase(java.util.Locale.ROOT);
+        boolean hasHandoffText = lowerOut.contains("handoff");
+
+        String pkg = "";
+        String reason = "";
+        boolean triggered = false;
+
+        if (toolOut.trim().startsWith("{")) {
+            try {
+                JSONObject res = new JSONObject(toolOut);
+                String guardState = res.optString("guardState", "");
+                boolean handedOff = res.optBoolean("handedOff", false);
+                boolean loginOrCaptcha = res.optBoolean("loginOrCaptchaHint", false);
+                boolean okFlag = res.optBoolean("ok", true);
+                boolean stalled = res.optBoolean("stalled", false) || !okFlag || "captcha_or_login".equals(guardState);
+
+                triggered = isHandoffOp
+                        || handedOff
+                        || "payment_blocked".equals(guardState)
+                        || (loginOrCaptcha && (stalled || hasHandoffText))
+                        || ("bg_app_session".equals(toolName) && hasHandoffText);
+
+                if (triggered) {
+                    pkg = firstNonEmptyStr(
+                            res.optString("pkg", ""),
+                            res.optString("package", ""),
+                            res.optString("packageName", ""),
+                            args != null ? args.optString("pkg", "") : "",
+                            args != null ? args.optString("package", "") : "",
+                            args != null ? args.optString("packageName", "") : "",
+                            args != null ? args.optString("app", "") : ""
+                    );
+                    reason = firstNonEmptyStr(
+                            res.optString("reason", ""),
+                            res.optString("message", ""),
+                            args != null ? args.optString("reason", "") : ""
+                    );
+                }
+            } catch (Throwable ignored) {}
+        } else if (isHandoffOp || hasHandoffText) {
+            triggered = true;
+            if (args != null) {
+                pkg = firstNonEmptyStr(
+                        args.optString("pkg", ""),
+                        args.optString("package", ""),
+                        args.optString("packageName", ""),
+                        args.optString("app", "")
+                );
+                reason = args.optString("reason", "");
+            }
+            if (reason.isEmpty()) reason = toolOut;
+        }
+
+        if (!triggered) return false;
+        if (reason.trim().isEmpty()) {
+            reason = "遇到登录、验证或最终确认支付界面，请顺手处理后点下方按钮继续";
+        }
+        String resumePrompt = "我已在小窗处理完登录/验证，请继续刚才的后台任务";
+        try {
+            JSONObject cp = new JSONObject();
+            cp.put("pkg", pkg);
+            cp.put("reason", reason);
+            cp.put("resumePrompt", resumePrompt);
+            emitCheckpoint(app, sessionId, pkg, reason, resumePrompt, cp);
+        } catch (Throwable ignored) {}
+        return true;
+    }
+
+    private static String firstNonEmptyStr(String... candidates) {
+        if (candidates == null) return "";
+        for (String c : candidates) {
+            if (c != null && !c.trim().isEmpty()) return c.trim();
+        }
+        return "";
     }
 
     private static String verifySameSignature(Context ctx, String apkPath) {

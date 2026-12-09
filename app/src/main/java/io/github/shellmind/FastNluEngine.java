@@ -93,7 +93,8 @@ public class FastNluEngine {
     private static final String[] BYPASS_CUES = {
             "为什么", "怎么", "如何", "哪个", "吗", "呢", "是什么", "能不能",
             "多少钱", "价格", "房价", "房态", "券后", "比价", "对比", "推荐",
-            "查一下", "查查", "后台", "攻略"
+            "查一下", "查查", "后台", "攻略",
+            "查", "搜", "找", "看", "哪家"
     };
 
     private static final String[] LONG_TERM_PREF_CUES = {
@@ -110,8 +111,14 @@ public class FastNluEngine {
         if (text.contains("然后") || text.contains("接着") || text.contains("顺便") || text.contains("发给")) {
             return true;
         }
+        Matcher portalM = SEARCH_PORTAL_PATTERN.matcher(text);
+        String cueTarget = text;
+        if (portalM.matches()) {
+            String queryPart = portalM.group(2);
+            cueTarget = queryPart != null ? queryPart.trim() : "";
+        }
         for (String cue : BYPASS_CUES) {
-            if (text.contains(cue)) return true;
+            if (cueTarget.contains(cue)) return true;
         }
         return false;
     }
@@ -133,6 +140,19 @@ public class FastNluEngine {
                 || cleanLow.equals("开启" + kl)
                 || cleanLow.equals("关闭" + kl)
                 || cleanLow.equals("启动" + kl);
+    }
+
+    static boolean isStaticShortcutMatch(String rawText, String normInput, String appLow, String scLow) {
+        if (normInput == null || scLow == null || scLow.isEmpty()) return false;
+        if (normInput.equals(scLow)) return true;
+        if (appLow != null && !appLow.isEmpty()) {
+            if (normInput.equals(appLow + scLow) || normInput.equals(appLow + "的" + scLow)) {
+                return true;
+            }
+        }
+        boolean explicitOpen = rawText != null
+                && (rawText.startsWith("打开") || rawText.startsWith("启动") || rawText.startsWith("跳到"));
+        return explicitOpen && scLow.length() >= 3 && normInput.contains(scLow);
     }
 
     static String[] matchForegroundPortalSearch(String text) {
@@ -463,17 +483,14 @@ public class FastNluEngine {
             // 15.5 X 光静态 shortcuts.xml 捷径直达（在打开应用首页前优先尝试直达内部二级功能）
             if (ConfigManager.isPartEnabled(ctx, "x-ray-portal")) {
                 List<String[]> scList = getDynamicShortcutCache(ctx);
-                String normInput = text.replaceFirst("^(打开|启动|进入)", "").trim().toLowerCase(Locale.ROOT);
+                String normInput = text.replaceFirst("^(打开|启动|进入|跳到)", "").trim().toLowerCase(Locale.ROOT);
                 for (String[] sc : scList) {
                     String appLabel = sc[0];
                     String scLabel = sc[1];
                     String actionSpec = sc[2];
                     String appLow = appLabel.toLowerCase(Locale.ROOT);
                     String scLow = scLabel.toLowerCase(Locale.ROOT);
-                    boolean match = normInput.equals(scLow)
-                            || normInput.equals(appLow + scLow)
-                            || normInput.equals(appLow + "的" + scLow)
-                            || (scLow.length() >= 3 && normInput.contains(scLow) && (normInput.contains(appLow) || text.startsWith("打开")));
+                    boolean match = isStaticShortcutMatch(text, normInput, appLow, scLow);
                     if (match && DeviceAssetCard.launchActionSpec(ctx, actionSpec)) {
                         FeedbackController.pulseSuccess(ctx);
                         return done(t0, "🔍 X光捷径 · " + appLabel + "·" + scLabel,

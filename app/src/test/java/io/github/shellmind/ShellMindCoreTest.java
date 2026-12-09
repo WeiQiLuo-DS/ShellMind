@@ -4,8 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.io.File;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -345,5 +347,151 @@ public class ShellMindCoreTest {
 
         assertFalse(AiRouterClient.shouldIncludeMaintenanceTools("去美团查一下温泉价格"));
         assertTrue(AiRouterClient.shouldIncludeMaintenanceTools("把主题配色改成暗夜绿"));
+    }
+
+    @Test
+    public void harnessSessionStoreLifecycleAndIsolation() throws Exception {
+        File tmpRoot = Files.createTempDirectory("sm_harness_test").toFile();
+        try {
+            HarnessSessionStore.SessionMeta def = HarnessSessionStore.ensureActiveSession(tmpRoot);
+            assertNotNull(def);
+            assertEquals(HarnessSessionStore.DEFAULT_SESSION_TITLE, def.title);
+
+            // Auto-title from first user turn
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, def.id, HarnessSessionStore.TYPE_USER, "我", "帮我对比一下杭州西湖附近酒店价格", true, null);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, def.id, HarnessSessionStore.TYPE_THOUGHT, "思考", "先在后台副屏打开美团查询", true, null);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, def.id, HarnessSessionStore.TYPE_TOOL, "bg_app_session", "ok", true, null);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, def.id, HarnessSessionStore.TYPE_ASSISTANT, "助手", "已找到三家候选酒店。", true, null);
+            JSONObject cp = new JSONObject().put("pkg", "com.sankuai.meituan").put("reason", "请完成登录");
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, def.id, HarnessSessionStore.TYPE_CHECKPOINT, "断点", "等待机主处理", true, cp);
+
+            List<HarnessSessionStore.SessionMeta> list1 = HarnessSessionStore.listSessions(tmpRoot);
+            assertEquals(1, list1.size());
+            assertTrue(list1.get(0).title.startsWith("帮我对比一下杭州西湖附近酒店"));
+
+            List<HarnessSessionStore.TimelineEvent> events = HarnessSessionStore.loadTimelineEvents(tmpRoot, def.id);
+            assertEquals(5, events.size());
+            assertEquals(HarnessSessionStore.TYPE_USER, events.get(0).type);
+            assertEquals(HarnessSessionStore.TYPE_THOUGHT, events.get(1).type);
+            assertEquals(HarnessSessionStore.TYPE_TOOL, events.get(2).type);
+            assertEquals(HarnessSessionStore.TYPE_ASSISTANT, events.get(3).type);
+            assertEquals(HarnessSessionStore.TYPE_CHECKPOINT, events.get(4).type);
+            assertNotNull(events.get(4).checkpoint);
+            assertEquals("com.sankuai.meituan", events.get(4).checkpoint.getString("pkg"));
+
+            // Scrub >256-char base64 inlineData when persisting llm_history.json
+            StringBuilder bigB64 = new StringBuilder();
+            for (int i = 0; i < 320; i++) bigB64.append('A');
+            JSONArray hist = new JSONArray();
+            hist.put(new JSONObject().put("role", "user").put("parts", new JSONArray()
+                    .put(new JSONObject().put("text", "看图"))
+                    .put(new JSONObject().put("inlineData", new JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", bigB64.toString())))));
+            hist.put(new JSONObject().put("role", "model").put("parts", new JSONArray()
+                    .put(new JSONObject().put("text", "收到"))));
+            hist.put(new JSONObject().put("role", "user").put("parts", new JSONArray()
+                    .put(new JSONObject().put("text", "第二轮"))));
+            hist.put(new JSONObject().put("role", "model").put("parts", new JSONArray()
+                    .put(new JSONObject().put("text", "第二轮回复"))));
+            HarnessSessionStore.saveLlmHistory(tmpRoot, def.id, hist);
+
+            JSONArray loadedHist = HarnessSessionStore.loadLlmHistory(tmpRoot, def.id);
+            assertEquals(4, loadedHist.length());
+            JSONArray scrubbedParts = loadedHist.getJSONObject(0).getJSONArray("parts");
+            assertEquals(HarnessSessionStore.ARCHIVED_MEDIA_PLACEHOLDER,
+                    scrubbedParts.getJSONObject(1).getString("text"));
+            assertFalse(scrubbedParts.getJSONObject(1).has("inlineData"));
+
+            // Switch between 2 sessions without cross-talk
+            HarnessSessionStore.SessionMeta s2 = HarnessSessionStore.createNewSession(tmpRoot, "旅行规划");
+            assertNotNull(s2);
+            assertNotEquals(def.id, s2.id);
+            HarnessSessionStore.appendTimelineEvent(
+                    tmpRoot, s2.id, HarnessSessionStore.TYPE_USER, "我", "查一下周末天气", true, null);
+            assertEquals(1, HarnessSessionStore.loadTimelineEvents(tmpRoot, s2.id).size());
+            assertEquals(5, HarnessSessionStore.loadTimelineEvents(tmpRoot, def.id).size());
+
+            HarnessSessionStore.SessionMeta switched = HarnessSessionStore.switchSession(tmpRoot, def.id);
+            assertNotNull(switched);
+            assertEquals(def.id, switched.id);
+
+            // Rename, compact, and delete
+            assertTrue(HarnessSessionStore.renameSession(tmpRoot, s2.id, "周末天气专席"));
+            boolean foundRenamed = false;
+            for (HarnessSessionStore.SessionMeta m : HarnessSessionStore.listSessions(tmpRoot)) {
+                if (s2.id.equals(m.id) && "周末天气专席".equals(m.title)) foundRenamed = true;
+            }
+            assertTrue(foundRenamed);
+
+            int removed = HarnessSessionStore.compactLlmHistory(tmpRoot, def.id, 2);
+            assertEquals(2, removed);
+            assertEquals(2, HarnessSessionStore.loadLlmHistory(tmpRoot, def.id).length());
+
+            HarnessSessionStore.SessionMeta afterDel = HarnessSessionStore.deleteSession(tmpRoot, s2.id);
+            assertNotNull(afterDel);
+            assertEquals(1, HarnessSessionStore.listSessions(tmpRoot).size());
+            assertFalse(new File(tmpRoot, s2.id).exists());
+        } finally {
+            deleteDirRecursively(tmpRoot);
+        }
+    }
+
+    private static void deleteDirRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteDirRecursively(c);
+            }
+        }
+        f.delete();
+    }
+
+    @Test
+    public void virtualDisplayFlagTiersPreferPublicBeforePrivate() {
+        int[] tiers = ShellUserService.getVirtualDisplayFlagTiers();
+        assertTrue(tiers.length >= 6);
+        int idxClean1 = -1, idxClean2 = -1, idxClean3 = -1, idxPrivate = -1;
+        for (int i = 0; i < tiers.length; i++) {
+            int f = tiers[i];
+            if (f == (1 | 8 | 256)) idxClean1 = i;
+            if (f == (1 | 8)) idxClean2 = i;
+            if (f == 1) idxClean3 = i;
+            if ((f & 1) == 0) {
+                if (idxPrivate == -1) idxPrivate = i;
+            }
+        }
+        assertTrue("Clean public tier (1|8|256) must exist", idxClean1 >= 0);
+        assertTrue("Universal public tier (1|8) must exist", idxClean2 >= 0);
+        assertTrue("Minimal public tier (1) must exist", idxClean3 >= 0);
+        assertTrue("Private fallback (8|256) must be last", idxPrivate == tiers.length - 1);
+        assertTrue(idxClean1 < idxPrivate);
+        assertTrue(idxClean2 < idxPrivate);
+        assertTrue(idxClean3 < idxPrivate);
+    }
+
+    @Test
+    public void fastNluBypassesSingleCharLookupCuesAndLooseShortcuts() {
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("查美团酒店"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("美团搜温泉"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("找附近咖啡店"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("看看今天日程"));
+        assertTrue(FastNluEngine.shouldBypassLocalReflex("哪家温泉评价好"));
+
+        FastNluEngine.FastResult miss1 = FastNluEngine.tryExecuteLocal(null, "查美团酒店");
+        assertFalse(miss1.matched);
+        FastNluEngine.FastResult miss2 = FastNluEngine.tryExecuteLocal(null, "美团搜温泉");
+        assertFalse(miss2.matched);
+
+        // Rule 15.5 shortcut boundary: reject unanchored app+shortcut contains, allow exact / explicit open
+        assertFalse(FastNluEngine.isStaticShortcutMatch("去美团搜酒店看看", "去美团搜酒店看看", "美团", "搜酒店"));
+        assertTrue(FastNluEngine.isStaticShortcutMatch("打开美团的搜酒店", "美团的搜酒店", "美团", "搜酒店"));
+        assertTrue(FastNluEngine.isStaticShortcutMatch("支付宝付款码", "支付宝付款码", "支付宝", "付款码"));
     }
 }

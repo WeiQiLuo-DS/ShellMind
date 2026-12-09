@@ -4,6 +4,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.provider.Settings;
+import android.view.Display;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -15,6 +19,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v2.7)：
@@ -48,6 +54,112 @@ public class BgVirtualDisplayManager {
 
     private static final String PAYMENT_BLOCKED_MSG =
             "已拦截最终付款扣款点击（价格与页面信息可正常读取），如需付款请调用 handoff_human 交由机主本人确认";
+
+    private static final Pattern DUMPSYS_RESUMED_PKG_PATTERN =
+            Pattern.compile("\\bu\\d+\\s+([A-Za-z0-9._$]+)/");
+
+    static PrivilegeExecutor.Mode resolveBgExecMode() {
+        if (PrivilegeExecutor.isShizukuGranted()) {
+            return PrivilegeExecutor.Mode.SHIZUKU;
+        }
+        return PrivilegeExecutor.detectBestMode();
+    }
+
+    private static void ensureSecondaryDisplayResizeability(Context app) {
+        if (app == null) return;
+        try {
+            if (!"1".equals(Settings.Global.getString(app.getContentResolver(), "force_resizable_activities"))) {
+                PrivilegeSeedManager.putGlobal(app, "force_resizable_activities", "1");
+            }
+            if (!"1".equals(Settings.Global.getString(app.getContentResolver(), "enable_freeform_support"))) {
+                PrivilegeSeedManager.putGlobal(app, "enable_freeform_support", "1");
+            }
+        } catch (Throwable ignored) {
+            PrivilegeSeedManager.putGlobal(app, "force_resizable_activities", "1");
+            PrivilegeSeedManager.putGlobal(app, "enable_freeform_support", "1");
+        }
+    }
+
+    static String parseForegroundPackageFromDumpsys(String dumpsysOut) {
+        if (dumpsysOut == null || dumpsysOut.trim().isEmpty()) return "";
+        String[] lines = dumpsysOut.split("\\r?\\n");
+        String fallback = "";
+        for (String line : lines) {
+            if (line == null) continue;
+            String trimmed = line.trim();
+            Matcher m = DUMPSYS_RESUMED_PKG_PATTERN.matcher(trimmed);
+            if (!m.find()) continue;
+            String pkg = m.group(1);
+            if (trimmed.contains("topResumedActivity")) {
+                return pkg;
+            }
+            if (fallback.isEmpty()) {
+                fallback = pkg;
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean hasActiveWindowOnDisplay(ShellMindAccessibilityService svc, int displayId, String pkg) {
+        if (svc == null || displayId <= 0 || pkg == null || pkg.isEmpty()) return false;
+        try {
+            List<AccessibilityWindowInfo> windows = svc.getWindowsForDisplay(displayId);
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root == null) continue;
+                    CharSequence wp = root.getPackageName();
+                    if (wp != null && pkg.equals(wp.toString())) {
+                        return true;
+                    }
+                }
+            }
+            JSONObject quickSnap = svc.dumpDisplaySnapshotJson(displayId, pkg, 10);
+            if (pkg.equals(quickSnap.optString("package", "")) && quickSnap.optInt("nodeCount", 0) > 0) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean isPackageForegroundOnDisplay0(
+            PrivilegeExecutor.Mode mode,
+            ShellMindAccessibilityService svc,
+            String pkg
+    ) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (svc != null) {
+            try {
+                List<AccessibilityWindowInfo> d0Windows = svc.getWindowsForDisplay(Display.DEFAULT_DISPLAY);
+                if (d0Windows != null) {
+                    for (AccessibilityWindowInfo win : d0Windows) {
+                        if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        if (!win.isActive() && !win.isFocused()) continue;
+                        AccessibilityNodeInfo root = win.getRoot();
+                        if (root != null && root.getPackageName() != null
+                                && pkg.equals(root.getPackageName().toString())) {
+                            return true;
+                        }
+                    }
+                }
+                AccessibilityNodeInfo activeRoot = svc.getRootInActiveWindow();
+                if (activeRoot != null && activeRoot.getPackageName() != null
+                        && pkg.equals(activeRoot.getPackageName().toString())) {
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            String dump = PrivilegeExecutor.execute(
+                    mode, "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\"");
+            String topPkg = parseForegroundPackageFromDumpsys(dump);
+            if (pkg.equals(topPkg)) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
 
     static String firstNonEmptyArg(JSONObject obj, String... keys) {
         if (obj == null || keys == null) return "";
@@ -372,18 +484,20 @@ public class BgVirtualDisplayManager {
         return null;
     }
 
-    private static String launchOnBgDisplay(
+    private static String executeAmStartOnDisplay(
             Context app,
             PrivilegeExecutor.Mode mode,
             int displayId,
             String pkg,
-            String uri
+            String uri,
+            boolean forceStop
     ) {
+        String stopFlag = forceStop ? " -S" : "";
         if (uri != null && !uri.isEmpty()
                 && uri.indexOf('\n') < 0 && uri.indexOf('\r') < 0 && uri.indexOf('\0') < 0) {
             String pkgFlag = (!pkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(pkg))
                     ? (" -p " + PrivilegeExecutor.shQuote(pkg)) : "";
-            String cmd = "am start --user 0 --display " + displayId + pkgFlag
+            String cmd = "am start" + stopFlag + " --user 0 --display " + displayId + pkgFlag
                     + " -a android.intent.action.VIEW -d " + PrivilegeExecutor.shQuote(uri);
             return PrivilegeExecutor.execute(mode, cmd);
         }
@@ -399,10 +513,37 @@ public class BgVirtualDisplayManager {
                     ? ("-n " + PrivilegeExecutor.shQuote(comp))
                     : ("-p " + PrivilegeExecutor.shQuote(pkg)
                             + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
-            String cmd = "am start --user 0 --display " + displayId + " " + startArg;
+            String cmd = "am start" + stopFlag + " --user 0 --display " + displayId + " " + startArg;
             return PrivilegeExecutor.execute(mode, cmd);
         }
         return "Error: missing package or uri";
+    }
+
+    private static String launchOnBgDisplay(
+            Context app,
+            PrivilegeExecutor.Mode mode,
+            int displayId,
+            String pkg,
+            String uri,
+            ShellMindAccessibilityService svc
+    ) {
+        boolean canIsolateSingleTask = displayId > 0
+                && pkg != null && !pkg.isEmpty()
+                && !"io.github.shellmind".equals(pkg);
+        boolean alreadyOnBg = canIsolateSingleTask && hasActiveWindowOnDisplay(svc, displayId, pkg);
+        boolean activeOnDisplay0 = canIsolateSingleTask && isPackageForegroundOnDisplay0(mode, svc, pkg);
+        boolean useForceStop = canIsolateSingleTask && !alreadyOnBg && !activeOnDisplay0;
+
+        String launchOut = executeAmStartOnDisplay(app, mode, displayId, pkg, uri, useForceStop);
+        String lowOut = launchOut != null ? launchOut.toLowerCase(Locale.ROOT) : "";
+        boolean deliveredToExisting = lowOut.contains("delivered to currently running")
+                || lowOut.contains("brought to the front");
+        if (!useForceStop && deliveredToExisting && canIsolateSingleTask
+                && !hasActiveWindowOnDisplay(svc, displayId, pkg)
+                && !isPackageForegroundOnDisplay0(mode, svc, pkg)) {
+            launchOut = executeAmStartOnDisplay(app, mode, displayId, pkg, uri, true);
+        }
+        return launchOut;
     }
 
     static JSONArray resolveActionSteps(JSONObject safeArgs) {
@@ -469,14 +610,18 @@ public class BgVirtualDisplayManager {
                     return out;
                 }
 
+                ensureSecondaryDisplayResizeability(app);
+
                 int w = safeArgs.optInt("width", 720);
                 int h = safeArgs.optInt("height", 1600);
                 int dpi = safeArgs.optInt("dpi", 320);
                 int displayId = PrivilegeExecutor.ensureBgDisplay(w, h, dpi);
+                String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
                 if (displayId <= 0) {
                     out.put("ok", false);
                     out.put("virtualDisplayReady", false);
-                    out.put("diag", PrivilegeExecutor.getBgDisplayDiag());
+                    out.put("bgDiag", bgDiag);
+                    out.put("diag", bgDiag);
                     out.put("message", "当前未唤醒 uid=2000 权限共享或系统限制虚拟副屏，请先在「快捷开关」或连无线调试唤醒后再试");
                     return out;
                 }
@@ -496,21 +641,22 @@ public class BgVirtualDisplayManager {
                     }
                 }
 
-                PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
-                String launchOut = launchOnBgDisplay(app, mode, displayId, pkg, uri);
-                boolean launchOk = !launchOut.contains("Error") && !launchOut.contains("Exception");
-                out.put("ok", launchOk);
-                out.put("virtualDisplayReady", true);
-                out.put("displayId", displayId);
-                out.put("packageName", pkg);
-                out.put("launchOutput", launchOut);
-                if (recipe != null) out.put("recipe", recipe);
+                final PrivilegeExecutor.Mode mode = resolveBgExecMode();
+                final String finalPkg = pkg;
+                final String finalUri = uri;
+                final String finalQuery = query;
+                final boolean needUiSearch = isSearch && !finalQuery.isEmpty() && !launchedViaSearchUri;
 
-                if (launchOk) {
-                    final String finalPkg = pkg;
-                    final String finalQuery = query;
-                    final boolean needUiSearch = isSearch && !finalQuery.isEmpty() && !launchedViaSearchUri;
-                    JSONObject snap = PrivilegeSeedManager.withAccessibilityPulse(app, 2500, svc -> {
+                final String[] launchOutHolder = new String[]{""};
+                JSONObject snap = null;
+                if (PrivilegeSeedManager.hasWriteSecureSettings(app)) {
+                    snap = PrivilegeSeedManager.withAccessibilityPulse(app, 2500, svc -> {
+                        String lOut = launchOnBgDisplay(app, mode, displayId, finalPkg, finalUri, svc);
+                        launchOutHolder[0] = lOut;
+                        boolean lOk = lOut != null && !lOut.contains("Error") && !lOut.contains("Exception");
+                        if (!lOk) {
+                            return null;
+                        }
                         JSONObject firstSnap = waitAndAutoCleanBgPage(svc, displayId, finalPkg, recipe, mode, 700);
                         if (!needUiSearch || "payment_blocked".equals(firstSnap.optString("guardState"))) {
                             return firstSnap;
@@ -573,6 +719,24 @@ public class BgVirtualDisplayManager {
                         }
                         return waitAndAutoCleanBgPage(svc, displayId, finalPkg, recipe, mode, 1400);
                     });
+                } else {
+                    launchOutHolder[0] = launchOnBgDisplay(app, mode, displayId, finalPkg, finalUri, null);
+                }
+
+                String launchOut = launchOutHolder[0] != null ? launchOutHolder[0] : "";
+                boolean launchOk = !launchOut.contains("Error") && !launchOut.contains("Exception");
+                out.put("ok", launchOk);
+                out.put("virtualDisplayReady", true);
+                out.put("displayId", displayId);
+                out.put("packageName", pkg);
+                out.put("bgDiag", bgDiag);
+                out.put("diag", bgDiag);
+                if (bgDiag.contains("public=false")) {
+                    out.put("displayWarning", "后台虚拟副屏当前处于 PRIVATE 模式（" + bgDiag + "），部分系统可能拒绝跨应用启动到该副屏");
+                }
+                out.put("launchOutput", launchOut);
+                if (recipe != null) out.put("recipe", recipe);
+                if (launchOk && snap != null) {
                     attachSnapshotSummary(out, snap, pkg);
                     if (isSearch && !query.isEmpty()) out.put("query", query);
                 }
@@ -619,7 +783,7 @@ public class BgVirtualDisplayManager {
                 final JSONArray finalSteps = resolveActionSteps(safeArgs);
                 final JSONObject recipe = !preferPkg.isEmpty() ? AppRecipeVault.getRecipe(app, preferPkg) : null;
 
-                PrivilegeExecutor.Mode mode = PrivilegeExecutor.detectBestMode();
+                PrivilegeExecutor.Mode mode = resolveBgExecMode();
                 JSONObject actResult = PrivilegeSeedManager.withAccessibilityPulse(app, 1600, svc -> {
                     JSONObject res = new JSONObject();
                     StringBuilder log = new StringBuilder();

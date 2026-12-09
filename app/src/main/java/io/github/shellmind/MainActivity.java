@@ -43,6 +43,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -87,11 +88,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             {"learned", "已学会的快捷操作"}
     };
 
-    private LinearLayout rootContainer, topBar, tabBar, bottomBar, layoutMessages, layoutTabPanel;
+    private LinearLayout rootContainer, topBar, tabBar, harnessSessionBar, bottomBar, layoutMessages, layoutTabPanel;
     private HorizontalScrollView tabScroll;
     private View accentBar, accentDivider;
     private Spinner spinnerModel;
-    private Button btnMode, btnHudToggle, btnLogs, btnSettings, btnUndoQuick, btnAttachImage, btnSend;
+    private Button btnMode, btnHudToggle, btnLogs, btnSettings, btnSessionList, btnNewSession, btnUndoQuick, btnAttachImage, btnSend;
+    private TextView tvSessionTitle;
     private ScrollView scrollView;
     private EditText etInput;
 
@@ -105,6 +107,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private volatile String pendingImageJpegB64 = null;
     private boolean suppressModelSpinnerEvent = false;
     private volatile boolean busy = false;
+    private String lastRenderedSessionId = null;
+    private long lastRenderedUpdatedAt = -1L;
+    private int lastRenderedMsgCount = -1;
+    private String lastRenderedStatus = null;
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
         PrivilegeExecutor.ensureUserServiceAsync();
@@ -147,6 +153,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         topBar = findViewById(R.id.topBar);
         tabScroll = findViewById(R.id.tabScroll);
         tabBar = findViewById(R.id.tabBar);
+        harnessSessionBar = findViewById(R.id.harnessSessionBar);
+        btnSessionList = findViewById(R.id.btnSessionList);
+        tvSessionTitle = findViewById(R.id.tvSessionTitle);
+        btnNewSession = findViewById(R.id.btnNewSession);
         bottomBar = findViewById(R.id.bottomBar);
         accentBar = findViewById(R.id.accentBar);
         accentDivider = findViewById(R.id.accentDivider);
@@ -162,6 +172,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         layoutMessages = findViewById(R.id.layoutMessages);
         layoutTabPanel = findViewById(R.id.layoutTabPanel);
         etInput = findViewById(R.id.etInput);
+
+        if (btnSessionList != null) btnSessionList.setOnClickListener(v -> showSessionManagerDialog());
+        if (tvSessionTitle != null) tvSessionTitle.setOnClickListener(v -> showSessionManagerDialog());
+        if (btnNewSession != null) btnNewSession.setOnClickListener(v -> createAndSwitchNewSession());
 
         ModelProfileManager.syncPrimaryFromPrefs(this);
         refreshModelSpinner();
@@ -222,7 +236,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnSettings.setOnClickListener(v -> showSettingsDialog());
         btnSend.setOnClickListener(v -> submitInputFromWorkbench());
 
-        addWelcomeCard();
+        CommandCoordinator.reloadActiveSessionIntoMemory(this);
+        renderActiveHarnessTimeline();
         handleIncomingTabIntent(getIntent());
     }
 
@@ -249,6 +264,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         PrivilegeExecutor.ensureUserServiceAsync();
         LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
         updateModeButton();
+        HarnessSessionStore.SessionMeta latest = HarnessSessionStore.ensureActiveSession(this);
+        if (!latest.id.equals(lastRenderedSessionId)
+                || latest.updatedAt != lastRenderedUpdatedAt
+                || latest.messageCount != lastRenderedMsgCount
+                || !Objects.equals(latest.status, lastRenderedStatus)) {
+            CommandCoordinator.reloadActiveSessionIntoMemory(this);
+            renderActiveHarnessTimeline();
+        }
         if (!"chat".equals(activeTab)) {
             renderActiveTabPanel();
         }
@@ -295,10 +318,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         activeTab = tabId;
         rebuildTabStrip();
         if ("chat".equals(tabId)) {
+            if (harnessSessionBar != null) harnessSessionBar.setVisibility(View.VISIBLE);
             layoutTabPanel.setVisibility(View.GONE);
             layoutMessages.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.VISIBLE);
         } else {
+            if (harnessSessionBar != null) harnessSessionBar.setVisibility(View.GONE);
             layoutMessages.setVisibility(View.GONE);
             layoutTabPanel.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.GONE);
@@ -1052,6 +1077,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     private void addWelcomeCard() {
         LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        card.setTag("welcome_card");
         TextView title = new TextView(this);
         title.setText("ShellMind v2.6 · 你的免 Root 安卓随身 AI 助手");
         title.setTextColor(Color.parseColor("#F3F4F6"));
@@ -1316,35 +1342,67 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     public void onUserTurn(String text) {
         runOnUiThread(() -> {
             if (!"chat".equals(activeTab)) switchTab("chat");
+            removeWelcomeCardIfPresent();
             addBubble("你", text, true);
+            syncSessionBarFromDiskQuietly();
         });
     }
 
     @Override
     public void onFastReflexHit(FastNluEngine.FastResult result) {
         recordAudit(true, "本地秒执行", result.badge, "已自动备份操作前状态", result.summary);
-        runOnUiThread(() -> addBubble("⚡ 本地秒执行", "**" + result.badge + "**\n" + result.summary, false));
+        runOnUiThread(() -> {
+            addBubble("⚡ 本地秒执行", "**" + result.badge + "**\n" + result.summary, false);
+            syncSessionBarFromDiskQuietly();
+        });
     }
 
     @Override
     public void onSystemNote(String note) {
-        runOnUiThread(() -> addSystemNote(note));
+        runOnUiThread(() -> {
+            addSystemNote(note);
+            syncSessionBarFromDiskQuietly();
+        });
     }
 
     @Override
     public void onThought(String thought) {
-        runOnUiThread(() -> addThoughtCard(thought));
+        runOnUiThread(() -> {
+            addThoughtCard(thought);
+            syncSessionBarFromDiskQuietly();
+        });
     }
 
     @Override
     public void onAssistantMessage(String markdown, String modelTag) {
-        runOnUiThread(() -> addBubble("ShellMind · " + modelTag, markdown, false));
+        runOnUiThread(() -> {
+            addBubble("ShellMind · " + modelTag, markdown, false);
+            syncSessionBarFromDiskQuietly();
+        });
     }
 
     @Override
     public void onToolAudit(boolean approved, String title, String detail) {
         recordAudit(approved, title, title, "", detail);
-        runOnUiThread(() -> addCmdResultCard(approved, title, detail));
+        runOnUiThread(() -> {
+            addCmdResultCard(approved, title, detail);
+            syncSessionBarFromDiskQuietly();
+        });
+    }
+
+    @Override
+    public void onCheckpoint(String pkg, String reason, String resumePrompt) {
+        runOnUiThread(() -> {
+            if (!"chat".equals(activeTab)) switchTab("chat");
+            try {
+                JSONObject cp = new JSONObject()
+                        .put("pkg", pkg != null ? pkg : "")
+                        .put("reason", reason != null ? reason : "")
+                        .put("resumePrompt", resumePrompt != null ? resumePrompt : "");
+                addCheckpointCard(cp, true);
+            } catch (Throwable ignored) {}
+            syncSessionBarFromDiskQuietly();
+        });
     }
 
     @Override
@@ -1370,6 +1428,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         this.busy = isBusy;
         runOnUiThread(() -> {
             btnSend.setText(isBusy ? "插话" : "执行");
+            syncSessionBarFromDiskQuietly();
         });
     }
 
@@ -1580,6 +1639,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         rootContainer.setBackgroundColor(bgColor);
         topBar.setBackgroundColor(surfaceColor);
         tabScroll.setBackgroundColor(surfaceColor);
+        if (harnessSessionBar != null) harnessSessionBar.setBackgroundColor(surfaceColor);
         bottomBar.setBackgroundColor(surfaceColor);
         accentBar.setBackgroundColor(accentColor);
         accentDivider.setBackgroundColor(accentColor);
@@ -1715,8 +1775,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     addSystemNote("✨ 设置与主题（" + theme.name + "）已实时生效。");
                 })
                 .setNeutralButton("清空会话记忆缓存", (d, w) -> {
-                    CommandCoordinator.clearSessionHistory();
-                    Toast.makeText(this, "已重置当前对话上下文与冻结前缀快照", Toast.LENGTH_SHORT).show();
+                    CommandCoordinator.clearSessionHistory(this);
+                    renderActiveHarnessTimeline();
+                    Toast.makeText(this, "已重置当前会话上下文与时间轴", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1809,7 +1870,296 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         return result.get();
     }
 
+    // ==================== Harness 会话栏与时间轴持久化恢复 ====================
+
+    private void removeWelcomeCardIfPresent() {
+        if (layoutMessages == null) return;
+        for (int i = layoutMessages.getChildCount() - 1; i >= 0; i--) {
+            View child = layoutMessages.getChildAt(i);
+            if ("welcome_card".equals(child.getTag())) {
+                layoutMessages.removeViewAt(i);
+            }
+        }
+    }
+
+    private void runCommandWithCurrentContext(String prompt) {
+        if (prompt == null || prompt.trim().isEmpty()) return;
+        if (!"chat".equals(activeTab)) switchTab("chat");
+        CommandCoordinator.dispatchAsync(this, prompt.trim(), false);
+    }
+
+    private void updateHarnessSessionBar(HarnessSessionStore.SessionMeta meta) {
+        if (meta == null) return;
+        if (tvSessionTitle != null) {
+            String badge;
+            if (HarnessSessionStore.STATUS_RUNNING.equals(meta.status)) {
+                badge = "🟢 运行中";
+            } else if (HarnessSessionStore.STATUS_WAITING_HUMAN.equals(meta.status)) {
+                badge = "⏸ 待接手";
+            } else {
+                badge = meta.messageCount + "条";
+            }
+            tvSessionTitle.setText(meta.title + " · " + badge);
+            if (HarnessSessionStore.STATUS_WAITING_HUMAN.equals(meta.status)) {
+                tvSessionTitle.setTextColor(Color.parseColor("#FBBF24"));
+            } else if (HarnessSessionStore.STATUS_RUNNING.equals(meta.status)) {
+                tvSessionTitle.setTextColor(Color.parseColor("#4ADE80"));
+            } else {
+                tvSessionTitle.setTextColor(Color.parseColor("#CBD5E1"));
+            }
+        }
+        lastRenderedSessionId = meta.id;
+        lastRenderedUpdatedAt = meta.updatedAt;
+        lastRenderedMsgCount = meta.messageCount;
+        lastRenderedStatus = meta.status;
+    }
+
+    private void syncSessionBarFromDiskQuietly() {
+        HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(this);
+        updateHarnessSessionBar(meta);
+    }
+
+    private void renderActiveHarnessTimeline() {
+        HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(this);
+        updateHarnessSessionBar(meta);
+        if (layoutMessages == null) return;
+        layoutMessages.removeAllViews();
+
+        List<HarnessSessionStore.TimelineEvent> events = HarnessSessionStore.loadTimelineEvents(this, meta.id);
+        if (events.isEmpty()) {
+            addWelcomeCard();
+            return;
+        }
+        for (HarnessSessionStore.TimelineEvent ev : events) {
+            String t = ev.type != null ? ev.type : HarnessSessionStore.TYPE_SYSTEM;
+            if (HarnessSessionStore.TYPE_USER.equals(t)) {
+                String speaker = (ev.title != null && !ev.title.isEmpty()) ? ev.title : "你";
+                addBubble(speaker, ev.body, true, false);
+            } else if (HarnessSessionStore.TYPE_THOUGHT.equals(t)) {
+                addThoughtCard(ev.body, false);
+            } else if (HarnessSessionStore.TYPE_TOOL.equals(t)) {
+                addCmdResultCard(ev.ok, ev.title, ev.body, false);
+            } else if (HarnessSessionStore.TYPE_FAST_REFLEX.equals(t)) {
+                String speaker = (ev.title != null && !ev.title.isEmpty()) ? ev.title : "⚡ 本地秒执行";
+                addBubble(speaker, ev.body, false, false);
+            } else if (HarnessSessionStore.TYPE_ASSISTANT.equals(t)) {
+                String speaker = (ev.title != null && !ev.title.isEmpty()) ? ev.title : "ShellMind";
+                addBubble(speaker, ev.body, false, false);
+            } else if (HarnessSessionStore.TYPE_CHECKPOINT.equals(t)) {
+                JSONObject cp = ev.checkpoint;
+                if (cp == null) {
+                    cp = new JSONObject();
+                    try {
+                        cp.put("reason", ev.body);
+                        cp.put("resumePrompt", "我已在小窗处理完登录/验证，请继续刚才的后台任务");
+                    } catch (Throwable ignored) {}
+                }
+                addCheckpointCard(cp, false);
+            } else {
+                addSystemNote(ev.body, false);
+            }
+        }
+        scrollToBottom();
+    }
+
+    private void createAndSwitchNewSession() {
+        if (CommandCoordinator.isAgentLoopRunning()) {
+            Toast.makeText(this, "⏳ 当前有任务正在执行，请先等待完成或点 [⏹ 急停]", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        HarnessSessionStore.createNewSession(this, null);
+        CommandCoordinator.reloadActiveSessionIntoMemory(this);
+        if (!"chat".equals(activeTab)) switchTab("chat");
+        renderActiveHarnessTimeline();
+        Toast.makeText(this, "已新建独立会话", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showSessionManagerDialog() {
+        HarnessSessionStore.SessionMeta active = HarnessSessionStore.ensureActiveSession(this);
+        List<HarnessSessionStore.SessionMeta> sessions = HarnessSessionStore.listSessions(this);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        root.setBackgroundColor(ThemeManager.parseColorSafe(theme.surface, Color.parseColor("#11131A")));
+        sv.addView(root);
+
+        TextView sub = new TextView(this);
+        sub.setText("当前会话：" + active.title + "（" + active.messageCount + " 条事件）");
+        sub.setTextColor(Color.parseColor("#94A3B8"));
+        sub.setTextSize(12f);
+        sub.setPadding(0, 0, 0, dp(8));
+        root.addView(sub);
+
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setPadding(0, 0, 0, dp(10));
+
+        Button btnRename = makeActionBtn("✏ 重命名", "#1E293B", "#E2E8F0");
+        Button btnCompact = makeActionBtn("🗜 压缩 (/compact)", "#162A3A", "#38BDF8");
+        Button btnDelete = makeActionBtn("🗑 删除当前", "#2D1820", "#F87171");
+
+        LinearLayout.LayoutParams q1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        q1.setMarginEnd(dp(6));
+        LinearLayout.LayoutParams q2 = new LinearLayout.LayoutParams(0, dp(34), 1.25f);
+        q2.setMarginEnd(dp(6));
+        LinearLayout.LayoutParams q3 = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        btnRename.setLayoutParams(q1);
+        btnCompact.setLayoutParams(q2);
+        btnDelete.setLayoutParams(q3);
+        btnRename.setTextSize(11.5f);
+        btnCompact.setTextSize(11.5f);
+        btnDelete.setTextSize(11.5f);
+
+        quickRow.addView(btnRename);
+        quickRow.addView(btnCompact);
+        quickRow.addView(btnDelete);
+        root.addView(quickRow);
+
+        final AlertDialog[] dlgHolder = new AlertDialog[1];
+
+        btnRename.setOnClickListener(v -> {
+            if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+            EditText etName = makeStyledEdit(active.title, "输入新会话标题", false);
+            new AlertDialog.Builder(this)
+                    .setTitle("重命名当前会话")
+                    .setView(etName)
+                    .setPositiveButton("保存", (d, w) -> {
+                        String nt = etName.getText().toString().trim();
+                        if (!nt.isEmpty()) {
+                            HarnessSessionStore.renameSession(this, active.id, nt);
+                            syncSessionBarFromDiskQuietly();
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
+
+        btnCompact.setOnClickListener(v -> {
+            if (CommandCoordinator.isAgentLoopRunning()) {
+                Toast.makeText(this, "⏳ 任务执行中，请稍后再压缩上下文", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            int removed = HarnessSessionStore.compactLlmHistory(this, active.id, 8);
+            CommandCoordinator.reloadActiveSessionIntoMemory(this);
+            renderActiveHarnessTimeline();
+            if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+            Toast.makeText(this,
+                    removed > 0 ? "已压缩上下文（清理 " + removed + " 条旧消息）" : "当前上下文已足够精简",
+                    Toast.LENGTH_SHORT).show();
+        });
+
+        btnDelete.setOnClickListener(v -> {
+            if (CommandCoordinator.isAgentLoopRunning()) {
+                Toast.makeText(this, "⏳ 任务执行中，请先停止再删除会话", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            HarnessSessionStore.deleteSession(this, active.id);
+            CommandCoordinator.reloadActiveSessionIntoMemory(this);
+            renderActiveHarnessTimeline();
+            if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+            Toast.makeText(this, "已删除会话并切换到最近会话", Toast.LENGTH_SHORT).show();
+        });
+
+        TextView listHeader = new TextView(this);
+        listHeader.setText("全部会话（点击切换）：");
+        listHeader.setTextColor(Color.parseColor("#CBD5E1"));
+        listHeader.setTextSize(12f);
+        listHeader.setTypeface(null, Typeface.BOLD);
+        listHeader.setPadding(0, dp(2), 0, dp(6));
+        root.addView(listHeader);
+
+        for (HarnessSessionStore.SessionMeta s : sessions) {
+            boolean isCur = s.id.equals(active.id);
+            String stLabel;
+            if (HarnessSessionStore.STATUS_RUNNING.equals(s.status)) {
+                stLabel = "🟢 运行中";
+            } else if (HarnessSessionStore.STATUS_WAITING_HUMAN.equals(s.status)) {
+                stLabel = "⏸ 待接手";
+            } else {
+                stLabel = "空闲";
+            }
+
+            LinearLayout row = makeCard(
+                    isCur ? "#1B2436" : "#151822",
+                    isCur ? theme.accent : "#282C3A",
+                    10);
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText((isCur ? "▶ " : "") + s.title);
+            tvTitle.setTextColor(Color.parseColor(isCur ? "#FFFFFF" : "#E2E8F0"));
+            tvTitle.setTextSize(13f);
+            tvTitle.setTypeface(null, Typeface.BOLD);
+            row.addView(tvTitle);
+
+            TextView tvMeta = new TextView(this);
+            tvMeta.setText(s.messageCount + " 条事件 · " + stLabel);
+            tvMeta.setTextColor(Color.parseColor("#94A3B8"));
+            tvMeta.setTextSize(11.5f);
+            tvMeta.setPadding(0, dp(2), 0, 0);
+            row.addView(tvMeta);
+
+            row.setOnClickListener(v -> {
+                if (!isCur && CommandCoordinator.isAgentLoopRunning()) {
+                    Toast.makeText(this, "⏳ 当前有任务正在执行，请先等待完成或点 [⏹ 急停]", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                HarnessSessionStore.switchSession(this, s.id);
+                CommandCoordinator.reloadActiveSessionIntoMemory(this);
+                if (!"chat".equals(activeTab)) switchTab("chat");
+                renderActiveHarnessTimeline();
+                if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+            });
+            root.addView(row);
+        }
+
+        dlgHolder[0] = new AlertDialog.Builder(this)
+                .setTitle("☰ Harness 多会话管理")
+                .setView(sv)
+                .setPositiveButton("＋ 新建会话", (d, w) -> createAndSwitchNewSession())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void addCheckpointCard(JSONObject cp, boolean scroll) {
+        String pkg = cp != null ? cp.optString("pkg", "").trim() : "";
+        String reason = cp != null ? cp.optString("reason", "").trim() : "";
+        if (reason.isEmpty()) reason = "遇到登录、验证或最终确认界面，请顺手处理后点下方按钮继续";
+        String resumePrompt = cp != null ? cp.optString("resumePrompt", "").trim() : "";
+        if (resumePrompt.isEmpty()) resumePrompt = "我已在小窗处理完登录/验证，请继续刚才的后台任务";
+
+        LinearLayout card = makeCard("#1A1710", "#F59E0B", theme.cornerRadiusDp);
+        TextView header = new TextView(this);
+        header.setText("⏸ 待人工接手（Checkpoint）" + (!pkg.isEmpty() ? " · " + pkg : ""));
+        header.setTextColor(Color.parseColor("#FBBF24"));
+        header.setTextSize(12.5f);
+        header.setTypeface(null, Typeface.BOLD);
+        card.addView(header);
+
+        TextView body = new TextView(this);
+        body.setText(reason);
+        body.setTextColor(Color.parseColor("#E2E8F0"));
+        body.setTextSize(12.5f);
+        body.setPadding(0, dp(5), 0, dp(8));
+        card.addView(body);
+
+        final String finalPrompt = resumePrompt;
+        Button btnResume = makeActionBtn("▶ 我处理完了，继续执行", "#F59E0B", "#0B0F19");
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(38));
+        btnResume.setLayoutParams(lp);
+        btnResume.setOnClickListener(v -> runCommandWithCurrentContext(finalPrompt));
+        card.addView(btnResume);
+
+        layoutMessages.addView(card);
+        if (scroll) scrollToBottom();
+    }
+
     private void addThoughtCard(String thought) {
+        addThoughtCard(thought, true);
+    }
+
+    private void addThoughtCard(String thought, boolean scroll) {
         LinearLayout card = makeCard("#12151E", theme.border, Math.max(8, theme.cornerRadiusDp - 2));
         TextView header = new TextView(this);
         header.setText("💡 思考过程（点击展开 / 折叠）");
@@ -1828,10 +2178,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         card.addView(header);
         card.addView(bodyBox);
         layoutMessages.addView(card);
-        scrollToBottom();
+        if (scroll) scrollToBottom();
     }
 
     private void addCmdResultCard(boolean approved, String cmd, String output) {
+        addCmdResultCard(approved, cmd, output, true);
+    }
+
+    private void addCmdResultCard(boolean approved, String cmd, String output, boolean scroll) {
         LinearLayout card = makeCard("#11141C", approved ? "#1F3B2C" : "#3F1D24", Math.max(8, theme.cornerRadiusDp - 2));
         TextView header = new TextView(this);
         header.setText((approved ? "✅ 已执行：" : "❌ 已拦截：") + cmd);
@@ -1853,10 +2207,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         card.addView(header);
         card.addView(body);
         layoutMessages.addView(card);
-        scrollToBottom();
+        if (scroll) scrollToBottom();
     }
 
     private void addBubble(String sender, String text, boolean isUser) {
+        addBubble(sender, text, isUser, true);
+    }
+
+    private void addBubble(String sender, String text, boolean isUser, boolean scroll) {
         LinearLayout card = makeCard(isUser ? theme.userCard : theme.card,
                 isUser ? theme.accent : theme.border, theme.cornerRadiusDp);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
@@ -1879,17 +2237,21 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         card.addView(mdBox);
 
         layoutMessages.addView(card);
-        scrollToBottom();
+        if (scroll) scrollToBottom();
     }
 
     private TextView addSystemNote(String text) {
+        return addSystemNote(text, true);
+    }
+
+    private TextView addSystemNote(String text, boolean scroll) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.parseColor("#8B92A5"));
         tv.setTextSize(12f);
         tv.setPadding(dp(4), dp(5), dp(4), dp(5));
         layoutMessages.addView(tv);
-        scrollToBottom();
+        if (scroll) scrollToBottom();
         return tv;
     }
 

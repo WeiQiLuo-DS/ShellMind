@@ -41,6 +41,7 @@ public class ShellUserService extends IShellService.Stub {
     private HandlerThread bgThread;
     private Handler bgHandler;
     private volatile int bgDisplayId = -1;
+    private volatile boolean bgDisplayPublic = false;
     private int bgWidth = 720;
     private int bgHeight = 1600;
     private volatile byte[] latestJpegBytes;
@@ -64,13 +65,32 @@ public class ShellUserService extends IShellService.Stub {
         return runLocalProcess(new String[]{"/system/bin/sh", "-c", cmd}, timeoutSec > 0 ? timeoutSec : 45);
     }
 
+    /**
+     * Ordered VirtualDisplay flag tiers: try PUBLIC virtual display modes first (including
+     * clean AOSP public tiers without restricted/trusted flags) before falling back to PRIVATE.
+     */
+    static int[] getVirtualDisplayFlagTiers() {
+        return new int[]{
+                1 | 8 | 64 | 128 | 256 | 1024, // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | ROTATES | DESTROY_ON_REMOVAL | TRUSTED
+                1 | 8 | 64 | 256,              // PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_ON_REMOVAL
+                1 | 8 | 256,                   // PUBLIC | OWN_CONTENT_ONLY | DESTROY_ON_REMOVAL
+                1 | 8,                         // PUBLIC | OWN_CONTENT_ONLY
+                1,                             // VIRTUAL_DISPLAY_FLAG_PUBLIC
+                8 | 256                        // private last-resort fallback
+        };
+    }
+
+    public boolean isBgDisplayPublic() {
+        return bgDisplay != null && bgDisplayId > 0 && bgDisplayPublic;
+    }
+
     @Override
     public int ensureBgDisplay(int width, int height, int dpi) {
         synchronized (bgLock) {
             int reqW = width > 240 ? Math.min(1440, width) : 720;
             int reqH = height > 320 ? Math.min(3200, height) : 1600;
             int reqDpi = dpi >= 120 ? Math.min(640, dpi) : 320;
-            if (bgDisplay != null && bgDisplayId > 0 && reqW == bgWidth && reqH == bgHeight) {
+            if (bgDisplay != null && bgDisplayId > 0 && reqW == bgWidth && reqH == bgHeight && bgDisplayPublic) {
                 return bgDisplayId;
             }
             releaseBgDisplay();
@@ -114,11 +134,7 @@ public class ShellUserService extends IShellService.Stub {
                 }, bgHandler);
 
                 Surface surface = bgReader.getSurface();
-                int[] flagTiers = {
-                        1 | 8 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 8192 | 16384,
-                        1 | 8 | 64 | 128 | 256,
-                        8 | 256
-                };
+                int[] flagTiers = getVirtualDisplayFlagTiers();
 
                 StringBuilder errs = new StringBuilder();
                 for (int t = 0; t < flagTiers.length; t++) {
@@ -131,7 +147,11 @@ public class ShellUserService extends IShellService.Stub {
                         Display d = bgDisplay.getDisplay();
                         bgDisplayId = d != null ? d.getDisplayId() : -1;
                         if (bgDisplayId > 0) {
-                            bgDiag = "ok tier=" + (t + 1) + " flags=" + flags + " id=" + bgDisplayId;
+                            int dispFlags = d.getFlags();
+                            boolean isPub = (dispFlags & Display.FLAG_PRIVATE) == 0;
+                            bgDisplayPublic = isPub;
+                            bgDiag = "ok tier=" + (t + 1) + " flags=" + flags + " id=" + bgDisplayId
+                                    + " public=" + isPub + " dispFlags=" + dispFlags;
                             return bgDisplayId;
                         }
                         try { bgDisplay.release(); } catch (Throwable ignored) {}
@@ -199,6 +219,7 @@ public class ShellUserService extends IShellService.Stub {
     public void releaseBgDisplay() {
         synchronized (bgLock) {
             bgDisplayId = -1;
+            bgDisplayPublic = false;
             latestJpegBytes = null;
             if (bgDisplay != null) {
                 try { bgDisplay.release(); } catch (Throwable ignored) {}
