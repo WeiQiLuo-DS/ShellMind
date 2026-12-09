@@ -1,6 +1,11 @@
 package io.github.shellmind;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 
 import org.json.JSONArray;
@@ -44,8 +49,16 @@ public class LubanRemoteClient {
 
     private static final int DEFAULT_PORT = 8952;
     private static volatile long lastSeq = 0;
+    private static volatile Context sAppContext;
     private static final AtomicBoolean workerLoopStarted = new AtomicBoolean(false);
     private static final Pattern IPV4_PATTERN = Pattern.compile("\\b((?:\\d{1,3}\\.){3}\\d{1,3})\\b");
+
+    private static void captureAppContext(Context ctx) {
+        if (ctx != null) {
+            Context app = ctx.getApplicationContext();
+            sAppContext = (app != null) ? app : ctx;
+        }
+    }
 
     public static class ProbeStatus {
         public final boolean reachable;
@@ -120,6 +133,78 @@ public class LubanRemoteClient {
         return false;
     }
 
+    private static Integer parseIpv4Int(String ip) {
+        if (ip == null) return null;
+        String trimmed = ip.trim();
+        String[] parts = trimmed.split("\\.", -1);
+        if (parts.length != 4) return null;
+        int acc = 0;
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3) return null;
+            for (int i = 0; i < p.length(); i++) {
+                char ch = p.charAt(i);
+                if (ch < '0' || ch > '9') return null;
+            }
+            int v;
+            try {
+                v = Integer.parseInt(p);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+            if (v < 0 || v > 255) return null;
+            acc = (acc << 8) | (v & 0xFF);
+        }
+        return acc;
+    }
+
+    static boolean ipv4InCidr(String targetIp, String ifaceIp, int prefixLen) {
+        if (prefixLen < 1 || prefixLen > 32) return false;
+        Integer a = parseIpv4Int(targetIp);
+        Integer b = parseIpv4Int(ifaceIp);
+        if (a == null || b == null) return false;
+        int mask = (prefixLen == 32) ? -1 : (~0 << (32 - prefixLen));
+        return (a & mask) == (b & mask);
+    }
+
+    private static HttpURLConnection openLanAwareConnection(URL url) throws Exception {
+        String host = url != null ? url.getHost() : null;
+        Context app = sAppContext;
+        if (app != null && host != null && !host.startsWith("127.") && parseIpv4Int(host) != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network[] networks = cm.getAllNetworks();
+                    if (networks != null) {
+                        for (Network net : networks) {
+                            if (net == null) continue;
+                            NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                            if (nc == null || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                                continue;
+                            }
+                            boolean isPhysicalLan = nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                    || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                                    || nc.hasTransport(NetworkCapabilities.TRANSPORT_USB);
+                            if (!isPhysicalLan) continue;
+
+                            LinkProperties lp = cm.getLinkProperties(net);
+                            if (lp == null) continue;
+                            List<LinkAddress> linkAddrs = lp.getLinkAddresses();
+                            if (linkAddrs == null) continue;
+                            for (LinkAddress la : linkAddrs) {
+                                if (la == null || !(la.getAddress() instanceof Inet4Address)) continue;
+                                String ifaceIp = la.getAddress().getHostAddress();
+                                if (ipv4InCidr(host, ifaceIp, la.getPrefixLength())) {
+                                    return (HttpURLConnection) net.openConnection(url);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return (HttpURLConnection) url.openConnection();
+    }
+
     static List<String> parseNeighborIpsFromArpAndIpNeigh(String procArpText, String ipNeighText) {
         Set<String> ips = new LinkedHashSet<>();
         for (String src : new String[]{procArpText, ipNeighText}) {
@@ -172,6 +257,7 @@ public class LubanRemoteClient {
 
     public static String discoverDesktopLubanUrl(Context ctx) {
         if (ctx == null) return "未找到有效上下文";
+        captureAppContext(ctx);
         Set<String> candidateBases = new LinkedHashSet<>();
         Set<String> explicitSavedBases = new LinkedHashSet<>();
         String saved = trimSlash(ConfigManager.getLubanUrl(ctx));
@@ -282,7 +368,7 @@ public class LubanRemoteClient {
             if (!allowAnyExplicitUrl && !isLocalOrVirtualLanHost(host)) {
                 return -1;
             }
-            conn = (HttpURLConnection) u.openConnection();
+            conn = openLanAwareConnection(u);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(320);
             conn.setReadTimeout(450);
@@ -347,6 +433,7 @@ public class LubanRemoteClient {
     }
 
     public static ProbeStatus probeAndFetchState(Context ctx, boolean resetSeq) {
+        captureAppContext(ctx);
         if (!ConfigManager.isPartEnabled(ctx, "luban-remote")) {
             return new ProbeStatus(false, false, 0, "桌面鲁班远控开关已关闭", null);
         }
@@ -363,7 +450,7 @@ public class LubanRemoteClient {
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(urlSb.toString()).openConnection();
+            conn = openLanAwareConnection(new URL(urlSb.toString()));
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(1500);
             conn.setReadTimeout(3500);
@@ -402,6 +489,7 @@ public class LubanRemoteClient {
     }
 
     public static String sendRemoteCommand(Context ctx, String command, String idempotencyKey) {
+        captureAppContext(ctx);
         DelegateResult res = sendContractCommandInternal(ctx, command, "life", "auto", false, false, idempotencyKey);
         return res.replyMarkdown;
     }
@@ -411,6 +499,7 @@ public class LubanRemoteClient {
     }
 
     public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
+        captureAppContext(ctx);
         String tier = inferRequestedTier(prompt, escalateToMainBrain);
         return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, false, null);
     }
@@ -468,7 +557,7 @@ public class LubanRemoteClient {
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(urlSb.toString()).openConnection();
+            conn = openLanAwareConnection(new URL(urlSb.toString()));
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(2200);
             conn.setReadTimeout(12000);
@@ -511,6 +600,7 @@ public class LubanRemoteClient {
     }
 
     public static void startOrEnsureMobileWorkerLoop(Context ctx) {
+        captureAppContext(ctx);
         if (ctx == null || !ConfigManager.isPartEnabled(ctx, "luban-remote")) return;
         String token = ConfigManager.getLubanToken(ctx);
         if (token.isEmpty()) return;
@@ -576,7 +666,7 @@ public class LubanRemoteClient {
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(base + "/remote/mobile/poll").openConnection();
+            conn = openLanAwareConnection(new URL(base + "/remote/mobile/poll"));
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(15000);
@@ -625,7 +715,7 @@ public class LubanRemoteClient {
     private static void postMobileResult(String base, String token, JSONObject resultPayload) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(base + "/remote/mobile/result").openConnection();
+            conn = openLanAwareConnection(new URL(base + "/remote/mobile/result"));
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(6000);
@@ -647,6 +737,143 @@ public class LubanRemoteClient {
         String cmd = "/decide " + questionId + " " + oneBasedOptionIndex;
         String idem = "q:" + questionId + ":" + oneBasedOptionIndex;
         return sendRemoteCommand(ctx, cmd, idem);
+    }
+
+    public static JSONObject sendRoleDialogue(
+            Context ctx,
+            String target,
+            String message,
+            String ticketId,
+            boolean urgent
+    ) {
+        captureAppContext(ctx);
+        JSONObject err = new JSONObject();
+        if (ctx == null) {
+            try {
+                err.put("ok", false).put("httpCode", -1).put("error", "missing_context");
+            } catch (Throwable ignored) {}
+            return err;
+        }
+        String msg = message != null ? message.trim() : "";
+        if (msg.isEmpty()) {
+            try {
+                err.put("ok", false).put("httpCode", -1).put("error", "empty_message");
+            } catch (Throwable ignored) {}
+            return err;
+        }
+        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String token = ConfigManager.getLubanToken(ctx);
+        HttpURLConnection conn = null;
+        try {
+            conn = openLanAwareConnection(new URL(base + "/dialogue"));
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout(8000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("x-workbench-remote", "1");
+            if (!token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+
+            JSONObject payload = new JSONObject();
+            payload.put("target", target != null ? target.trim() : "");
+            payload.put("message", msg);
+            if (ticketId != null && !ticketId.trim().isEmpty()) {
+                payload.put("ticketId", ticketId.trim());
+            }
+            payload.put("urgent", urgent);
+            payload.put("actor", "shellmind");
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            return parseDialogueResponse(conn);
+        } catch (Throwable e) {
+            try {
+                err.put("ok", false)
+                        .put("httpCode", -1)
+                        .put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            } catch (Throwable ignored) {}
+            return err;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static JSONObject fetchRoleDialogue(
+            Context ctx,
+            String target,
+            String ticketId,
+            int limit
+    ) {
+        captureAppContext(ctx);
+        JSONObject err = new JSONObject();
+        if (ctx == null) {
+            try {
+                err.put("ok", false).put("httpCode", -1).put("error", "missing_context");
+            } catch (Throwable ignored) {}
+            return err;
+        }
+        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String token = ConfigManager.getLubanToken(ctx);
+        int clampLimit = Math.max(1, Math.min(200, limit <= 0 ? 50 : limit));
+        StringBuilder urlSb = new StringBuilder(base).append("/dialogue?limit=").append(clampLimit);
+        if (target != null && !target.trim().isEmpty()) {
+            urlSb.append("&target=").append(Uri.encode(target.trim()));
+        }
+        if (ticketId != null && !ticketId.trim().isEmpty()) {
+            urlSb.append("&ticketId=").append(Uri.encode(ticketId.trim()));
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            conn = openLanAwareConnection(new URL(urlSb.toString()));
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(6000);
+            if (!token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            return parseDialogueResponse(conn);
+        } catch (Throwable e) {
+            try {
+                err.put("ok", false)
+                        .put("httpCode", -1)
+                        .put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            } catch (Throwable ignored) {}
+            return err;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static JSONObject parseDialogueResponse(HttpURLConnection conn) throws Exception {
+        int code = conn.getResponseCode();
+        boolean isSuccess = code >= 200 && code < 300;
+        String body = readStream(isSuccess ? conn.getInputStream() : conn.getErrorStream());
+        JSONObject out = null;
+        if (!body.isEmpty()) {
+            try {
+                out = new JSONObject(body);
+            } catch (Throwable ignored) {}
+        }
+        if (out == null) {
+            out = new JSONObject();
+            if (!body.isEmpty()) {
+                out.put(isSuccess ? "body" : "error", body);
+            }
+        }
+        if (!out.has("ok")) {
+            out.put("ok", isSuccess);
+        } else if (!isSuccess) {
+            out.put("ok", false);
+        }
+        out.put("httpCode", code);
+        if (!isSuccess && !out.has("error")) {
+            out.put("error", body.isEmpty() ? ("HTTP " + code) : body);
+        }
+        return out;
     }
 
     private static JSONObject extractOpenQuestion(JSONObject state) {

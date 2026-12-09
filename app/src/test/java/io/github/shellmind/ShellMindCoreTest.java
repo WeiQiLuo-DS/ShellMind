@@ -569,6 +569,14 @@ public class ShellMindCoreTest {
         }
     }
 
+    @Test
+    public void lanCidrMatchingBypassesPhoneVpnOnlyForPhysicalSubnet() {
+        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.1.188", "192.168.1.189", 24));
+        assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.1.189", 24));
+        assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.1.189", 24));
+        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.70.22", "192.168.70.242", 24));
+    }
+
     private static HarnessSessionStore.SessionMeta findSessionById(
             List<HarnessSessionStore.SessionMeta> list, String id) {
         for (HarnessSessionStore.SessionMeta m : list) {

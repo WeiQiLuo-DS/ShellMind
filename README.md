@@ -44,6 +44,14 @@
 
 ---
 
+## v2.8.2 更新了什么？
+
+- **手机 VPN 共存物理 Wi-Fi 直连绕过 (`LubanRemoteClient`)**：新增纯 Java IPv4 CIDR 匹配 (`ipv4InCidr`) 与 `ConnectivityManager` 物理局域网绑定 (`openLanAwareConnection`)；当手机开启全局 TUN VPN 但桌面端位于同物理 Wi-Fi / 有线 / USB 子网时，自动通过非 VPN 物理网卡 `Network.openConnection(url)` 直连，绕过 VPN 隧道黑洞，同时保留 `127.0.0.1` ADB 反向端口与跨网段虚拟局域网的默认回退路由；
+- **桌面鲁班 `/dialogue` 双向角色对话接口**：在 `LubanRemoteClient` 新增 `sendRoleDialogue`（`POST /dialogue`）与 `fetchRoleDialogue`（`GET /dialogue`），支持按 `target` 与 `ticketId` 进行手机端 ↔ `dsh-luban` 角色消息直连互通；
+- **Shizuku 宿主机上下文预热诊断日志**：在 `ShellUserService` 新增 `getContextInitStatus()`，并在 `StealthShizukuServer.main()` 启动预热后打印 `[sm_shz_hub] systemContext prewarm: ...` 便于现场排障确认。
+
+---
+
 ## v2.8.1 更新了什么？
 
 - **无感离屏副屏 `no_system_context` 根治修复**：在 `StealthShizukuServer` 主 `Looper` 启动阶段即刻预热系统上下文（`prewarmSystemContextOnMainLooper`），并在 Binder 工作线程未命中缓存时跨线程同步到主 `Looper` 初始化（附带 2000ms 超时保护与精简 `ContextWrapper(null)` 安全兜底），同时在 `bgDiag` 中透传真实初始化诊断信息，彻底消除部分机型出现的 `no_system_context` 建屏失败；

@@ -263,6 +263,19 @@ public class ShellUserService extends IShellService.Stub {
         }
     }
 
+    public static String getContextInitStatus() {
+        Context base = sCachedBaseContext;
+        if (base != null) {
+            try {
+                return "ok:" + base.getPackageName();
+            } catch (Throwable t) {
+                return "ok";
+            }
+        }
+        String diag = sContextInitDiag;
+        return (diag != null && !diag.isEmpty()) ? diag : "uninitialized";
+    }
+
     private static void initBaseContextDirect() {
         if (sCachedBaseContext != null) return;
         StringBuilder diag = new StringBuilder();
