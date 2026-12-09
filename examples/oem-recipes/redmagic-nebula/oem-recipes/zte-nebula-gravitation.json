@@ -1,0 +1,10 @@
+{
+  "_comment": "ShellMind 外部 OEM 配方示例（红魔 / 努比亚 / 中兴系）：跨沙箱图文文件中转",
+  "enabled": true,
+  "pkg": "com.zte.nebulagravitation",
+  "role": "sandbox_hub",
+  "name": "魔方空间站 (引力中转站)",
+  "capability": "跨沙箱图文文件中转摆渡",
+  "directEntry": "",
+  "privilegedEntry": ""
+}

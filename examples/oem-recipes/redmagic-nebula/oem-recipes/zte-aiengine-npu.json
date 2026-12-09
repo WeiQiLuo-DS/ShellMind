@@ -1,0 +1,10 @@
+{
+  "_comment": "ShellMind 外部 OEM 配方示例（红魔 / 努比亚 / 中兴系）：端侧 NPU 推理服务",
+  "enabled": true,
+  "pkg": "com.zte.aiengine",
+  "role": "npu_engine",
+  "name": "魔方/星云端侧 NPU 引擎",
+  "capability": "本地 NPU 端侧大模型推理底座",
+  "directEntry": "",
+  "privilegedEntry": ""
+}

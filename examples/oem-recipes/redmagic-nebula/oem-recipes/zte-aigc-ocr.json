@@ -1,0 +1,10 @@
+{
+  "_comment": "ShellMind 外部 OEM 配方示例（红魔 / 努比亚 / 中兴系）：系统级识屏",
+  "enabled": true,
+  "pkg": "com.zte.aigc",
+  "role": "screen_ocr",
+  "name": "魔方识屏 / 融合圈搜",
+  "capability": "底层免弹窗抓帧 OCR 识屏",
+  "directEntry": "",
+  "privilegedEntry": ""
+}

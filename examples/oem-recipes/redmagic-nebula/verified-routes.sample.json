@@ -1,0 +1,37 @@
+{
+  "_comment": "本文件展示 files/device-assets.json 中 verifiedRoutes 的结构示例。每条 settings 命令必须保持为不含 && / ; / | 的单条指令，以便由 SEED✓ 在进程内直写。",
+  "verifiedRoutes": {
+    "开启充电分离": {
+      "actionSpec": "settings put global charge_separation_switch 1",
+      "note": "开启旁路供电（充电分离）"
+    },
+    "关闭充电分离": {
+      "actionSpec": "settings put global charge_separation_switch 0",
+      "note": "恢复常规电池充电"
+    },
+    "刷新率144": {
+      "actionSpec": "settings put system refresh_rate_mode 144",
+      "note": "锁定 144Hz 高刷新率（视系统支持档位而定）"
+    },
+    "刷新率120": {
+      "actionSpec": "settings put system refresh_rate_mode 120",
+      "note": "锁定 120Hz 刷新率"
+    },
+    "自动刷新率": {
+      "actionSpec": "settings put system refresh_rate_mode 0",
+      "note": "恢复系统自适应刷新率"
+    },
+    "开启散热风扇": {
+      "actionSpec": "settings put system fan_state_of_mode 1",
+      "note": "开启机身主动散热风扇"
+    },
+    "关闭散热风扇": {
+      "actionSpec": "settings put system fan_state_of_mode 0",
+      "note": "关闭机身主动散热风扇"
+    },
+    "风扇设置": {
+      "actionSpec": "comp:cn.nubia.fan/cn.nubia.fan.components.GameFanSettingsActivity",
+      "note": "直达原厂风扇与灯效设置页"
+    }
+  }
+}

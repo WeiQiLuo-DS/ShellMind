@@ -61,6 +61,15 @@ adb shell appops set io.github.shellmind SYSTEM_ALERT_WINDOW allow
 
 ---
 
+## 社区机型适配配方（教具示例）
+
+核心 `app/` 源码保持 100% 厂商中立，所有品牌专属系统键值与厂商 AI 组件配方均通过外部 `files/oem-recipes/*.json` 或 `verifiedRoutes` 免重编扩展：
+
+- [**外部配方总览与通用探针教具**](examples/oem-recipes/README.md)（含各品牌通用 `settings list` diff 探测方法）
+- [**红魔 / 努比亚 / 中兴 Nebula AIOS 适配示例**](examples/oem-recipes/redmagic-nebula/README.md)（含 5 份 OEM AI 配方、充电分离 / 高刷 / 风扇开关参考及主题 JSON）
+
+---
+
 ## 隐私与安全声明
 
 - 本项目不包含任何硬编码密钥、服务器后台或统计 SDK。

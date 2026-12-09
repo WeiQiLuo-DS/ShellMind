@@ -1,0 +1,11 @@
+{
+  "name": "暗夜猩红",
+  "bg": "#08090C",
+  "surface": "#11131A",
+  "card": "#151822",
+  "userCard": "#261016",
+  "border": "#282C3A",
+  "accent": "#FF1E3C",
+  "cornerRadiusDp": 12,
+  "fontScale": 1.0
+}

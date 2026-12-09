@@ -1,0 +1,10 @@
+{
+  "_comment": "ShellMind 外部 OEM 配方示例（红魔 / 努比亚 / 中兴系）：放入应用私有目录 files/oem-recipes/ 后在资产卡页点击重扫即可自动合并",
+  "enabled": true,
+  "pkg": "com.zte.halo.app",
+  "role": "agent_gui",
+  "name": "魔方智能 / 星云 GUI Agent",
+  "capability": "原厂签名跨应用智能体与自动化脚本引擎",
+  "directEntry": "com.zte.halo.app/com.zte.halo.app.activities.ExternalInterfaceActivity",
+  "privilegedEntry": ""
+}
