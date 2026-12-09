@@ -1,9 +1,14 @@
 package io.github.shellmind;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -63,6 +68,85 @@ public class BgVirtualDisplayManager {
             return PrivilegeExecutor.Mode.SHIZUKU;
         }
         return PrivilegeExecutor.detectBestMode();
+    }
+
+    private static boolean isShellInputSuccess(String r) {
+        if (r == null) return false;
+        return !r.contains("失败") && !r.contains("Error")
+                && !r.contains("Exception") && !r.contains("SecurityException");
+    }
+
+    private static boolean pasteTextOnBgDisplayFallback(
+            Context app, PrivilegeExecutor.Mode mode, int displayId, String text
+    ) {
+        if (app == null || text == null) return false;
+        try {
+            final ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            ClipData oldClip = null;
+            try {
+                if (cm.hasPrimaryClip()) oldClip = cm.getPrimaryClip();
+            } catch (Throwable ignored) {}
+            final ClipData snapshot = oldClip;
+            cm.setPrimaryClip(ClipData.newPlainText("sm_bg_paste", text));
+            String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 279");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    if (snapshot != null) {
+                        cm.setPrimaryClip(snapshot);
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        cm.clearPrimaryClip();
+                    }
+                } catch (Throwable ignored) {}
+            }, 300);
+            return isShellInputSuccess(r);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int ensureBgDisplayWithAutoRevive(Context app, int w, int h, int dpi) {
+        ensureSecondaryDisplayResizeability(app);
+        int resolvedDisplayId = PrivilegeExecutor.isShizukuGranted()
+                ? PrivilegeExecutor.ensureBgDisplay(w, h, dpi)
+                : -1;
+        if (resolvedDisplayId <= 0) {
+            SelfAdbReviver.autoEnsureShizukuHub(app, false);
+            if (PrivilegeExecutor.isShizukuGranted()) {
+                PrivilegeExecutor.ensureUserServiceAsync();
+                try { Thread.sleep(350); } catch (InterruptedException ignored) {}
+            }
+            resolvedDisplayId = PrivilegeExecutor.ensureBgDisplay(w, h, dpi);
+        }
+        return resolvedDisplayId;
+    }
+
+    private static int autoBootBgDisplayForOp(Context app, JSONObject safeArgs, String pkg) throws Exception {
+        if (pkg == null || pkg.isEmpty() || !PrivilegeExecutor.isValidPackageOrComponent(pkg)) {
+            return -1;
+        }
+        int w = safeArgs.optInt("width", 720);
+        int h = safeArgs.optInt("height", 1600);
+        int dpi = safeArgs.optInt("dpi", 320);
+        int displayId = ensureBgDisplayWithAutoRevive(app, w, h, dpi);
+        if (displayId <= 0) {
+            return -1;
+        }
+        final PrivilegeExecutor.Mode mode = resolveBgExecMode();
+        final JSONObject recipe = AppRecipeVault.getRecipe(app, pkg);
+        final String uri = safeArgs.optString("uri", "").trim();
+        if (PrivilegeSeedManager.hasWriteSecureSettings(app)) {
+            PrivilegeSeedManager.withAccessibilityPulse(app, 2500, svc -> {
+                String lOut = launchOnBgDisplay(app, mode, displayId, pkg, uri, svc);
+                if (lOut != null && !lOut.contains("Error") && !lOut.contains("Exception")) {
+                    waitAndAutoCleanBgPage(svc, displayId, pkg, recipe, mode, 700);
+                }
+                return null;
+            });
+        } else {
+            launchOnBgDisplay(app, mode, displayId, pkg, uri, null);
+        }
+        return displayId;
     }
 
     private static void ensureSecondaryDisplayResizeability(Context app) {
@@ -391,11 +475,14 @@ public class BgVirtualDisplayManager {
                 int cx = ad.optInt("cx", -1);
                 int cy = ad.optInt("cy", -1);
                 if (cx >= 0 && cy >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, cx, cy)) {
-                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy);
-                    autoClicks++;
-                    Thread.sleep(450);
-                    snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
-                    if ("payment_blocked".equals(snap.optString("guardState"))) return snap;
+                    boolean tapped = svc.dispatchTapOnDisplay(displayId, cx, cy)
+                            || isShellInputSuccess(PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy));
+                    if (tapped) {
+                        autoClicks++;
+                        Thread.sleep(450);
+                        snap = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 65);
+                        if ("payment_blocked".equals(snap.optString("guardState"))) return snap;
+                    }
                 }
             }
         }
@@ -414,8 +501,8 @@ public class BgVirtualDisplayManager {
                     int cx = hitNode.optInt("cx", -1);
                     int cy = hitNode.optInt("cy", -1);
                     if (cx >= 0 && cy >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, cx, cy)) {
-                        PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy);
-                        clicked = true;
+                        clicked = svc.dispatchTapOnDisplay(displayId, cx, cy)
+                                || isShellInputSuccess(PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + cx + " " + cy));
                     }
                 }
                 if (clicked) {
@@ -573,16 +660,53 @@ public class BgVirtualDisplayManager {
                     synth.put(new JSONObject().put("op", "back"));
                 } else if ("enter".equals(keyAction)) {
                     synth.put(new JSONObject().put("op", "enter"));
-                } else if ("scroll_down".equals(keyAction)) {
+                } else if ("scroll_down".equals(keyAction) || "scroll_up".equals(keyAction)) {
+                    int bgW = PrivilegeExecutor.getBgDisplayWidth();
+                    int bgH = PrivilegeExecutor.getBgDisplayHeight();
+                    int defX = bgW / 2;
+                    int lowY = (int) Math.round(bgH * 0.75);
+                    int highY = (int) Math.round(bgH * 0.2625);
+                    boolean isUp = "scroll_up".equals(keyAction);
                     synth.put(new JSONObject().put("op", "swipe")
-                            .put("x1", 360).put("y1", 1200).put("x2", 360).put("y2", 420).put("ms", 350));
-                } else if ("scroll_up".equals(keyAction)) {
-                    synth.put(new JSONObject().put("op", "swipe")
-                            .put("x1", 360).put("y1", 420).put("x2", 360).put("y2", 1200).put("ms", 350));
+                            .put("x1", defX).put("y1", isUp ? highY : lowY)
+                            .put("x2", defX).put("y2", isUp ? lowY : highY)
+                            .put("ms", 350));
                 }
             }
         } catch (Throwable ignored) {}
         return synth;
+    }
+
+    /**
+     * 规范化单步后台副屏动作参数：统一 tap/click/click_xy 别名及 x/cx、y/cy 坐标字段。
+     */
+    static JSONObject normalizeActionStep(JSONObject rawStep) {
+        JSONObject out = new JSONObject();
+        if (rawStep == null) return out;
+        try {
+            java.util.Iterator<String> keys = rawStep.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out.put(k, rawStep.opt(k));
+            }
+            String rawActOp = rawStep.optString("op", "").trim().toLowerCase(Locale.ROOT);
+            String textOrTarget = rawStep.optString("target", rawStep.optString("text", ""));
+            String actOp = rawActOp;
+            if ("tap".equals(rawActOp) || "click_xy".equals(rawActOp)) {
+                actOp = "tap_xy";
+            } else if ("click".equals(rawActOp)) {
+                actOp = !textOrTarget.trim().isEmpty() ? "click_text" : "tap_xy";
+            }
+            out.put("op", actOp);
+            if (!textOrTarget.isEmpty() && !out.has("target")) {
+                out.put("target", textOrTarget);
+            }
+            int x = rawStep.has("x") ? rawStep.optInt("x", -1) : rawStep.optInt("cx", -1);
+            int y = rawStep.has("y") ? rawStep.optInt("y", -1) : rawStep.optInt("cy", -1);
+            if (x >= 0) out.put("x", x);
+            if (y >= 0) out.put("y", y);
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     public static JSONObject executeMobileOp(Context ctx, String rawOp, JSONObject args) {
@@ -610,23 +734,10 @@ public class BgVirtualDisplayManager {
                     return out;
                 }
 
-                ensureSecondaryDisplayResizeability(app);
-
                 int w = safeArgs.optInt("width", 720);
                 int h = safeArgs.optInt("height", 1600);
                 int dpi = safeArgs.optInt("dpi", 320);
-                int resolvedDisplayId = PrivilegeExecutor.isShizukuGranted()
-                        ? PrivilegeExecutor.ensureBgDisplay(w, h, dpi)
-                        : -1;
-                if (resolvedDisplayId <= 0) {
-                    SelfAdbReviver.autoEnsureShizukuHub(app, false);
-                    if (PrivilegeExecutor.isShizukuGranted()) {
-                        PrivilegeExecutor.ensureUserServiceAsync();
-                        try { Thread.sleep(350); } catch (InterruptedException ignored) {}
-                    }
-                    resolvedDisplayId = PrivilegeExecutor.ensureBgDisplay(w, h, dpi);
-                }
-                final int displayId = resolvedDisplayId;
+                final int displayId = ensureBgDisplayWithAutoRevive(app, w, h, dpi);
                 String bgDiag = PrivilegeExecutor.getBgDisplayDiag();
                 if (displayId <= 0) {
                     out.put("ok", false);
@@ -690,7 +801,9 @@ public class BgVirtualDisplayManager {
                                 int tx = trigger.optInt("cx", -1);
                                 int ty = trigger.optInt("cy", -1);
                                 if (tx >= 0 && ty >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, tx, ty)) {
-                                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    if (!svc.dispatchTapOnDisplay(displayId, tx, ty)) {
+                                        PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    }
                                     Thread.sleep(500);
                                 }
                             } else if (svc.clickNodeByTextOnDisplay(displayId, "搜索")) {
@@ -706,11 +819,16 @@ public class BgVirtualDisplayManager {
                                 int tx = trigger.optInt("cx", -1);
                                 int ty = trigger.optInt("cy", -1);
                                 if (tx >= 0 && ty >= 0) {
-                                    PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    if (!svc.dispatchTapOnDisplay(displayId, tx, ty)) {
+                                        PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + tx + " " + ty);
+                                    }
                                     Thread.sleep(250);
                                     typed = svc.inputTextOnDisplay(displayId, finalQuery);
                                 }
                             }
+                        }
+                        if (!typed && !finalQuery.isEmpty()) {
+                            typed = pasteTextOnBgDisplayFallback(app, mode, displayId, finalQuery);
                         }
                         Thread.sleep(250);
 
@@ -721,8 +839,8 @@ public class BgVirtualDisplayManager {
                             int bx = submitBtn.optInt("cx", -1);
                             int by = submitBtn.optInt("cy", -1);
                             if (bx >= 0 && by >= 0 && !svc.isPointOnPaymentConfirmButton(displayId, bx, by)) {
-                                PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + bx + " " + by);
-                                submitted = true;
+                                submitted = svc.dispatchTapOnDisplay(displayId, bx, by)
+                                        || isShellInputSuccess(PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + bx + " " + by));
                             }
                         }
                         if (!submitted && !svc.clickNodeByTextOnDisplay(displayId, "搜索")) {
@@ -755,13 +873,18 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_snapshot".equals(op)) {
-                int displayId = safeArgs.optInt("displayId", PrivilegeExecutor.getActiveBgDisplayId());
+                String rawAppArg = firstNonEmptyArg(safeArgs, "app", "pkg", "package", "packageName");
+                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
+                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
+                int resolvedDid = safeArgs.optInt("displayId", PrivilegeExecutor.getActiveBgDisplayId());
+                if (resolvedDid <= 0 && !rawAppArg.isEmpty()) {
+                    resolvedDid = autoBootBgDisplayForOp(app, safeArgs, preferPkg);
+                }
+                final int displayId = resolvedDid;
                 if (displayId <= 0) {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
-                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
                 int maxNodes = safeArgs.optInt("max_nodes", 70);
                 boolean includeImage = safeArgs.optBoolean("include_image", false);
 
@@ -784,13 +907,18 @@ public class BgVirtualDisplayManager {
             }
 
             if ("bg_act_batch".equals(op)) {
-                int displayId = safeArgs.optInt("displayId", PrivilegeExecutor.getActiveBgDisplayId());
+                String rawAppArg = firstNonEmptyArg(safeArgs, "app", "pkg", "package", "packageName");
+                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
+                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
+                int resolvedDid = safeArgs.optInt("displayId", PrivilegeExecutor.getActiveBgDisplayId());
+                if (resolvedDid <= 0 && !rawAppArg.isEmpty()) {
+                    resolvedDid = autoBootBgDisplayForOp(app, safeArgs, preferPkg);
+                }
+                final int displayId = resolvedDid;
                 if (displayId <= 0) {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                String rawPrefer = firstNonEmptyArg(safeArgs, "prefer_pkg", "pkg", "package", "packageName", "app");
-                final String preferPkg = rawPrefer.isEmpty() ? "" : resolvePackageOrAppName(app, rawPrefer);
                 final JSONArray finalSteps = resolveActionSteps(safeArgs);
                 final JSONObject recipe = !preferPkg.isEmpty() ? AppRecipeVault.getRecipe(app, preferPkg) : null;
 
@@ -799,10 +927,17 @@ public class BgVirtualDisplayManager {
                     JSONObject res = new JSONObject();
                     StringBuilder log = new StringBuilder();
                     int limit = Math.min(8, finalSteps.length());
+                    int bgW = PrivilegeExecutor.getBgDisplayWidth();
+                    int bgH = PrivilegeExecutor.getBgDisplayHeight();
+                    int defX = bgW / 2;
+                    int lowY = (int) Math.round(bgH * 0.75);
+                    int highY = (int) Math.round(bgH * 0.2625);
                     for (int i = 0; i < limit; i++) {
-                        JSONObject st = finalSteps.optJSONObject(i);
-                        if (st == null) continue;
-                        String actOp = st.optString("op", "").trim().toLowerCase(Locale.ROOT);
+                        JSONObject rawSt = finalSteps.optJSONObject(i);
+                        if (rawSt == null) continue;
+                        JSONObject st = normalizeActionStep(rawSt);
+                        String actOp = st.optString("op", "");
+                        String textOrTarget = st.optString("target", st.optString("text", ""));
                         boolean stepOk = false;
 
                         JSONObject midGuardCheck = svc.dumpDisplaySnapshotJson(displayId, preferPkg, 8);
@@ -818,8 +953,7 @@ public class BgVirtualDisplayManager {
                         }
 
                         if ("click_text".equals(actOp)) {
-                            String target = st.optString("target", "");
-                            if (ShellMindAccessibilityService.isPaymentConfirmText(target)) {
+                            if (ShellMindAccessibilityService.isPaymentConfirmText(textOrTarget)) {
                                 res.put("ok", false);
                                 res.put("guardState", "payment_blocked");
                                 res.put("message", PAYMENT_BLOCKED_MSG);
@@ -827,10 +961,10 @@ public class BgVirtualDisplayManager {
                                 attachSnapshotSummary(res, midGuardCheck, preferPkg);
                                 return res;
                             }
-                            stepOk = svc.clickNodeByTextOnDisplay(displayId, target);
+                            stepOk = svc.clickNodeByTextOnDisplay(displayId, textOrTarget);
                         } else if ("tap_xy".equals(actOp) || "click_xy".equals(actOp)) {
-                            int x = st.optInt("x", -1);
-                            int y = st.optInt("y", -1);
+                            int x = st.has("x") ? st.optInt("x", -1) : st.optInt("cx", -1);
+                            int y = st.has("y") ? st.optInt("y", -1) : st.optInt("cy", -1);
                             if (x >= 0 && y >= 0) {
                                 if (svc.isPointOnPaymentConfirmButton(displayId, x, y)) {
                                     res.put("ok", false);
@@ -840,25 +974,35 @@ public class BgVirtualDisplayManager {
                                     attachSnapshotSummary(res, midGuardCheck, preferPkg);
                                     return res;
                                 }
-                                String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + x + " " + y);
-                                stepOk = !r.contains("失败") && !r.contains("Error");
+                                stepOk = svc.dispatchTapOnDisplay(displayId, x, y);
+                                if (!stepOk) {
+                                    String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " tap " + x + " " + y);
+                                    stepOk = isShellInputSuccess(r);
+                                }
                             }
                         } else if ("swipe".equals(actOp) || "scroll_down".equals(actOp) || "scroll_up".equals(actOp)) {
                             boolean isUp = "scroll_up".equals(actOp);
-                            int x1 = st.optInt("x1", 360), y1 = st.optInt("y1", isUp ? 420 : 1200);
-                            int x2 = st.optInt("x2", 360), y2 = st.optInt("y2", isUp ? 1200 : 420);
+                            int x1 = st.optInt("x1", defX), y1 = st.optInt("y1", isUp ? highY : lowY);
+                            int x2 = st.optInt("x2", defX), y2 = st.optInt("y2", isUp ? lowY : highY);
                             int ms = Math.min(1800, Math.max(120, st.optInt("ms", 340)));
-                            String r = PrivilegeExecutor.execute(mode,
-                                    "input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
-                            stepOk = !r.contains("失败") && !r.contains("Error");
+                            stepOk = svc.dispatchSwipeOnDisplay(displayId, x1, y1, x2, y2, ms);
+                            if (!stepOk) {
+                                String r = PrivilegeExecutor.execute(mode,
+                                        "input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
+                                stepOk = isShellInputSuccess(r);
+                            }
                         } else if ("set_text".equals(actOp) || "paste_text".equals(actOp) || "input_text".equals(actOp)) {
-                            stepOk = svc.inputTextOnDisplay(displayId, st.optString("text", st.optString("target", "")));
+                            String inputStr = st.optString("text", st.optString("target", ""));
+                            stepOk = svc.inputTextOnDisplay(displayId, inputStr);
+                            if (!stepOk && !inputStr.isEmpty()) {
+                                stepOk = pasteTextOnBgDisplayFallback(app, mode, displayId, inputStr);
+                            }
                         } else if ("enter".equals(actOp)) {
                             String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 66");
-                            stepOk = !r.contains("失败") && !r.contains("Error");
+                            stepOk = isShellInputSuccess(r);
                         } else if ("back".equals(actOp)) {
                             String r = PrivilegeExecutor.execute(mode, "input -d " + displayId + " keyevent 4");
-                            stepOk = !r.contains("失败") && !r.contains("Error");
+                            stepOk = isShellInputSuccess(r);
                         } else if ("wait".equals(actOp)) {
                             Thread.sleep(Math.min(3000, Math.max(100, st.optInt("ms", 450))));
                             stepOk = true;

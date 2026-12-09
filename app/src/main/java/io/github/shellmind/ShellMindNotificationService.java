@@ -195,7 +195,6 @@ public class ShellMindNotificationService extends NotificationListenerService {
             }
             RemoteInput.addResultsToIntent(holder.remoteInputs, localIntent, bundle);
             holder.pendingIntent.send(ctx, 0, localIntent);
-            FeedbackController.pulseSuccess(ctx);
             return "✅ 已免切屏后台秒回「" + holder.senderTitle + "」：" + message;
         } catch (Throwable e) {
             return "⚠ 免解锁回复失败: " + e.getMessage();

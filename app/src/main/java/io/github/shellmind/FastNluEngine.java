@@ -410,7 +410,7 @@ public class FastNluEngine {
                         ctx.startActivity(ai);
                         FeedbackController.pulseSuccess(ctx);
                         String fmt = String.format(Locale.ROOT, "%02d:%02d", hour, minute);
-                        return done(t0, "⏰ 闹钟已定 " + fmt, "已通过 P0 静默协议设定 " + fmt + " 闹钟（免跳时钟界面）");
+                        return done(t0, "⏰ 闹钟已定 " + fmt, "已通过 ⚡ 快捷直达设定 " + fmt + " 闹钟（免跳时钟界面）");
                     }
                 }
             }
@@ -433,23 +433,23 @@ public class FastNluEngine {
                 }
             }
 
-            // 14. 支付宝高频 P0 传送门（扫一扫 / 付款码 / 乘车码）
+            // 14. 支付宝高频快捷直达（扫一扫 / 付款码 / 乘车码）
             if (tags.contains("ALIPAY_SCAN")) {
                 if (DeviceAssetCard.launchUriPortal(ctx, "alipays://platformapi/startapp?appId=10000007")) {
                     FeedbackController.pulseSuccess(ctx);
-                    return done(t0, "📷 直达支付宝扫一扫", "已跳过开屏 P0 直达扫码页");
+                    return done(t0, "📷 直达支付宝扫一扫", "已跳过开屏 ⚡ 快捷直达扫码页");
                 }
             }
             if (tags.contains("ALIPAY_PAY")) {
                 if (DeviceAssetCard.launchUriPortal(ctx, "alipays://platformapi/startapp?appId=20000056")) {
                     FeedbackController.pulseSuccess(ctx);
-                    return done(t0, "💳 直达支付宝付款码", "已跳过开屏 P0 直达付款码");
+                    return done(t0, "💳 直达支付宝付款码", "已跳过开屏 ⚡ 快捷直达付款码");
                 }
             }
             if (tags.contains("ALIPAY_BUS")) {
                 if (DeviceAssetCard.launchUriPortal(ctx, "alipays://platformapi/startapp?appId=200011235")) {
                     FeedbackController.pulseSuccess(ctx);
-                    return done(t0, "🚇 直达支付宝乘车码", "已跳过开屏 P0 直达乘车码");
+                    return done(t0, "🚇 直达支付宝乘车码", "已跳过开屏 ⚡ 快捷直达乘车码");
                 }
             }
 
@@ -493,7 +493,7 @@ public class FastNluEngine {
                     boolean match = isStaticShortcutMatch(text, normInput, appLow, scLow);
                     if (match && DeviceAssetCard.launchActionSpec(ctx, actionSpec)) {
                         FeedbackController.pulseSuccess(ctx);
-                        return done(t0, "🔍 X光捷径 · " + appLabel + "·" + scLabel,
+                        return done(t0, "🔍 应用快捷入口 · " + appLabel + "·" + scLabel,
                                 "通过 shortcuts.xml 直达内部功能 `" + actionSpec + "`");
                     }
                 }

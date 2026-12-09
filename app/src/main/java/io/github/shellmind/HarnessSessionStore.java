@@ -12,9 +12,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -223,6 +226,10 @@ public class HarnessSessionStore {
 
     public static int compactLlmHistory(Context ctx, String sessionId, int keepRecentTurns) {
         return compactLlmHistory(getDefaultRootDir(ctx), sessionId, keepRecentTurns);
+    }
+
+    public static String exportSessionMarkdown(Context ctx, String sessionId) {
+        return exportSessionMarkdown(getDefaultRootDir(ctx), sessionId);
     }
 
     // ==================== File rootDir 核心 API ====================
@@ -442,11 +449,24 @@ public class HarnessSessionStore {
         JSONArray history = loadLlmHistory(rootDir, meta.id);
         int total = history.length();
         int keep = Math.max(0, keepRecentTurns);
-        int removed = Math.max(0, total - keep);
+        int cutIndex = resolveCompactionCutIndex(history, total, keep);
+        int removed = cutIndex;
 
         if (removed > 0) {
+            String summaryLines = summarizeDroppedTurns(history, 0, cutIndex);
             JSONArray compacted = new JSONArray();
-            for (int i = total - keep; i < total; i++) {
+            try {
+                compacted.put(new JSONObject()
+                        .put("role", "user")
+                        .put("parts", new JSONArray().put(new JSONObject()
+                                .put("text", "[前序会话归档摘要]\n" + summaryLines))));
+                compacted.put(new JSONObject()
+                        .put("role", "model")
+                        .put("parts", new JSONArray().put(new JSONObject()
+                                .put("text", "已收到前序上下文摘要，将继续基于最新状态协助处理。"))));
+            } catch (Throwable ignored) {}
+
+            for (int i = cutIndex; i < total; i++) {
                 Object item = history.opt(i);
                 if (item != null) compacted.put(item);
             }
@@ -463,12 +483,13 @@ public class HarnessSessionStore {
         }
 
         if (removed > 0) {
+            int keptCount = total - cutIndex;
             long now = System.currentTimeMillis();
             TimelineEvent note = new TimelineEvent(
                     TYPE_SYSTEM,
                     now,
                     "上下文压缩",
-                    "🗜 已压缩对话上下文：归档 " + removed + " 条早期消息，保留最近 " + keep + " 条。",
+                    "🗜 已压缩对话上下文：归档 " + removed + " 条早期消息，保留最近 " + keptCount + " 条（已生成前序摘要）。",
                     true,
                     null
             );
@@ -483,6 +504,215 @@ public class HarnessSessionStore {
         }
         saveIndex(rootDir, state);
         return removed;
+    }
+
+    public static synchronized String exportSessionMarkdown(File rootDir, String sessionId) {
+        ensureDir(rootDir);
+        IndexState state = loadIndex(rootDir);
+        SessionMeta meta = (sessionId != null && !sessionId.trim().isEmpty())
+                ? findSession(state, sessionId.trim())
+                : ensureActiveSessionInternal(rootDir, state);
+        String targetId = meta != null ? meta.id : (sessionId != null ? sessionId.trim() : "");
+        String title = (meta != null && meta.title != null && !meta.title.isEmpty())
+                ? meta.title : DEFAULT_SESSION_TITLE;
+        List<TimelineEvent> events = loadTimelineEvents(rootDir, targetId);
+
+        SimpleDateFormat fullFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+        SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ").append(title).append("\n\n");
+        sb.append("- **会话 ID**: `").append(targetId).append("`\n");
+        if (meta != null) {
+            sb.append("- **状态**: `").append(meta.status != null ? meta.status : STATUS_IDLE).append("`\n");
+            if (meta.createdAt > 0) {
+                sb.append("- **创建时间**: ").append(fullFmt.format(new Date(meta.createdAt))).append("\n");
+            }
+            if (meta.updatedAt > 0) {
+                sb.append("- **更新时间**: ").append(fullFmt.format(new Date(meta.updatedAt))).append("\n");
+            }
+        }
+        sb.append("- **事件总数**: ").append(events.size()).append("\n\n---\n\n");
+
+        if (events.isEmpty()) {
+            sb.append("_暂无时间轴事件记录。_\n");
+            return sb.toString();
+        }
+
+        for (TimelineEvent ev : events) {
+            if (ev == null) continue;
+            String type = ev.type != null ? ev.type : TYPE_SYSTEM;
+            String tsStr = ev.ts > 0 ? timeFmt.format(new Date(ev.ts)) : "--:--:--";
+            String heading;
+            if (TYPE_USER.equals(type)) {
+                heading = "### 👤 用户" + formatEventTitleSuffix(ev.title, "你");
+            } else if (TYPE_THOUGHT.equals(type)) {
+                heading = "### 💡 思考过程";
+            } else if (TYPE_TOOL.equals(type)) {
+                String badge = ev.ok ? "✅" : "❌";
+                heading = "### 🔧 工具调用 " + badge + formatEventTitleSuffix(ev.title, "");
+            } else if (TYPE_FAST_REFLEX.equals(type)) {
+                heading = "### ⚡ 本地秒执行" + formatEventTitleSuffix(ev.title, "⚡ 本地秒执行");
+            } else if (TYPE_ASSISTANT.equals(type)) {
+                heading = "### 🤖 助手" + formatEventTitleSuffix(ev.title, "");
+            } else if (TYPE_CHECKPOINT.equals(type)) {
+                heading = "### ⏸ 人工接手断点" + formatEventTitleSuffix(ev.title, "⏸ 待人工接手");
+            } else {
+                heading = "### ℹ 系统提示" + formatEventTitleSuffix(ev.title, "系统提示");
+            }
+            sb.append(heading).append(" (`").append(tsStr).append("`)\n\n");
+            if (ev.body != null && !ev.body.trim().isEmpty()) {
+                if (TYPE_TOOL.equals(type) && ev.body.length() > 800) {
+                    sb.append(ev.body, 0, 800).append("\n…(已截断)\n\n");
+                } else {
+                    sb.append(ev.body.trim()).append("\n\n");
+                }
+            }
+            if (ev.checkpoint != null) {
+                String cpPkg = ev.checkpoint.optString("pkg", "").trim();
+                String cpReason = ev.checkpoint.optString("reason", "").trim();
+                if (!cpPkg.isEmpty() || !cpReason.isEmpty()) {
+                    sb.append("> 检查点");
+                    if (!cpPkg.isEmpty()) sb.append(" · 应用 `").append(cpPkg).append("`");
+                    if (!cpReason.isEmpty()) sb.append(" · ").append(cpReason);
+                    sb.append("\n\n");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String formatEventTitleSuffix(String title, String redundantLabel) {
+        if (title == null) return "";
+        String clean = title.trim();
+        if (clean.isEmpty() || clean.equals(redundantLabel)) return "";
+        return " · " + clean;
+    }
+
+    private static int resolveCompactionCutIndex(JSONArray history, int total, int keep) {
+        if (total <= 0) return 0;
+        if (keep <= 0) return total;
+        int targetStart = Math.max(0, total - keep);
+        if (targetStart == 0) return 0;
+
+        for (int i = targetStart; i < total; i++) {
+            if (isCleanTextUserTurn(history.optJSONObject(i))) {
+                return i;
+            }
+        }
+        for (int i = targetStart - 1; i > 0; i--) {
+            if (isCleanTextUserTurn(history.optJSONObject(i))) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    static boolean isCleanTextUserTurn(JSONObject turn) {
+        if (turn == null || !"user".equals(turn.optString("role"))) return false;
+        JSONArray parts = turn.optJSONArray("parts");
+        if (parts == null || parts.length() == 0) return false;
+        boolean hasPlainText = false;
+        for (int p = 0; p < parts.length(); p++) {
+            JSONObject part = parts.optJSONObject(p);
+            if (part == null) continue;
+            if (part.has("functionResponse")) return false;
+            if (part.has("text") && !part.optBoolean("thought", false)) {
+                String t = part.optString("text", "").trim();
+                if (!t.isEmpty()) hasPlainText = true;
+            }
+        }
+        return hasPlainText;
+    }
+
+    private static String summarizeDroppedTurns(JSONArray history, int fromIdx, int toIdx) {
+        List<String> lines = new ArrayList<>();
+        for (int i = fromIdx; i < toIdx; i++) {
+            JSONObject turn = history.optJSONObject(i);
+            if (turn == null) continue;
+            String role = turn.optString("role", "");
+            JSONArray parts = turn.optJSONArray("parts");
+            if (parts == null) continue;
+
+            StringBuilder textSb = new StringBuilder();
+            List<String> callNames = new ArrayList<>();
+            List<String> respNames = new ArrayList<>();
+            for (int p = 0; p < parts.length(); p++) {
+                JSONObject part = parts.optJSONObject(p);
+                if (part == null) continue;
+                if (part.has("text") && !part.optBoolean("thought", false)) {
+                    String t = part.optString("text", "").replaceAll("\\s+", " ").trim();
+                    if (!t.isEmpty()) {
+                        if (textSb.length() > 0) textSb.append(' ');
+                        textSb.append(t);
+                    }
+                } else if (part.has("functionCall")) {
+                    JSONObject fc = part.optJSONObject("functionCall");
+                    if (fc != null) {
+                        String n = fc.optString("name", "").trim();
+                        if (!n.isEmpty()) callNames.add(n);
+                    }
+                } else if (part.has("functionResponse")) {
+                    JSONObject fr = part.optJSONObject("functionResponse");
+                    if (fr != null) {
+                        String n = fr.optString("name", "").trim();
+                        if (!n.isEmpty()) respNames.add(n);
+                    }
+                }
+            }
+
+            String text = clipSnippet(textSb.toString(), 96);
+            if ("user".equals(role)) {
+                if (!text.isEmpty()) {
+                    lines.add("- 用户: " + text);
+                } else if (!respNames.isEmpty()) {
+                    lines.add("- 工具回执: " + joinCsv(respNames));
+                }
+            } else if ("model".equals(role)) {
+                if (!text.isEmpty()) {
+                    lines.add("- 助手: " + text);
+                } else if (!callNames.isEmpty()) {
+                    lines.add("- 调用工具: " + joinCsv(callNames));
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            return "- 已归档前序 " + Math.max(0, toIdx - fromIdx) + " 轮历史对话。";
+        }
+        int maxLines = 12;
+        StringBuilder out = new StringBuilder();
+        if (lines.size() <= maxLines) {
+            for (String line : lines) {
+                if (out.length() > 0) out.append('\n');
+                out.append(line);
+            }
+        } else {
+            for (int i = 0; i < 4; i++) {
+                if (out.length() > 0) out.append('\n');
+                out.append(lines.get(i));
+            }
+            out.append("\n- ...(省略中间 ").append(lines.size() - 10).append(" 条历史要点)...");
+            for (int i = lines.size() - 6; i < lines.size(); i++) {
+                out.append('\n').append(lines.get(i));
+            }
+        }
+        return out.toString();
+    }
+
+    private static String clipSnippet(String raw, int maxLen) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() <= maxLen) return s;
+        return s.substring(0, maxLen) + "…";
+    }
+
+    private static String joinCsv(List<String> items) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(items.get(i));
+        }
+        return sb.toString();
     }
 
     // ==================== 内部工具方法 ====================

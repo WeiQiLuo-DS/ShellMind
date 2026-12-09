@@ -104,7 +104,7 @@ public class SelfAdbReviver {
 
     public static ReviveResult autoEnsureShizukuHub(Context ctx, boolean interactiveKeyBind) {
         if (ShizukuCompatHub.isHubAlive()) {
-            return new ReviveResult(true, 0, true, true, "✅ Shizuku 隐身供血中枢 (sm_shz_hub) 已在线，无需重复唤醒。");
+            return new ReviveResult(true, 0, true, true, "✅ 内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
         }
         String bootCmd = ShizukuCompatHub.buildAppProcessBootCommand(ctx);
         ReviveResult r5555 = executeLocalAdbShellInternal(
@@ -113,13 +113,13 @@ public class SelfAdbReviver {
             boolean alive = r5555.hubAlive || pollHubAlive(1800L);
             if (alive) {
                 return new ReviveResult(true, 5555, true, true,
-                        "✅ 脱机本地 ADB (127.0.0.1:5555) 唤醒成功！Shizuku 供血中枢 (uid=2000) 已上线。");
+                        "✅ 脱机本地 ADB (127.0.0.1:5555) 唤醒成功！内置高权限服务 (uid=2000) 已上线。");
             }
         }
         ReviveResult tlsRes = reviveShizukuHubOverLocalTls(ctx);
         if (tlsRes.tlsHandshakeOk && !tlsRes.hubAlive && pollHubAlive(1800L)) {
             return new ReviveResult(tlsRes.portFound, tlsRes.port, true, true,
-                    "✅ 脱机 TLSv1.3 本地无线 ADB 唤醒成功！Shizuku 供血中枢 (uid=2000) 已上线。");
+                    "✅ 脱机 TLSv1.3 本地无线 ADB 唤醒成功！内置高权限服务 (uid=2000) 已上线。");
         }
         return tlsRes;
     }
@@ -142,7 +142,7 @@ public class SelfAdbReviver {
 
     public static ReviveResult reviveShizukuHubOverLocalTls(Context ctx) {
         if (ShizukuCompatHub.isHubAlive()) {
-            return new ReviveResult(true, 0, true, true, "✅ Shizuku 隐身供血中枢 (sm_shz_hub) 已在线，无需重复唤醒。");
+            return new ReviveResult(true, 0, true, true, "✅ 内置高权限服务 (uid=2000) 已在线，无需重复唤醒。");
         }
         int port = PrivilegeSeedManager.autoReviveAndDiscoverWirelessAdbPort(ctx, 4200);
         if (port <= 0) {
@@ -269,7 +269,7 @@ public class SelfAdbReviver {
             String protoLabel = usedTls ? "TLSv1.3 本地无线 ADB" : "本地 RSA ADB";
             SelfDiagnostics.log("ADB_REVIVE", protoLabel + " shell exec finished port=" + port + " hubAlive=" + alive);
             return new ReviveResult(true, port, true, alive,
-                    (alive ? "✅ 脱机 " + protoLabel + " 唤醒成功！Shizuku 供血中枢 (uid=2000) 已上线。"
+                    (alive ? "✅ 脱机 " + protoLabel + " 唤醒成功！内置高权限服务 (uid=2000) 已上线。"
                             : "⚡ " + protoLabel + " 命令已投递到端口 `" + port + "`，输出：" + output.toString().trim()));
         } catch (Throwable e) {
             SelfDiagnostics.log("ADB_REVIVE", "ADB revive err port=" + port + " msg=" + e.getMessage());

@@ -33,7 +33,7 @@ public class PrivilegeExecutor {
     public enum Mode {
         SHIZUKU("ADB"),
         ROOT("SU"),
-        SHELL("SEED/SH");
+        SHELL("标准权限");
 
         public final String tag;
         Mode(String tag) { this.tag = tag; }
@@ -366,6 +366,32 @@ public class PrivilegeExecutor {
         } catch (Throwable t) {
             boundService = null;
             return "ipc_error: " + t.getMessage();
+        }
+    }
+
+    public static int getBgDisplayWidth() {
+        if (!isShizukuGranted()) return 720;
+        IShellService svc = awaitUserService(2000);
+        if (svc == null) return 720;
+        try {
+            int w = svc.getBgDisplayWidth();
+            return w > 0 ? w : 720;
+        } catch (Throwable t) {
+            boundService = null;
+            return 720;
+        }
+    }
+
+    public static int getBgDisplayHeight() {
+        if (!isShizukuGranted()) return 1600;
+        IShellService svc = awaitUserService(2000);
+        if (svc == null) return 1600;
+        try {
+            int h = svc.getBgDisplayHeight();
+            return h > 0 ? h : 1600;
+        } catch (Throwable t) {
+            boundService = null;
+            return 1600;
         }
     }
 

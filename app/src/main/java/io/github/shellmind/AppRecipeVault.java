@@ -63,11 +63,17 @@ public class AppRecipeVault {
     }
 
     public static synchronized JSONObject saveRecipe(Context ctx, JSONObject raw) {
+        if (ctx == null) return null;
+        return saveRecipe(ensureDir(ctx), raw);
+    }
+
+    public static synchronized JSONObject saveRecipe(File dir, JSONObject raw) {
         JSONObject validated = parseAndValidateRecipe(raw);
-        if (ctx == null || validated == null) return null;
+        if (dir == null || validated == null) return null;
+        if (!dir.exists()) dir.mkdirs();
         String key = sanitizeRecipeKey(validated.optString("pkg"));
         if (key.isEmpty()) return null;
-        File f = new File(ensureDir(ctx), key + ".json");
+        File f = new File(dir, key + ".json");
         try (FileOutputStream fos = new FileOutputStream(f)) {
             fos.write(validated.toString(2).getBytes(StandardCharsets.UTF_8));
             return validated;
@@ -78,9 +84,14 @@ public class AppRecipeVault {
 
     public static synchronized JSONObject getRecipe(Context ctx, String pkgOrKey) {
         if (ctx == null) return null;
+        return getRecipe(ensureDir(ctx), pkgOrKey);
+    }
+
+    public static synchronized JSONObject getRecipe(File dir, String pkgOrKey) {
+        if (dir == null) return null;
         String key = sanitizeRecipeKey(pkgOrKey);
         if (key.isEmpty()) return null;
-        File f = new File(ensureDir(ctx), key + ".json");
+        File f = new File(dir, key + ".json");
         if (!f.exists() || f.length() < 4) return null;
         try (FileInputStream fis = new FileInputStream(f)) {
             byte[] buf = new byte[(int) Math.min(f.length(), 65536)];
@@ -93,13 +104,15 @@ public class AppRecipeVault {
     }
 
     public static synchronized JSONArray listRecipesSummary(Context ctx) {
+        if (ctx == null) return new JSONArray();
+        return listRecipesSummary(ensureDir(ctx));
+    }
+
+    public static synchronized JSONArray listRecipesSummary(File dir) {
         JSONArray arr = new JSONArray();
-        if (ctx == null) return arr;
-        File[] files = ensureDir(ctx).listFiles();
-        if (files == null) return arr;
-        for (File f : files) {
-            if (!f.isFile() || !f.getName().endsWith(".json")) continue;
-            JSONObject r = getRecipe(ctx, f.getName().replace(".json", ""));
+        JSONArray full = listRecipesFull(dir);
+        for (int i = 0; i < full.length(); i++) {
+            JSONObject r = full.optJSONObject(i);
             if (r == null) continue;
             try {
                 arr.put(new JSONObject()
@@ -109,6 +122,51 @@ public class AppRecipeVault {
             } catch (Throwable ignored) {}
         }
         return arr;
+    }
+
+    public static synchronized JSONArray listRecipesFull(Context ctx) {
+        if (ctx == null) return new JSONArray();
+        return listRecipesFull(ensureDir(ctx));
+    }
+
+    public static synchronized JSONArray listRecipesFull(File dir) {
+        JSONArray arr = new JSONArray();
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return arr;
+        File[] files = dir.listFiles();
+        if (files == null) return arr;
+        java.util.Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        for (File f : files) {
+            if (!f.isFile() || !f.getName().endsWith(".json")) continue;
+            String rawKey = f.getName().substring(0, f.getName().length() - ".json".length());
+            JSONObject raw = getRecipe(dir, rawKey);
+            JSONObject normalized = parseAndValidateRecipe(raw);
+            if (normalized != null) {
+                arr.put(normalized);
+            }
+        }
+        return arr;
+    }
+
+    public static synchronized boolean deleteRecipe(Context ctx, String pkg) {
+        if (ctx == null) return false;
+        return deleteRecipe(ensureDir(ctx), pkg);
+    }
+
+    public static synchronized boolean deleteRecipe(File dir, String pkg) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
+        String key = sanitizeRecipeKey(pkg);
+        if (key.isEmpty()) return false;
+        File f = new File(dir, key + ".json");
+        try {
+            File canonicalDir = dir.getCanonicalFile();
+            File canonicalFile = f.getCanonicalFile();
+            if (!canonicalDir.equals(canonicalFile.getParentFile())) {
+                return false;
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+        return f.exists() && f.isFile() && f.delete();
     }
 
     public static String renderEntryUri(String template, String query) {

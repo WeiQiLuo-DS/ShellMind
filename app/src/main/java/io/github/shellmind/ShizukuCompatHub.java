@@ -86,8 +86,8 @@ public class ShizukuCompatHub {
             }
         }
         return "P=$(pm path io.github.shellmind | head -n 1 | cut -d: -f2); "
-                + "CLASSPATH=\"$P\" app_process /system/bin --nice-name=sm_shz_hub "
-                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" >/data/local/tmp/sm_shz.log 2>&1 &";
+                + "CLASSPATH=\"$P\" nohup app_process /system/bin --nice-name=sm_shz_hub "
+                + "io.github.shellmind.StealthShizukuServer \"" + allowCsv + "\" </dev/null >/data/local/tmp/sm_shz.log 2>&1 &";
     }
 
     public static void stopHubQuietly() {

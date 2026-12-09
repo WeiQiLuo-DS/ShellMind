@@ -115,7 +115,7 @@ public class DeviceAssetCard {
                     brightCur != null ? brightCur : "auto"));
             hw.put(makeHwAsset("volume", "媒体音量与静音控制", "AudioManager.STREAM_MUSIC", "ready"));
             hw.put(makeHwAsset("flashlight", "相机闪光灯手电筒", "CameraManager.setTorchMode(0, true/false)", "ready"));
-            hw.put(makeHwAsset("clean_shield", "游戏/银行素机净空护盾", "PrivilegeSeedManager.enterCleanShieldMode", "ready"));
+            hw.put(makeHwAsset("clean_shield", "游戏/银行防检测隐私护盾", "PrivilegeSeedManager.enterCleanShieldMode", "ready"));
             root.put("hardwareControls", hw);
 
             // 2. 原厂语音助手画像
@@ -321,10 +321,10 @@ public class DeviceAssetCard {
         StringBuilder sb = new StringBuilder();
 
         if (showSelf) {
-            sb.append("### 0. ShellMind 本应用自身权限家底与内部架构 (Self-Blueprint)\n");
+            sb.append("### 0. ShellMind 当前系统权限状态与内部架构 (Self-Blueprint)\n");
             sb.append("- **核心权限真相**：").append(liveSelf.optString("architectureNote")).append('\n');
             if (perms != null) {
-                sb.append("- **已永久激活火种权限 (实时真值)**：")
+                sb.append("- **免电脑长期授权已开启 (实时真值)**：")
                         .append("`WRITE_SECURE_SETTINGS=").append(perms.optBoolean("WRITE_SECURE_SETTINGS")).append("`, ")
                         .append("`WRITE_SETTINGS=").append(perms.optBoolean("WRITE_SETTINGS")).append("`, ")
                         .append("`DUMP=").append(perms.optBoolean("DUMP")).append("`, ")
@@ -340,7 +340,7 @@ public class DeviceAssetCard {
                         .append("`，直听语音引擎=`").append(rt.optString("voiceEngineResolved"))
                         .append("`，耳机连接=`").append(rt.optBoolean("headsetConnected")).append("`\n");
             }
-            sb.append("- **自排查工具**：排查本应用自身故障（如语音、悬浮球、权限）时，直接调用 `inspect_self_diagnostics` 获取 6 缝体检与内部毫秒级错误码日志。\n\n");
+            sb.append("- **自排查工具**：排查本应用自身故障（如语音、悬浮球、权限）时，直接调用 `inspect_self_diagnostics` 获取全面体检与内部毫秒级错误码日志。\n\n");
         }
 
         if (showOem) {
@@ -404,10 +404,10 @@ public class DeviceAssetCard {
         }
 
         if (showPortals) {
-            sb.append("### 2. 跨应用无障碍传送门与 X 光快捷入口\n");
+            sb.append("### 2. 应用直达与系统快捷入口\n");
             JSONArray portals = root.optJSONArray("appPortals");
             if (portals != null && portals.length() > 0) {
-                sb.append("- **已验证深链直达传送门 (").append(portals.length()).append(" 项)**：\n");
+                sb.append("- **已验证深链快捷直达 (").append(portals.length()).append(" 项)**：\n");
                 for (int i = 0; i < portals.length(); i++) {
                     JSONObject p = portals.optJSONObject(i);
                     if (p != null) {
@@ -421,7 +421,7 @@ public class DeviceAssetCard {
             JSONArray shortcuts = root.optJSONArray("staticShortcuts");
             if (shortcuts != null && shortcuts.length() > 0) {
                 int cap = isPrompt ? Math.min(18, shortcuts.length()) : Math.min(48, shortcuts.length());
-                sb.append("- **X 光透视静态 Shortcuts 入口 (已发现 ").append(shortcuts.length())
+                sb.append("- **入口扫描静态 Shortcuts 入口 (已发现 ").append(shortcuts.length())
                         .append(" 项").append(shortcuts.length() > cap ? "，展示前 " + cap + " 项" : "").append(")**：\n");
                 for (int i = 0; i < cap; i++) {
                     JSONObject sc = shortcuts.optJSONObject(i);
@@ -452,7 +452,7 @@ public class DeviceAssetCard {
         }
 
         if (showLearned) {
-            sb.append("### 3. 已学习确定性跳转路径 (<1ms 快反射索引)\n");
+            sb.append("### 3. 已学习确定性跳转路径 (<1ms 本地秒执行索引)\n");
             JSONObject routes = root.optJSONObject("verifiedRoutes");
             if (routes != null && routes.length() > 0) {
                 sb.append("- **已固化路径 (").append(routes.length()).append(" 条)**：\n");

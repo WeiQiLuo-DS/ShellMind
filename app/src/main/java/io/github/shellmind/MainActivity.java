@@ -37,6 +37,9 @@ import org.json.JSONObject;
 import android.graphics.Insets;
 import android.os.Build;
 import android.view.WindowInsets;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -63,6 +66,7 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends Activity implements CommandCoordinator.UiSink {
 
     private static final String DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+    private static final String LUBAN_SPINNER_ITEM = "🖥 桌面鲁班接力";
     private static final int REQ_PICK_IMAGE = 2001;
     private static final String[] THINK_LEVELS = {"LOW", "HIGH", "XHIGH"};
     private static final String[] TTS_MODES = {
@@ -85,7 +89,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             {"self", "应用状态"},
             {"oem", "手机自带 AI"},
             {"portals", "应用快捷入口"},
-            {"learned", "已学会的快捷操作"}
+            {"learned", "已学会的快捷操作"},
+            {"recipes", "🧩 应用配方"}
     };
 
     private LinearLayout rootContainer, topBar, tabBar, harnessSessionBar, bottomBar, layoutMessages, layoutTabPanel;
@@ -111,6 +116,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private long lastRenderedUpdatedAt = -1L;
     private int lastRenderedMsgCount = -1;
     private String lastRenderedStatus = null;
+    private String lastTrackedUserPrompt = "";
+    private String lubanDialogueFeedCache = "点击「🔄 刷新对话流」拉取桌面工作台角色协作消息…";
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
         PrivilegeExecutor.ensureUserServiceAsync();
@@ -185,11 +192,22 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (suppressModelSpinnerEvent) return;
                 if (position < 0 || position >= spinnerModelItems.size()) return;
                 String chosen = spinnerModelItems.get(position);
-                if (ModelProfileManager.CUSTOM_SPINNER_ITEM.equals(chosen)) {
+                if (LUBAN_SPINNER_ITEM.equals(chosen)) {
+                    ConfigManager.setLubanRouteMode(MainActivity.this, "prefer_luban");
+                    Toast.makeText(MainActivity.this, "已切换为 🖥 桌面鲁班接力（优先电脑端协同）", Toast.LENGTH_SHORT).show();
+                    if ("luban".equals(activeTab)) renderActiveTabPanel();
+                } else if (ModelProfileManager.CUSTOM_SPINNER_ITEM.equals(chosen)) {
                     refreshModelSpinner();
                     showCustomModelSwitcherDialog();
                 } else {
                     ModelProfileManager.selectPrimaryModel(MainActivity.this, chosen);
+                    ConfigManager.setLubanRouteMode(MainActivity.this, "auto");
+                    if (ModelProfileManager.getApiKeyForSlot(MainActivity.this, "primary").isEmpty()) {
+                        Toast.makeText(MainActivity.this,
+                                "提示：本机未配置 API Key，可点右上角 ⚙ 填写，或选「🖥 桌面鲁班接力」免 Key 对话",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    if ("luban".equals(activeTab)) renderActiveTabPanel();
                 }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
@@ -402,10 +420,211 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         LinearLayout mdBox = new LinearLayout(this);
         mdBox.setOrientation(LinearLayout.VERTICAL);
         mdBox.setPadding(0, dp(6), 0, 0);
-        MarkdownRenderer.renderInto(this, mdBox,
-                DeviceAssetCard.renderFilteredMarkdown(this, activeAssetFilter), theme, 13f, "#E2E8F0");
-        mdCard.addView(mdBox);
+        if (!"recipes".equals(activeAssetFilter)) {
+            MarkdownRenderer.renderInto(this, mdBox,
+                    DeviceAssetCard.renderFilteredMarkdown(this, activeAssetFilter), theme, 13f, "#E2E8F0");
+            mdCard.addView(mdBox);
+        }
         layoutTabPanel.addView(mdCard);
+
+        if ("recipes".equals(activeAssetFilter) || "learned".equals(activeAssetFilter) || "all".equals(activeAssetFilter)) {
+            renderAppRecipesSection();
+        }
+    }
+
+    private void renderAppRecipesSection() {
+        LinearLayout recipeCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvTitle = makeSectionHeader("🧩 应用探索经验配方库 (AppRecipeVault)");
+        tvTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button btnAdd = makeActionBtn("➕ 新增/编辑配方", theme.accent, "#FFFFFF");
+        btnAdd.setTextSize(11.5f);
+        btnAdd.setPadding(dp(10), 0, dp(10), 0);
+        btnAdd.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)));
+        btnAdd.setOnClickListener(v -> showRecipeEditorDialog(null));
+        headerRow.addView(tvTitle);
+        headerRow.addView(btnAdd);
+        recipeCard.addView(headerRow);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText("在隐身后台副屏跑通新 App 后自动沉淀，后续复用可 2 秒直达。也可手动录入或维护包名配方。");
+        tvSub.setTextColor(Color.parseColor("#94A3B8"));
+        tvSub.setTextSize(11.5f);
+        tvSub.setPadding(0, dp(4), 0, dp(6));
+        recipeCard.addView(tvSub);
+
+        JSONArray recipes = AppRecipeVault.listRecipesFull(this);
+        if (recipes.length() == 0) {
+            TextView tvEmpty = new TextView(this);
+            tvEmpty.setText("暂无已保存的应用配方，点击右上角「➕ 新增/编辑配方」可手动添加。");
+            tvEmpty.setTextColor(Color.parseColor("#64748B"));
+            tvEmpty.setTextSize(12f);
+            tvEmpty.setPadding(0, dp(4), 0, dp(4));
+            recipeCard.addView(tvEmpty);
+        } else {
+            for (int i = 0; i < recipes.length(); i++) {
+                final JSONObject r = recipes.optJSONObject(i);
+                if (r == null) continue;
+                final String pkg = r.optString("pkg", "");
+                final String appName = r.optString("appName", pkg);
+                final String entryUri = r.optString("entryUriTemplate", "");
+                final String stepsNote = r.optString("verifiedStepsNote", "");
+                JSONArray hintsArr = r.optJSONArray("dismissHints");
+                StringBuilder hintsSb = new StringBuilder();
+                if (hintsArr != null) {
+                    for (int h = 0; h < hintsArr.length(); h++) {
+                        String hv = hintsArr.optString(h, "").trim();
+                        if (!hv.isEmpty()) {
+                            if (hintsSb.length() > 0) hintsSb.append(", ");
+                            hintsSb.append(hv);
+                        }
+                    }
+                }
+
+                LinearLayout itemCard = makeCard("#151926", "#273046", 10);
+                TextView tvName = new TextView(this);
+                tvName.setText("📦 " + (appName.isEmpty() ? pkg : appName) + " (" + pkg + ")");
+                tvName.setTextColor(Color.parseColor("#F8FAFC"));
+                tvName.setTextSize(13f);
+                tvName.setTypeface(null, Typeface.BOLD);
+                itemCard.addView(tvName);
+
+                StringBuilder meta = new StringBuilder();
+                if (!entryUri.isEmpty()) meta.append("直达模板: ").append(entryUri).append('\n');
+                if (hintsSb.length() > 0) meta.append("弹窗消除词: ").append(hintsSb).append('\n');
+                if (!stepsNote.isEmpty()) meta.append("验证步骤: ").append(stepsNote);
+                if (meta.length() > 0) {
+                    TextView tvMeta = new TextView(this);
+                    tvMeta.setText(meta.toString().trim());
+                    tvMeta.setTextColor(Color.parseColor("#CBD5E1"));
+                    tvMeta.setTextSize(11.8f);
+                    tvMeta.setPadding(0, dp(4), 0, dp(4));
+                    itemCard.addView(tvMeta);
+                }
+
+                LinearLayout btnRow = new LinearLayout(this);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                btnRow.setGravity(Gravity.END);
+                btnRow.setPadding(0, dp(4), 0, 0);
+
+                Button btnEdit = makeActionBtn("✏ 编辑", "#1E293B", "#38BDF8");
+                btnEdit.setTextSize(11.5f);
+                btnEdit.setPadding(dp(10), 0, dp(10), 0);
+                btnEdit.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)));
+                btnEdit.setOnClickListener(v -> showRecipeEditorDialog(r));
+
+                Button btnDel = makeActionBtn("🗑 删除", "#2D1820", "#F87171");
+                btnDel.setTextSize(11.5f);
+                btnDel.setPadding(dp(10), 0, dp(10), 0);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(28));
+                dlp.setMarginStart(dp(6));
+                btnDel.setLayoutParams(dlp);
+                btnDel.setOnClickListener(v -> {
+                    boolean ok = AppRecipeVault.deleteRecipe(MainActivity.this, pkg);
+                    Toast.makeText(MainActivity.this,
+                            ok ? "已删除配方: " + pkg : "删除失败: " + pkg, Toast.LENGTH_SHORT).show();
+                    renderActiveTabPanel();
+                });
+
+                btnRow.addView(btnEdit);
+                btnRow.addView(btnDel);
+                itemCard.addView(btnRow);
+                recipeCard.addView(itemCard);
+            }
+        }
+        layoutTabPanel.addView(recipeCard);
+    }
+
+    private void showRecipeEditorDialog(JSONObject existing) {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(14), dp(18), dp(10));
+        box.setBackgroundColor(ThemeManager.parseColorSafe(theme.surface, Color.parseColor("#11131A")));
+        sv.addView(box);
+
+        String initPkg = existing != null ? existing.optString("pkg", "") : "";
+        String initName = existing != null ? existing.optString("appName", "") : "";
+        String initUri = existing != null ? existing.optString("entryUriTemplate", "") : "";
+        String initNote = existing != null ? existing.optString("verifiedStepsNote", "") : "";
+        StringBuilder initHints = new StringBuilder();
+        if (existing != null) {
+            JSONArray ha = existing.optJSONArray("dismissHints");
+            if (ha != null) {
+                for (int i = 0; i < ha.length(); i++) {
+                    String s = ha.optString(i, "").trim();
+                    if (!s.isEmpty()) {
+                        if (initHints.length() > 0) initHints.append(", ");
+                        initHints.append(s);
+                    }
+                }
+            }
+        }
+
+        box.addView(makeFieldLabel("Android 包名（必填，如 com.example.shop）"));
+        EditText etPkg = makeStyledEdit(initPkg, "com.example.app", false);
+        box.addView(etPkg);
+
+        box.addView(makeFieldLabel("应用显示名"));
+        EditText etName = makeStyledEdit(initName, "应用名称", false);
+        box.addView(etName);
+
+        box.addView(makeFieldLabel("直达 URI 模板（可选，支持 {query} 占位符）"));
+        EditText etUri = makeStyledEdit(initUri, "scheme://search?q={query}", false);
+        box.addView(etUri);
+
+        box.addView(makeFieldLabel("弹窗自动消除词（英文逗号分隔）"));
+        EditText etHints = makeStyledEdit(initHints.toString(), "跳过, 暂不, 关闭", false);
+        box.addView(etHints);
+
+        box.addView(makeFieldLabel("已验证操作步骤备注"));
+        EditText etSteps = makeStyledEdit(initNote, "描述如何直达或避坑", false);
+        etSteps.setSingleLine(false);
+        etSteps.setMinLines(2);
+        box.addView(etSteps);
+
+        new AlertDialog.Builder(this)
+                .setTitle(existing == null ? "➕ 新增应用配方" : "✏ 编辑应用配方")
+                .setView(sv)
+                .setPositiveButton("💾 保存配方", (d, w) -> {
+                    String pkg = etPkg.getText().toString().trim();
+                    String appName = etName.getText().toString().trim();
+                    String uri = etUri.getText().toString().trim();
+                    String hintsRaw = etHints.getText().toString();
+                    String note = etSteps.getText().toString().trim();
+
+                    JSONArray hintsArr = new JSONArray();
+                    for (String part : hintsRaw.split("[,，]")) {
+                        String p = part.trim();
+                        if (!p.isEmpty()) hintsArr.put(p);
+                    }
+                    try {
+                        JSONObject raw = new JSONObject()
+                                .put("pkg", pkg)
+                                .put("appName", appName.isEmpty() ? pkg : appName)
+                                .put("entryUriTemplate", uri)
+                                .put("dismissHints", hintsArr)
+                                .put("verifiedStepsNote", note);
+                        JSONObject saved = AppRecipeVault.saveRecipe(MainActivity.this, raw);
+                        if (saved == null) {
+                            Toast.makeText(MainActivity.this,
+                                    "保存失败：请填写合法包名（如 com.example.app）", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    "已保存配方: " + saved.optString("appName"), Toast.LENGTH_SHORT).show();
+                            renderActiveTabPanel();
+                        }
+                    } catch (Throwable t) {
+                        Toast.makeText(MainActivity.this, "保存异常: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /**
@@ -735,8 +954,21 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         tvStatus.setText("⏳ 正在探测桌面端 dsh-luban (:8952)...");
         tvStatus.setTextColor(Color.parseColor("#FBBF24"));
         tvStatus.setTextSize(12.5f);
-        tvStatus.setPadding(0, dp(6), 0, dp(6));
+        tvStatus.setPadding(0, dp(6), 0, dp(4));
         card.addView(tvStatus);
+
+        final TextView tvLiveSummary = new TextView(this);
+        tvLiveSummary.setText(formatLubanLiveStateSummary(null));
+        tvLiveSummary.setTextColor(Color.parseColor("#CBD5E1"));
+        tvLiveSummary.setTextSize(11.5f);
+        tvLiveSummary.setTypeface(Typeface.MONOSPACE);
+        tvLiveSummary.setBackgroundColor(Color.parseColor("#0D111A"));
+        tvLiveSummary.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams lslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lslp.setMargins(0, dp(2), 0, dp(8));
+        tvLiveSummary.setLayoutParams(lslp);
+        card.addView(tvLiveSummary);
 
         if (ConfigManager.isPartEnabled(this, "luban-remote")) {
             MobileCompanionServer.ensureStarted(getApplicationContext());
@@ -789,6 +1021,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             ConfigManager.saveLubanPairing(this,
                     etUrl.getText().toString(), etToken.getText().toString(), etWs.getText().toString());
             LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+            refreshModelSpinner();
             Toast.makeText(this, "桌面鲁班连接参数已保存", Toast.LENGTH_SHORT).show();
             renderActiveTabPanel();
         });
@@ -816,6 +1049,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                             ConfigManager.saveLubanCandidates(this, csv.toString());
                         }
                         LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+                        refreshModelSpinner();
                         Toast.makeText(this, "已从剪贴板导入桌面鲁班配对信息", Toast.LENGTH_SHORT).show();
                         renderActiveTabPanel();
                         return;
@@ -835,9 +1069,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的电脑端 dsh-luban (:8952)...");
             new Thread(() -> {
                 String res = LubanRemoteClient.discoverDesktopLubanUrl(getApplicationContext());
+                LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(getApplicationContext(), false);
                 runOnUiThread(() -> {
                     etUrl.setText(ConfigManager.getLubanUrl(MainActivity.this));
                     tvStatus.setText(res);
+                    tvLiveSummary.setText(formatLubanLiveStateSummary(ps));
                     Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
                 });
             }).start();
@@ -853,25 +1089,290 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             addFlexBtn(cmdRow, "▶ " + qc, "#182030", "#4ADE80", v -> {
                 tvStatus.setText("⏳ 正在发送 " + qc + "...");
                 new Thread(() -> {
-                    String res = LubanRemoteClient.sendRemoteCommand(getApplicationContext(), qc, null);
-                    runOnUiThread(() -> tvStatus.setText(res));
+                    String ctxMode = ConfigManager.getLubanContextMode(getApplicationContext());
+                    String tier = ConfigManager.getLubanPreferredTier(getApplicationContext());
+                    String res = LubanRemoteClient.sendRemoteCommand(
+                            getApplicationContext(), qc, ctxMode, tier, null);
+                    String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
+                    boolean ok = !res.startsWith("❌") && !res.startsWith("⚠");
+                    HarnessSessionStore.appendTimelineEvent(
+                            getApplicationContext(),
+                            sid,
+                            HarnessSessionStore.TYPE_SYSTEM,
+                            "🖥 桌面鲁班 · " + qc,
+                            res,
+                            ok,
+                            null);
+                    runOnUiThread(() -> {
+                        tvStatus.setText(res);
+                        syncSessionBarFromDiskQuietly();
+                    });
                 }).start();
             });
         }
         addFlexBtn(cmdRow, "🧠 升维", "#2A1B3D", "#E879F9", v -> {
             switchTab("chat");
-            CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, "");
+            CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, "", null);
         });
         card.addView(cmdRow);
         layoutTabPanel.addView(card);
+
+        // 算力通道与四级分层选择卡
+        LinearLayout tierCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        tierCard.addView(makeSectionHeader("⚡ 算力通道与四级分层选择"));
+
+        tierCard.addView(makeFieldLabel("算力路由通道"));
+        String curRoute = ConfigManager.getLubanRouteMode(this);
+        String[][] routeOptions = {
+                {"auto", "📱 优先本机模型"},
+                {"prefer_luban", "🖥 优先桌面鲁班（免手机 API）"},
+                {"local_only", "🔒 仅本机执行"}
+        };
+        addSelectableChipRow(tierCard, routeOptions, curRoute, val -> {
+            ConfigManager.setLubanRouteMode(MainActivity.this, val);
+            refreshModelSpinner();
+            renderActiveTabPanel();
+        });
+
+        tierCard.addView(makeFieldLabel("桌面鲁班四级算力档位"));
+        String curTier = ConfigManager.getLubanPreferredTier(this);
+        String[][] tierOptions = {
+                {"auto", "🤖 自动分级"},
+                {"l1_web", "💬 L1 免费草稿"},
+                {"errand_no_qa", "⚡ L2 外勤快查"},
+                {"l3_main", "🧠 L3 主脑精思"}
+        };
+        addSelectableChipRow(tierCard, tierOptions, curTier, val -> {
+            ConfigManager.setLubanPreferredTier(MainActivity.this, val);
+            renderActiveTabPanel();
+        });
+
+        tierCard.addView(makeFieldLabel("工作上下文模式"));
+        String curCtxMode = ConfigManager.getLubanContextMode(this);
+        String[][] ctxOptions = {
+                {"life", "🏠 日常生活"},
+                {"engineering", "🛠 代码工程"}
+        };
+        addSelectableChipRow(tierCard, ctxOptions, curCtxMode, val -> {
+            ConfigManager.setLubanContextMode(MainActivity.this, val);
+            renderActiveTabPanel();
+        });
+        layoutTabPanel.addView(tierCard);
+
+        // 🎭 工作台角色直聊 (/dialogue) 卡
+        LinearLayout dlgCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        dlgCard.addView(makeSectionHeader("🎭 工作台角色直聊 (/dialogue)"));
+
+        final EditText etTarget = makeStyledEdit("@coordinator", "目标角色或工单（如 @coordinator / @worker.errand）", false);
+        final EditText etTicketId = makeStyledEdit("", "可选工单 ID（如 T-101，可留空）", false);
+        final EditText etDialogueMsg = makeStyledEdit("", "输入发给桌面工作台角色的消息...", false);
+        etDialogueMsg.setSingleLine(false);
+        etDialogueMsg.setMinLines(2);
+        etDialogueMsg.setMaxLines(4);
+
+        dlgCard.addView(makeFieldLabel("快捷角色选择"));
+        String[][] roleChips = {
+                {"@coordinator", "@coordinator 主控"},
+                {"@worker.errand", "@worker.errand 外勤"},
+                {"@qa.blackbox", "@qa.blackbox 质检"}
+        };
+        addSelectableChipRow(dlgCard, roleChips, etTarget.getText().toString().trim(), val -> {
+            etTarget.setText(val);
+            etTarget.setSelection(val.length());
+        });
+
+        dlgCard.addView(makeFieldLabel("目标角色 (target)"));
+        dlgCard.addView(etTarget);
+        dlgCard.addView(makeFieldLabel("工单 ID (ticketId，可选)"));
+        dlgCard.addView(etTicketId);
+        dlgCard.addView(makeFieldLabel("消息内容"));
+        dlgCard.addView(etDialogueMsg);
+
+        final TextView tvDialogueFeed = new TextView(this);
+        tvDialogueFeed.setText(lubanDialogueFeedCache);
+        tvDialogueFeed.setTextColor(Color.parseColor("#CBD5E1"));
+        tvDialogueFeed.setTextSize(11.5f);
+        tvDialogueFeed.setTypeface(Typeface.MONOSPACE);
+        tvDialogueFeed.setTextIsSelectable(true);
+        tvDialogueFeed.setBackgroundColor(Color.parseColor("#0D111A"));
+        tvDialogueFeed.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        LinearLayout dlgBtnRow = new LinearLayout(this);
+        dlgBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        dlgBtnRow.setPadding(0, dp(8), 0, dp(8));
+        addFlexBtn(dlgBtnRow, "📤 发送消息", theme.accent, "#FFFFFF", v -> {
+            String target = etTarget.getText().toString().trim();
+            String ticket = etTicketId.getText().toString().trim();
+            String msg = etDialogueMsg.getText().toString().trim();
+            if (msg.isEmpty()) {
+                Toast.makeText(this, "请先输入消息内容", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            tvDialogueFeed.setText("⏳ 正在投递至 " + (target.isEmpty() ? "@coordinator" : target) + "...");
+            new Thread(() -> {
+                JSONObject sendRes = LubanRemoteClient.sendRoleDialogue(
+                        getApplicationContext(), target, msg, ticket, false);
+                JSONObject listRes = sendRes.optBoolean("ok", false)
+                        ? LubanRemoteClient.fetchRoleDialogue(getApplicationContext(), target, ticket, 30)
+                        : null;
+                String formatted = (listRes != null && listRes.optBoolean("ok", false))
+                        ? formatDialogueFeed(listRes)
+                        : formatDialogueFeed(sendRes);
+                runOnUiThread(() -> {
+                    lubanDialogueFeedCache = formatted;
+                    tvDialogueFeed.setText(formatted);
+                    if (sendRes.optBoolean("ok", false)) {
+                        etDialogueMsg.setText("");
+                        Toast.makeText(MainActivity.this, "消息已投递", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }).start();
+        });
+        addFlexBtn(dlgBtnRow, "🔄 刷新对话流", "#1E293B", "#38BDF8", v -> {
+            String target = etTarget.getText().toString().trim();
+            String ticket = etTicketId.getText().toString().trim();
+            tvDialogueFeed.setText("⏳ 正在拉取工作台对话流...");
+            new Thread(() -> {
+                JSONObject listRes = LubanRemoteClient.fetchRoleDialogue(
+                        getApplicationContext(), target, ticket, 30);
+                String formatted = formatDialogueFeed(listRes);
+                runOnUiThread(() -> {
+                    lubanDialogueFeedCache = formatted;
+                    tvDialogueFeed.setText(formatted);
+                });
+            }).start();
+        });
+        dlgCard.addView(dlgBtnRow);
+        dlgCard.addView(tvDialogueFeed);
+        layoutTabPanel.addView(dlgCard);
 
         new Thread(() -> {
             LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(getApplicationContext(), false);
             runOnUiThread(() -> {
                 tvStatus.setText((ps.reachable ? "🟢 " : "⚪ ") + ps.message);
                 tvStatus.setTextColor(Color.parseColor(ps.authorized ? "#4ADE80" : (ps.reachable ? "#38BDF8" : "#94A3B8")));
+                tvLiveSummary.setText(formatLubanLiveStateSummary(ps));
             });
         }).start();
+    }
+
+    private interface ChipSelectCallback {
+        void onSelect(String value);
+    }
+
+    private void addSelectableChipRow(
+            LinearLayout parent,
+            String[][] options,
+            String currentValue,
+            ChipSelectCallback callback
+    ) {
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setPadding(0, dp(4), 0, dp(4));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (String[] opt : options) {
+            final String val = opt[0];
+            boolean sel = val.equalsIgnoreCase(currentValue);
+            Button b = makeActionBtn(opt[1], sel ? theme.accent : "#181C28", sel ? "#FFFFFF" : "#CBD5E1");
+            b.setTextSize(11.5f);
+            b.setPadding(dp(10), 0, dp(10), 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
+            lp.setMarginEnd(dp(6));
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> callback.onSelect(val));
+            row.addView(b);
+        }
+        hs.addView(row);
+        parent.addView(hs);
+    }
+
+    private String formatLubanLiveStateSummary(LubanRemoteClient.ProbeStatus ps) {
+        String url = ConfigManager.getLubanUrl(this);
+        String hostLabel = url;
+        try {
+            java.net.URI u = java.net.URI.create(url);
+            if (u.getHost() != null) {
+                hostLabel = u.getHost() + ":" + (u.getPort() > 0 ? u.getPort() : 8952);
+            }
+        } catch (Throwable ignored) {}
+        String desktopName = ConfigManager.prefs(this).getString("luban_desktop_name", "").trim();
+        String bridgeState = MobileCompanionServer.isRunning()
+                ? "运行中 (:" + MobileCompanionServer.getActivePort() + ")"
+                : "待命 (:8953)";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("直连地址: ").append(hostLabel);
+        if (!desktopName.isEmpty()) sb.append(" · 主机: ").append(desktopName);
+        sb.append('\n');
+        sb.append("伴侣桥接: ").append(bridgeState);
+        sb.append(" · 路由: ").append(ConfigManager.getLubanRouteMode(this))
+                .append(" / ").append(ConfigManager.getLubanPreferredTier(this))
+                .append(" / ").append(ConfigManager.getLubanContextMode(this));
+
+        if (ps != null && ps.statePayload != null) {
+            JSONObject st = ps.statePayload;
+            long seq = st.optLong("seq", 0);
+            JSONArray workers = st.optJSONArray("workers");
+            if (workers == null) workers = st.optJSONArray("members");
+            if (workers == null && st.optJSONObject("swarm") != null) {
+                workers = st.optJSONObject("swarm").optJSONArray("members");
+            }
+            JSONArray tasks = st.optJSONArray("tasks");
+            if (tasks == null) tasks = st.optJSONArray("tickets");
+            int workerCount = workers != null ? workers.length() : -1;
+            int taskCount = tasks != null ? tasks.length() : -1;
+            sb.append("\n工作台序列: seq=").append(seq);
+            if (workerCount >= 0) sb.append(" · 成员=").append(workerCount);
+            if (taskCount >= 0) sb.append(" · 任务=").append(taskCount);
+            JSONObject openQ = st.optJSONObject("openQuestion");
+            if (openQ != null) {
+                String qTitle = openQ.optString("question", openQ.optString("title", "")).trim();
+                if (!qTitle.isEmpty()) {
+                    sb.append("\n待拍板: ").append(qTitle.length() > 60 ? qTitle.substring(0, 60) + "…" : qTitle);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private String formatDialogueFeed(JSONObject resp) {
+        if (resp == null) return "暂无返回数据";
+        if (!resp.optBoolean("ok", false)) {
+            String err = resp.optString("error", resp.optString("reply", "请求失败"));
+            int code = resp.optInt("httpCode", -1);
+            return "❌ 对话请求失败 (HTTP " + code + "): " + err;
+        }
+        JSONArray items = resp.optJSONArray("items");
+        if (items == null) items = resp.optJSONArray("messages");
+        if (items == null) items = resp.optJSONArray("dialogue");
+        if (items == null) items = resp.optJSONArray("events");
+        if (items == null) items = resp.optJSONArray("entries");
+        if (items != null) {
+            if (items.length() == 0) {
+                return "📭 当前暂无角色对话记录。";
+            }
+            StringBuilder sb = new StringBuilder();
+            int start = Math.max(0, items.length() - 25);
+            for (int i = start; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String from = it.optString("actor", it.optString("fromRole", it.optString("from", "?")));
+                String to = it.optString("to", it.optString("target", ""));
+                String text = it.optString("message", it.optString("summary", it.optString("text", "")));
+                String tid = it.optString("ticketId", "");
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("[").append(from);
+                if (!to.isEmpty()) sb.append(" -> ").append(to);
+                if (!tid.isEmpty()) sb.append(" #").append(tid);
+                sb.append("] ").append(text);
+            }
+            return sb.length() > 0 ? sb.toString() : resp.toString();
+        }
+        String reply = resp.optString("reply", resp.optString("body", "")).trim();
+        if (!reply.isEmpty()) return "✅ " + reply;
+        return resp.toString();
     }
 
     /**
@@ -1111,7 +1612,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
         card.setTag("welcome_card");
         TextView title = new TextView(this);
-        title.setText("ShellMind v2.6 · 你的免 Root 安卓随身 AI 助手");
+        title.setText("ShellMind v3.0 · 你的免 Root 安卓随身 AI 助手");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(14f * theme.fontScale);
         title.setTypeface(null, Typeface.BOLD);
@@ -1168,19 +1669,50 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     private void refreshModelSpinner() {
-        List<String> items = ModelProfileManager.getSpinnerItems(this);
+        List<String> rawItems = ModelProfileManager.getSpinnerItems(this);
+        boolean lubanEnabled = ConfigManager.isPartEnabled(this, "luban-remote");
+        String routeMode = ConfigManager.getLubanRouteMode(this);
+        boolean emptyLocalKey = ModelProfileManager.getApiKeyForSlot(this, "primary").isEmpty();
+        boolean preferLubanFirst = lubanEnabled && (emptyLocalKey || "prefer_luban".equals(routeMode));
+
         spinnerModelItems.clear();
-        spinnerModelItems.addAll(items);
+        if (preferLubanFirst) {
+            spinnerModelItems.add(LUBAN_SPINNER_ITEM);
+        }
+        for (String m : rawItems) {
+            if (lubanEnabled && emptyLocalKey && "gemini-4-hydrogen".equals(m)) {
+                continue;
+            }
+            spinnerModelItems.add(m);
+        }
+        if (lubanEnabled && !preferLubanFirst) {
+            int customIdx = spinnerModelItems.indexOf(ModelProfileManager.CUSTOM_SPINNER_ITEM);
+            if (customIdx >= 0) {
+                spinnerModelItems.add(customIdx, LUBAN_SPINNER_ITEM);
+            } else {
+                spinnerModelItems.add(LUBAN_SPINNER_ITEM);
+            }
+        }
+
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, R.layout.spinner_item, spinnerModelItems);
         adapter.setDropDownViewResource(R.layout.spinner_item);
         suppressModelSpinnerEvent = true;
         spinnerModel.setAdapter(adapter);
-        String curModel = ModelProfileManager.getSlot(this, "primary").optString("model", "");
-        for (int i = 0; i < spinnerModelItems.size(); i++) {
-            if (spinnerModelItems.get(i).equals(curModel)) {
-                spinnerModel.setSelection(i, false);
-                break;
+
+        int selIdx = 0;
+        if (preferLubanFirst) {
+            selIdx = 0;
+        } else {
+            String curModel = ModelProfileManager.getSlot(this, "primary").optString("model", "");
+            for (int i = 0; i < spinnerModelItems.size(); i++) {
+                if (spinnerModelItems.get(i).equals(curModel)) {
+                    selIdx = i;
+                    break;
+                }
             }
+        }
+        if (!spinnerModelItems.isEmpty()) {
+            spinnerModel.setSelection(selIdx, false);
         }
         spinnerModel.post(() -> suppressModelSpinnerEvent = false);
     }
@@ -1370,11 +1902,23 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     // ==================== CommandCoordinator.UiSink 回调实现 ====================
 
+    private void trackUserPrompt(String text) {
+        if (text == null) return;
+        String t = text.trim();
+        if (t.isEmpty()) return;
+        if (!t.startsWith("🧠 [升维交主脑]")) {
+            lastTrackedUserPrompt = t;
+        } else if (lastTrackedUserPrompt.isEmpty()) {
+            lastTrackedUserPrompt = t;
+        }
+    }
+
     @Override
     public void onUserTurn(String text) {
         runOnUiThread(() -> {
             if (!"chat".equals(activeTab)) switchTab("chat");
             removeWelcomeCardIfPresent();
+            trackUserPrompt(text);
             addBubble("你", text, true);
             syncSessionBarFromDiskQuietly();
         });
@@ -1438,6 +1982,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     @Override
+    public void onSessionTimelineReplaced() {
+        runOnUiThread(() -> {
+            if (!"chat".equals(activeTab)) switchTab("chat");
+            renderActiveHarnessTimeline();
+        });
+    }
+
+    @Override
     public void onThemeUpdated() {
         runOnUiThread(this::applyTheme);
     }
@@ -1445,6 +1997,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     public void onConfigUpdated() {
         runOnUiThread(() -> {
+            refreshModelSpinner();
             updateModeButton();
             if (!"chat".equals(activeTab)) renderActiveTabPanel();
         });
@@ -1728,7 +2281,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         scroll.addView(box);
 
         TextView title = new TextView(this);
-        title.setText("⚙ ShellMind v2.6 模型与外观设置");
+        title.setText("⚙ ShellMind v3.0 模型与外观设置");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(15.5f);
         title.setTypeface(null, Typeface.BOLD);
@@ -1956,6 +2509,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         updateHarnessSessionBar(meta);
         if (layoutMessages == null) return;
         layoutMessages.removeAllViews();
+        lastTrackedUserPrompt = "";
 
         List<HarnessSessionStore.TimelineEvent> events = HarnessSessionStore.loadTimelineEvents(this, meta.id);
         if (events.isEmpty()) {
@@ -1966,6 +2520,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             String t = ev.type != null ? ev.type : HarnessSessionStore.TYPE_SYSTEM;
             if (HarnessSessionStore.TYPE_USER.equals(t)) {
                 String speaker = (ev.title != null && !ev.title.isEmpty()) ? ev.title : "你";
+                trackUserPrompt(ev.body);
                 addBubble(speaker, ev.body, true, false);
             } else if (HarnessSessionStore.TYPE_THOUGHT.equals(t)) {
                 addThoughtCard(ev.body, false);
@@ -2048,6 +2603,38 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         quickRow.addView(btnCompact);
         quickRow.addView(btnDelete);
         root.addView(quickRow);
+
+        Button btnExportMd = makeActionBtn("📤 导出会话 Markdown", "#182234", "#38BDF8");
+        btnExportMd.setTextSize(12f);
+        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
+        exLp.setMargins(0, 0, 0, dp(10));
+        btnExportMd.setLayoutParams(exLp);
+        btnExportMd.setOnClickListener(v -> {
+            String md = HarnessSessionStore.exportSessionMarkdown(MainActivity.this, active.id);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ShellMind Session", md));
+            }
+            String savedPath = "";
+            try {
+                File exportDir = getExternalFilesDir("exports");
+                if (exportDir == null) exportDir = new File(getFilesDir(), "exports");
+                if (!exportDir.exists()) exportDir.mkdirs();
+                String safeId = active.id.replaceAll("[^a-zA-Z0-9._-]", "_");
+                File outFile = new File(exportDir, safeId + ".md");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(md.getBytes(StandardCharsets.UTF_8));
+                }
+                savedPath = outFile.getAbsolutePath();
+            } catch (Throwable ignored) {}
+            Toast.makeText(MainActivity.this,
+                    savedPath.isEmpty()
+                            ? "已复制会话 Markdown 到剪贴板"
+                            : ("已复制并导出 Markdown:\n" + savedPath),
+                    Toast.LENGTH_LONG).show();
+        });
+        root.addView(btnExportMd);
 
         final AlertDialog[] dlgHolder = new AlertDialog[1];
 
@@ -2247,6 +2834,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     private void addBubble(String sender, String text, boolean isUser, boolean scroll) {
+        final String associatedUserPrompt = lastTrackedUserPrompt;
         LinearLayout card = makeCard(isUser ? theme.userCard : theme.card,
                 isUser ? theme.accent : theme.border, theme.cornerRadiusDp);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
@@ -2267,6 +2855,44 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         mdBox.setPadding(0, dp(4), 0, 0);
         MarkdownRenderer.renderInto(this, mdBox, text, theme, 13.8f, "#F3F4F6");
         card.addView(mdBox);
+
+        if (!isUser) {
+            LinearLayout actionRow = new LinearLayout(this);
+            actionRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionRow.setGravity(Gravity.END);
+            actionRow.setPadding(0, dp(6), 0, 0);
+
+            Button btnCopy = makeActionBtn("📋 复制", "#181C28", "#94A3B8");
+            btnCopy.setTextSize(11f);
+            btnCopy.setPadding(dp(10), dp(2), dp(10), dp(2));
+            btnCopy.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)));
+            btnCopy.setOnClickListener(v -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("ShellMind", text != null ? text : ""));
+                }
+                Toast.makeText(MainActivity.this, "已复制回复", Toast.LENGTH_SHORT).show();
+            });
+            actionRow.addView(btnCopy);
+
+            if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+                Button btnEscalate = makeActionBtn("🧠 升维交主脑", "#231936", "#E879F9");
+                btnEscalate.setTextSize(11f);
+                btnEscalate.setPadding(dp(10), dp(2), dp(10), dp(2));
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(26));
+                elp.setMarginStart(dp(6));
+                btnEscalate.setLayoutParams(elp);
+                btnEscalate.setOnClickListener(v -> {
+                    switchTab("chat");
+                    CommandCoordinator.dispatchEscalatedToMainBrainAsync(
+                            MainActivity.this, associatedUserPrompt, text);
+                });
+                actionRow.addView(btnEscalate);
+            }
+            card.addView(actionRow);
+        }
 
         layoutMessages.addView(card);
         if (scroll) scrollToBottom();

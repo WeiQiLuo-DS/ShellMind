@@ -113,6 +113,69 @@ public class ConfigManager {
         return prefs(ctx).getString("thinking_policy", "AUTO");
     }
 
+    static String normalizeLubanRouteMode(String mode) {
+        if (mode == null) return "auto";
+        String m = mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("prefer_luban".equals(m) || "desktop_first".equals(m)) return "prefer_luban";
+        if ("local_only".equals(m)) return "local_only";
+        return "auto";
+    }
+
+    public static String getLubanRouteMode(Context ctx) {
+        if (ctx == null) return "auto";
+        return normalizeLubanRouteMode(prefs(ctx).getString("luban_route_mode", "auto"));
+    }
+
+    public static void setLubanRouteMode(Context ctx, String mode) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString("luban_route_mode", normalizeLubanRouteMode(mode)).apply();
+    }
+
+    static String normalizeLubanPreferredTier(String tier) {
+        if (tier == null) return "auto";
+        String t = tier.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("l1_web".equals(t) || "errand_no_qa".equals(t) || "l3_main".equals(t)) return t;
+        return "auto";
+    }
+
+    public static String getLubanPreferredTier(Context ctx) {
+        if (ctx == null) return "auto";
+        SharedPreferences sp = prefs(ctx);
+        String raw = sp.contains("luban_preferred_tier")
+                ? sp.getString("luban_preferred_tier", "auto")
+                : sp.getString("luban_tier", "auto");
+        return normalizeLubanPreferredTier(raw);
+    }
+
+    public static void setLubanPreferredTier(Context ctx, String tier) {
+        if (ctx == null) return;
+        String clean = normalizeLubanPreferredTier(tier);
+        prefs(ctx).edit()
+                .putString("luban_preferred_tier", clean)
+                .putString("luban_tier", clean)
+                .apply();
+    }
+
+    public static String getLubanTier(Context ctx) {
+        return getLubanPreferredTier(ctx);
+    }
+
+    static String normalizeLubanContextMode(String mode) {
+        if (mode == null) return "life";
+        String m = mode.trim().toLowerCase(java.util.Locale.ROOT);
+        return "engineering".equals(m) ? "engineering" : "life";
+    }
+
+    public static String getLubanContextMode(Context ctx) {
+        if (ctx == null) return "life";
+        return normalizeLubanContextMode(prefs(ctx).getString("luban_context_mode", "life"));
+    }
+
+    public static void setLubanContextMode(Context ctx, String mode) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString("luban_context_mode", normalizeLubanContextMode(mode)).apply();
+    }
+
     public static String getApiProtocol(Context ctx) {
         return prefs(ctx).getString("api_protocol", "AUTO");
     }
@@ -188,6 +251,20 @@ public class ConfigManager {
         if (patch.has("hud_default_level")) ed.putString("hud_default_level", patch.optString("hud_default_level", "L0").toUpperCase());
         if (patch.has("hud_alpha")) ed.putFloat("hud_alpha", (float) patch.optDouble("hud_alpha", 0.92));
         if (patch.has("thinking_policy")) ed.putString("thinking_policy", patch.optString("thinking_policy", "AUTO").toUpperCase());
+        if (patch.has("luban_route_mode")) {
+            ed.putString("luban_route_mode", normalizeLubanRouteMode(patch.optString("luban_route_mode", "auto")));
+        }
+        if (patch.has("luban_preferred_tier") || patch.has("luban_tier")) {
+            String rawTier = patch.has("luban_preferred_tier")
+                    ? patch.optString("luban_preferred_tier", "auto")
+                    : patch.optString("luban_tier", "auto");
+            String cleanTier = normalizeLubanPreferredTier(rawTier);
+            ed.putString("luban_preferred_tier", cleanTier);
+            ed.putString("luban_tier", cleanTier);
+        }
+        if (patch.has("luban_context_mode")) {
+            ed.putString("luban_context_mode", normalizeLubanContextMode(patch.optString("luban_context_mode", "life")));
+        }
         if (patch.has("api_protocol")) ed.putString("api_protocol", patch.optString("api_protocol", "AUTO").toUpperCase());
         if (patch.has("privacy_blacklist")) ed.putString("privacy_blacklist", patch.optString("privacy_blacklist"));
         if (patch.has("luban_url")) ed.putString("luban_url", patch.optString("luban_url"));
@@ -220,6 +297,10 @@ public class ConfigManager {
             out.put("hud_default_level", getHudDefaultLevel(ctx));
             out.put("hud_alpha", Math.round(getHudAlpha(ctx) * 100.0) / 100.0);
             out.put("thinking_policy", getThinkingPolicy(ctx));
+            out.put("luban_route_mode", getLubanRouteMode(ctx));
+            out.put("luban_preferred_tier", getLubanPreferredTier(ctx));
+            out.put("luban_tier", getLubanPreferredTier(ctx));
+            out.put("luban_context_mode", getLubanContextMode(ctx));
             out.put("api_protocol", getApiProtocol(ctx));
             out.put("base_url", sp.getString("base_url", "https://generativelanguage.googleapis.com/v1beta"));
             out.put("privacy_blacklist", getPrivacyBlacklist(ctx));

@@ -128,6 +128,10 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         return instance;
     }
 
+    public static void markDisablingAndClearInstance() {
+        instance = null;
+    }
+
     public static ShellMindAccessibilityService awaitInstance(long timeoutMs) {
         ShellMindAccessibilityService cur = instance;
         if (cur != null) return cur;
@@ -583,15 +587,36 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             for (AccessibilityNodeInfo m : matches) {
                 if (m == null || !m.isVisibleToUser() || m.isPassword()) continue;
                 if (isNodePaymentConfirm(m, hasNoPin)) continue;
+                Rect mRect = new Rect();
+                m.getBoundsInScreen(mRect);
+                if (mRect.width() > 0 && mRect.height() > 0
+                        && isPointOnPaymentConfirmButton(targetDisplayId, mRect.centerX(), mRect.centerY())) {
+                    continue;
+                }
                 AccessibilityNodeInfo clickable = m;
                 int depth = 0;
                 while (clickable != null && !clickable.isClickable() && depth < 5) {
                     clickable = clickable.getParent();
                     depth++;
                 }
+                Rect cRect = new Rect();
+                if (clickable != null) {
+                    clickable.getBoundsInScreen(cRect);
+                }
                 if (clickable != null && clickable.isClickable() && !clickable.isPassword()
                         && !isNodePaymentConfirm(clickable, hasNoPin)) {
+                    if (cRect.width() > 0 && cRect.height() > 0
+                            && isPointOnPaymentConfirmButton(targetDisplayId, cRect.centerX(), cRect.centerY())) {
+                        continue;
+                    }
                     if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                }
+                Rect tapRect = (mRect.width() > 0 && mRect.height() > 0) ? mRect : cRect;
+                if (tapRect.width() > 0 && tapRect.height() > 0
+                        && !isPointOnPaymentConfirmButton(targetDisplayId, tapRect.centerX(), tapRect.centerY())) {
+                    if (dispatchTapOnDisplay(targetDisplayId, tapRect.centerX(), tapRect.centerY())) {
+                        return true;
+                    }
                 }
             }
         }
@@ -608,13 +633,23 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (win == null) continue;
             AccessibilityNodeInfo root = win.getRoot();
             if (root == null) continue;
+            String wPkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+            if ("io.github.shellmind".equals(wPkg)) continue;
             AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (target == null || !target.isEditable()) target = findFirstEditable(root);
             if (target != null && !target.isPassword()) {
+                Rect r = new Rect();
+                target.getBoundsInScreen(r);
                 target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
                 Bundle args = new Bundle();
                 args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
                 if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+                if (r.width() > 0 && r.height() > 0
+                        && dispatchTapOnDisplay(targetDisplayId, r.centerX(), r.centerY())) {
+                    try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+                }
             }
         }
         return targetDisplayId <= 0 && inputTextIntoEditable(text);
@@ -948,6 +983,78 @@ public class ShellMindAccessibilityService extends AccessibilityService {
                 }, null);
         if (!accepted) return false;
         try { latch.await(durationMs + 600, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok[0];
+    }
+
+    public boolean dispatchTapOnDisplay(int displayId, int x, int y) {
+        if (x < 0 || y < 0) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && displayId > 0) return false;
+        String[] guard = evaluateGuardAcrossDisplay(displayId);
+        if (!"normal".equals(guard[0])) return false;
+        if (isPointOnPaymentConfirmButton(displayId, x, y)) return false;
+
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            OverlayHudManager.showTargetHalo(this, new Rect(x - 36, y - 36, x + 36, y + 36), "点击目标", "");
+        }
+
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, 55);
+        GestureDescription.Builder builder = new GestureDescription.Builder().addStroke(stroke);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && displayId >= 0) {
+            builder.setDisplayId(displayId);
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] ok = new boolean[]{false};
+        boolean accepted = dispatchGesture(builder.build(),
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        ok[0] = true;
+                        latch.countDown();
+                    }
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, null);
+        if (!accepted) return false;
+        try { latch.await(800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok[0];
+    }
+
+    public boolean dispatchSwipeOnDisplay(int displayId, int x1, int y1, int x2, int y2, long durationMs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && displayId > 0) return false;
+        String[] guard = evaluateGuardAcrossDisplay(displayId);
+        if (!"normal".equals(guard[0])) return false;
+
+        long clampedMs = Math.max(120, durationMs);
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, clampedMs);
+        GestureDescription.Builder builder = new GestureDescription.Builder().addStroke(stroke);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && displayId >= 0) {
+            builder.setDisplayId(displayId);
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] ok = new boolean[]{false};
+        boolean accepted = dispatchGesture(builder.build(),
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        ok[0] = true;
+                        latch.countDown();
+                    }
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, null);
+        if (!accepted) return false;
+        try { latch.await(clampedMs + 600, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
         return ok[0];
     }
 }

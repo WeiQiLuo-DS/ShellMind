@@ -43,7 +43,7 @@ public class SelfDiagnostics {
         JSONObject self = new JSONObject();
         try {
             self.put("appId", ctx.getPackageName());
-            String dynamicVer = "2.4.0-luban";
+            String dynamicVer = "3.0.0";
             try {
                 dynamicVer = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             } catch (Throwable ignored) {}
@@ -51,7 +51,7 @@ public class SelfDiagnostics {
             self.put("modelProfile", ModelProfileManager.buildPublicSummaryJson(ctx));
             self.put("architectureNote",
                     "原版 moe.shizuku.privileged.api 已主动卸载以规避游戏反作弊与银行黑名单检测；"
-                            + "本应用通过 ADB 一次性植入永久过户火种权限 (SEED✓)，脱离电脑与重启后依然永久有效，严禁再引导用户去安装或授权原版 Shizuku。");
+                            + "本应用通过 ADB 一次性植入免电脑长期授权 (SEED✓)，脱离电脑与重启后依然永久有效，严禁再引导用户去安装或授权原版 Shizuku。");
 
             JSONObject perms = new JSONObject();
             perms.put("WRITE_SECURE_SETTINGS", PrivilegeSeedManager.hasWriteSecureSettings(ctx));
@@ -81,10 +81,10 @@ public class SelfDiagnostics {
             JSONArray modules = new JSONArray()
                     .put("OverlayHudManager: 38dp贴边半隐微悬浮球(L0) + 底部灵动直听收音舱(L1, 含FOREGROUND_SERVICE_MICROPHONE后台录音保权与[⌨键盘]切换)")
                     .put("UniversalVoiceEngine: 4级跨输入法直听瀑布流 (系统外部RecognitionService -> 麦克风VAD一步直听 -> 可选输入法直连 -> 输入法语音面板兜底)")
-                    .put("PrivilegeSeedManager + PrivilegeExecutor: 进程内ContentResolver直写Settings(Global/Secure/System) + 35ms零驻留脉冲无障碍 + DUMP直读")
-                    .put("FastNluEngine + StateSnapshotManager: <1ms AC多模自动机快反射 + 5ms状态快照栈一键撤回")
+                    .put("PrivilegeSeedManager + PrivilegeExecutor: 进程内ContentResolver直写Settings(Global/Secure/System) + 35ms零驻留临时无障碍读屏 + DUMP直读")
+                    .put("FastNluEngine + StateSnapshotManager: <1ms AC多模自动机本地秒执行 + 5ms状态快照栈一键撤回")
                     .put("ShizukuCompatHub + StealthShizukuServer: 免原版Shizuku给Key Mapper/AppOps等白名单应用按需投递IShizukuService Binder")
-                    .put("DualMemoryVault + LubanRemoteClient: PocketLedger瞬态跑腿账本 + SQLite FTS4全文记忆库 + 桌面端dsh-luban(:8952)双向远控");
+                    .put("DualMemoryVault + LubanRemoteClient: 临时跑腿待办 + SQLite FTS4全文记忆库 + 桌面端dsh-luban(:8952)双向远控");
             self.put("internalSubsystems", modules);
         } catch (Throwable ignored) {}
         return self;

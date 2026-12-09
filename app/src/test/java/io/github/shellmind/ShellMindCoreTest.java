@@ -360,8 +360,18 @@ public class ShellMindCoreTest {
         assertEquals("美团", merged.getString("app"));
         assertEquals("温泉", merged.getString("query"));
 
-        assertFalse(AiRouterClient.shouldIncludeMaintenanceTools("去美团查一下温泉价格"));
-        assertTrue(AiRouterClient.shouldIncludeMaintenanceTools("把主题配色改成暗夜绿"));
+        JSONObject mergedCfg = CommandCoordinator.mergeConfigPatchArgs(new JSONObject()
+                .put("tts_mode", "OFF")
+                .put("luban_tier", "l1_web")
+                .put("patch", new JSONObject().put("haptic_enabled", false)));
+        assertEquals("OFF", mergedCfg.getString("tts_mode"));
+        assertEquals("l1_web", mergedCfg.getString("luban_tier"));
+        assertFalse(mergedCfg.getBoolean("haptic_enabled"));
+
+        JSONObject unknownTool = new JSONObject(CommandCoordinator.buildUnknownToolJson("bad_tool_xyz"));
+        assertFalse(unknownTool.getBoolean("ok"));
+        assertEquals("unknown_tool", unknownTool.getString("error"));
+        assertTrue(unknownTool.getString("message").contains("bad_tool_xyz"));
     }
 
     @Test
@@ -446,7 +456,21 @@ public class ShellMindCoreTest {
 
             int removed = HarnessSessionStore.compactLlmHistory(tmpRoot, def.id, 2);
             assertEquals(2, removed);
-            assertEquals(2, HarnessSessionStore.loadLlmHistory(tmpRoot, def.id).length());
+            JSONArray afterCompact = HarnessSessionStore.loadLlmHistory(tmpRoot, def.id);
+            // 2 synthetic summary turns + 2 kept turns = 4
+            assertEquals(4, afterCompact.length());
+            assertEquals("user", afterCompact.getJSONObject(0).getString("role"));
+            assertTrue(afterCompact.getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+                    .startsWith("[前序会话归档摘要]"));
+            assertEquals("model", afterCompact.getJSONObject(1).getString("role"));
+            assertEquals("user", afterCompact.getJSONObject(2).getString("role"));
+            assertEquals("第二轮", afterCompact.getJSONObject(2).getJSONArray("parts").getJSONObject(0).getString("text"));
+
+            String exportedMd = HarnessSessionStore.exportSessionMarkdown(tmpRoot, def.id);
+            assertTrue(exportedMd.contains("# "));
+            assertTrue(exportedMd.contains("帮我对比一下杭州西湖附近酒店价格"));
+            assertTrue(exportedMd.contains("已找到三家候选酒店。"));
+            assertTrue(exportedMd.contains("com.sankuai.meituan"));
 
             HarnessSessionStore.SessionMeta afterDel = HarnessSessionStore.deleteSession(tmpRoot, s2.id);
             assertNotNull(afterDel);
@@ -756,6 +780,160 @@ public class ShellMindCoreTest {
         } finally {
             conn.disconnect();
         }
+    }
+
+    @Test
+    public void compactLlmHistoryAvoidsFunctionResponseAndModelBoundary() throws Exception {
+        File tmpRoot = Files.createTempDirectory("sm_compact_boundary").toFile();
+        try {
+            HarnessSessionStore.SessionMeta s = HarnessSessionStore.createNewSession(tmpRoot, "工具边界测试");
+            JSONArray hist = new JSONArray();
+            // 0: clean user
+            hist.put(new JSONObject().put("role", "user").put("parts",
+                    new JSONArray().put(new JSONObject().put("text", "第一问"))));
+            // 1: model text
+            hist.put(new JSONObject().put("role", "model").put("parts",
+                    new JSONArray().put(new JSONObject().put("text", "第一答"))));
+            // 2: clean user
+            hist.put(new JSONObject().put("role", "user").put("parts",
+                    new JSONArray().put(new JSONObject().put("text", "帮我查酒店"))));
+            // 3: model functionCall
+            hist.put(new JSONObject().put("role", "model").put("parts",
+                    new JSONArray().put(new JSONObject().put("functionCall",
+                            new JSONObject().put("name", "bg_app_session").put("args", new JSONObject())))));
+            // 4: user functionResponse (MUST NOT be sliced as turn 0!)
+            hist.put(new JSONObject().put("role", "user").put("parts",
+                    new JSONArray().put(new JSONObject().put("functionResponse",
+                            new JSONObject().put("name", "bg_app_session").put("response", new JSONObject())))));
+            // 5: model final answer
+            hist.put(new JSONObject().put("role", "model").put("parts",
+                    new JSONArray().put(new JSONObject().put("text", "酒店结果如下"))));
+
+            HarnessSessionStore.saveLlmHistory(tmpRoot, s.id, hist);
+            // total=6, keep=2 -> targetStart=4 (functionResponse), forward=5 (model), backward=2 (clean user)
+            int removed = HarnessSessionStore.compactLlmHistory(tmpRoot, s.id, 2);
+            assertEquals(2, removed);
+
+            JSONArray compacted = HarnessSessionStore.loadLlmHistory(tmpRoot, s.id);
+            assertEquals(6, compacted.length());
+            assertTrue(HarnessSessionStore.isCleanTextUserTurn(compacted.getJSONObject(0)));
+            assertEquals("model", compacted.getJSONObject(1).getString("role"));
+            assertTrue(HarnessSessionStore.isCleanTextUserTurn(compacted.getJSONObject(2)));
+            assertEquals("帮我查酒店",
+                    compacted.getJSONObject(2).getJSONArray("parts").getJSONObject(0).getString("text"));
+            assertTrue(compacted.getJSONObject(4).getJSONArray("parts").getJSONObject(0).has("functionResponse"));
+        } finally {
+            deleteDirRecursively(tmpRoot);
+        }
+    }
+
+    @Test
+    public void appRecipeVaultListFullAndDelete() throws Exception {
+        File tmpDir = Files.createTempDirectory("sm_recipe_vault").toFile();
+        try {
+            JSONObject saved = AppRecipeVault.saveRecipe(tmpDir, new JSONObject()
+                    .put("pkg", "com.example.shop")
+                    .put("appName", "示例商城")
+                    .put("entryUriTemplate", "shop://search?q={query}")
+                    .put("dismissHints", new JSONArray().put("跳过"))
+                    .put("verifiedStepsNote", "首页直接搜"));
+            assertNotNull(saved);
+
+            JSONArray full = AppRecipeVault.listRecipesFull(tmpDir);
+            assertEquals(1, full.length());
+            assertEquals("com.example.shop", full.getJSONObject(0).getString("pkg"));
+            assertEquals("首页直接搜", full.getJSONObject(0).getString("verifiedStepsNote"));
+            assertTrue(full.getJSONObject(0).getLong("updatedAt") > 0);
+
+            assertFalse(AppRecipeVault.deleteRecipe(tmpDir, "../escape"));
+            assertTrue(AppRecipeVault.deleteRecipe(tmpDir, "com.example.shop"));
+            assertFalse(AppRecipeVault.deleteRecipe(tmpDir, "com.example.shop"));
+            assertEquals(0, AppRecipeVault.listRecipesFull(tmpDir).length());
+        } finally {
+            deleteDirRecursively(tmpDir);
+        }
+    }
+
+    @Test
+    public void lubanV3RoutingNormalizersAndDialogueRelayFormat() throws Exception {
+        assertEquals("auto", ConfigManager.normalizeLubanRouteMode(null));
+        assertEquals("prefer_luban", ConfigManager.normalizeLubanRouteMode("PREFER_LUBAN"));
+        assertEquals("prefer_luban", ConfigManager.normalizeLubanRouteMode("desktop_first"));
+        assertEquals("local_only", ConfigManager.normalizeLubanRouteMode("local_only"));
+        assertEquals("auto", ConfigManager.normalizeLubanRouteMode("unknown"));
+
+        assertEquals("auto", ConfigManager.normalizeLubanPreferredTier("anything"));
+        assertEquals("l1_web", ConfigManager.normalizeLubanPreferredTier("L1_WEB"));
+        assertEquals("errand_no_qa", ConfigManager.normalizeLubanPreferredTier("errand_no_qa"));
+        assertEquals("l3_main", ConfigManager.normalizeLubanPreferredTier("l3_main"));
+
+        assertEquals("life", ConfigManager.normalizeLubanContextMode(null));
+        assertEquals("engineering", ConfigManager.normalizeLubanContextMode("ENGINEERING"));
+        assertEquals("life", ConfigManager.normalizeLubanContextMode("other"));
+
+        assertEquals("桌面鲁班 · 主脑", CommandCoordinator.formatLubanModelTag("l3_main", false));
+        assertEquals("桌面鲁班 · 主脑", CommandCoordinator.formatLubanModelTag("l1_web", true));
+        assertEquals("桌面鲁班 · 快查", CommandCoordinator.formatLubanModelTag("errand_no_qa", false));
+        assertEquals("桌面鲁班 · 免费草稿", CommandCoordinator.formatLubanModelTag("l1_web", false));
+        assertEquals("桌面鲁班 · 智能分级", CommandCoordinator.formatLubanModelTag("auto", false));
+
+        JSONObject relayResp = new JSONObject()
+                .put("reqId", "rev_abc")
+                .put("ok", true)
+                .put("status", 200)
+                .put("reply", "已投递给 @coordinator")
+                .put("tier", "dialogue")
+                .put("data", new JSONObject()
+                        .put("ok", true)
+                        .put("items", new JSONArray().put(new JSONObject()
+                                .put("actor", "human:mobile")
+                                .put("to", "@coordinator")
+                                .put("message", "查进度"))));
+        JSONObject normalized = LubanRemoteClient.normalizeReverseDialogueResponse(relayResp);
+        assertNotNull(normalized);
+        assertTrue(normalized.getBoolean("ok"));
+        assertEquals(200, normalized.getInt("httpCode"));
+        assertTrue(normalized.getBoolean("viaReverseRelay"));
+        assertEquals(1, normalized.getJSONArray("items").length());
+
+        JSONObject relayErr = new JSONObject()
+                .put("ok", false)
+                .put("status", 400)
+                .put("reply", "dialogue 需要非空的 message 内容");
+        JSONObject normalizedErr = LubanRemoteClient.normalizeReverseDialogueResponse(relayErr);
+        assertNotNull(normalizedErr);
+        assertFalse(normalizedErr.getBoolean("ok"));
+        assertEquals(400, normalizedErr.getInt("httpCode"));
+        assertEquals("dialogue 需要非空的 message 内容", normalizedErr.getString("error"));
+    }
+
+    @Test
+    public void bgVirtualDisplayNormalizeActionStepHandlesAliasesAndCoords() throws Exception {
+        JSONObject tapCxCy = BgVirtualDisplayManager.normalizeActionStep(new JSONObject()
+                .put("op", "tap").put("cx", 420).put("cy", 860));
+        assertEquals("tap_xy", tapCxCy.getString("op"));
+        assertEquals(420, tapCxCy.getInt("x"));
+        assertEquals(860, tapCxCy.getInt("y"));
+
+        JSONObject clickWithText = BgVirtualDisplayManager.normalizeActionStep(new JSONObject()
+                .put("op", "click").put("text", "立即预订"));
+        assertEquals("click_text", clickWithText.getString("op"));
+        assertEquals("立即预订", clickWithText.getString("target"));
+
+        JSONObject clickWithCoords = BgVirtualDisplayManager.normalizeActionStep(new JSONObject()
+                .put("op", "CLICK").put("cx", 180).put("cy", 320));
+        assertEquals("tap_xy", clickWithCoords.getString("op"));
+        assertEquals(180, clickWithCoords.getInt("x"));
+        assertEquals(320, clickWithCoords.getInt("y"));
+
+        JSONObject clickXy = BgVirtualDisplayManager.normalizeActionStep(new JSONObject()
+                .put("op", "click_xy").put("x", 99).put("y", 200));
+        assertEquals("tap_xy", clickXy.getString("op"));
+        assertEquals(99, clickXy.getInt("x"));
+        assertEquals(200, clickXy.getInt("y"));
+
+        JSONObject empty = BgVirtualDisplayManager.normalizeActionStep(null);
+        assertEquals(0, empty.length());
     }
 
     private static HarnessSessionStore.SessionMeta findSessionById(

@@ -133,19 +133,6 @@ public class AiRouterClient {
         return "LOW";
     }
 
-    static boolean shouldIncludeMaintenanceTools(String latestUserText) {
-        if (latestUserText == null || latestUserText.trim().isEmpty()) return false;
-        String low = latestUserText.toLowerCase(Locale.ROOT);
-        String[] keywords = {
-                "theme", "配色", "主题", "皮肤", "ui", "设置", "配置", "key", "api",
-                "模型", "升级", "更新", "apk", "shizuku", "权限", "体检", "排版", "布局", "font", "字体"
-        };
-        for (String kw : keywords) {
-            if (low.contains(kw)) return true;
-        }
-        return false;
-    }
-
     private static String detectLatestUserModality(JSONArray history) {
         if (history == null || history.length() == 0) return "";
         JSONObject last = history.optJSONObject(history.length() - 1);
@@ -198,10 +185,9 @@ public class AiRouterClient {
         String slotRoute = primarySlot.optString("networkRoute", "auto");
         boolean openAiMode = ModelProfileManager.PROTO_OPENAI.equals(primarySlot.optString("wireProtocol"))
                 || isOpenAiProtocol(ctx, baseUrl);
-        boolean includeMaintenance = shouldIncludeMaintenanceTools(latestUserText);
         String effectiveThink = resolveAdaptiveThinking(ctx, thinkingLevel, latestUserText, toolLoopStep);
         String sysPrompt = buildFrozenSystemInstruction(
-                ctx, modeDesc, currentThemeJson, sensitiveScreenConfinement, includeMaintenance);
+                ctx, modeDesc, currentThemeJson, sensitiveScreenConfinement);
         JSONArray toolDecls = buildToolDeclarations(ctx, sensitiveScreenConfinement, latestUserText);
         String mediaModality = detectLatestUserModality(history);
 
@@ -299,18 +285,17 @@ public class AiRouterClient {
             Context ctx,
             String modeDesc,
             String currentThemeJson,
-            boolean sensitiveConfinement,
-            boolean includeMaintenance
+            boolean sensitiveConfinement
     ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是手机版鲁班工作台 (ShellMind v2.7) 的混合型 AI 大管家。\n")
+        sb.append("你是手机版鲁班工作台 (ShellMind v3.0) 的混合型 AI 大管家。\n")
                 .append("## 混合型大管家核心准则（隐身优先 · 扁平直调 · 诚实可靠）\n")
-                .append("0. **自身家底与自省**：本应用自带永久火种 (`SEED✓`)，无需原版 Shizuku；排查自身运行故障时先调 `inspect_self_diagnostics`。\n")
+                .append("0. **自身状态与自省**：本应用自带免电脑长期授权 (`SEED✓`)，无需原版 Shizuku；排查自身运行故障时先调 `inspect_self_diagnostics`。\n")
                 .append("1. **隐身后台优先，严禁抢屏幕**：查价格/查房态/比价/读取小红书等分享短链或第三方 App 内容，必须优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台隐身副屏静默完成，严禁前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App/跳到某页面给我看”时才走前台直达！\n")
                 .append("2. **一步搜与扁平操作**：在隐身副屏中支持直接传 `app` 中文名（如“美团”“小红书”“携程”）；查词直接调 `bg_app_session(op=\"search\", app=..., query=...)` 一步到位（自带自动跳过开屏弹窗与 `pageDigest` 摘要）；单步点选/输入/翻页直接传 `click_text` / `input_text` / `key_action`。\n")
                 .append("3. **支付红线与人类交接**：遇到登录滑块、人脸/密码或最终付款确认按钮时，若页面已阻塞或需本人付款，调用 `bg_app_session(op=\"handoff\")` 交由机主顺手确认；价格与商品详情照常读取。\n")
                 .append("4. **跨品牌 OEM 与第三方协同**：翻译/识屏/原厂能力调 `invoke_oem_capability`；实时语音通话/多模态协同调 `launch_companion_ai`；并行小窗调 `launch_app_freeform`。\n")
-                .append("5. **闭环写回与双账本**：跑通的新路径调 `record_asset_route` 写回；取件码/临时待办记入 `manage_pocket_ledger`，长期偏好/纠偏写入 `manage_memory_vault`。\n")
+                .append("5. **闭环写回与长期记忆与临时待办**：跑通的新路径调 `record_asset_route` 写回；取件码/临时待办记入 `manage_pocket_ledger`，长期偏好/纠偏写入 `manage_memory_vault`。\n")
                 .append("6. **诚实简洁**：只陈述工具核验过的真实结果，用紧凑清晰的 Markdown 回复。\n\n");
 
         // 会话级冻结资产卡快照 + 机主长期记忆快照放在动态尾部之前（最大化前缀 KV Cache 命中率）
@@ -323,11 +308,39 @@ public class AiRouterClient {
         // 动态尾段（放在冻结前缀之后）
         sb.append("### 当前动态运行态\n")
                 .append("- **本地高权限通道**：").append(modeDesc).append("\n");
-        if (includeMaintenance && currentThemeJson != null && !currentThemeJson.isEmpty()) {
+        String recipeSummaryLine = formatSavedRecipesLine(ctx);
+        if (!recipeSummaryLine.isEmpty()) {
+            sb.append("- **已保存应用配方**：").append(recipeSummaryLine).append("\n");
+        }
+        if (currentThemeJson != null && !currentThemeJson.isEmpty()) {
             sb.append("- **当前主题 JSON**：").append(currentThemeJson).append("\n");
         }
         if (sensitiveConfinement) {
             sb.append("- ⚠ **当前前台检测到支付/密码敏感元素**：所有最终付款确认点击已被动作层强制拦截，请勿尝试点击付款按钮，如需付款请引导机主本人完成。\n");
+        }
+        return sb.toString();
+    }
+
+    static String formatSavedRecipesLine(Context ctx) {
+        if (ctx == null) return "";
+        JSONArray recipes = AppRecipeVault.listRecipesSummary(ctx);
+        if (recipes == null || recipes.length() == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < recipes.length(); i++) {
+            JSONObject r = recipes.optJSONObject(i);
+            if (r == null) continue;
+            String appName = r.optString("appName", "").trim();
+            String pkg = r.optString("pkg", "").trim();
+            String tpl = r.optString("entryUriTemplate", "").trim();
+            if (appName.isEmpty() && pkg.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(appName.isEmpty() ? pkg : appName);
+            if (!pkg.isEmpty() && !pkg.equals(appName)) {
+                sb.append("(").append(pkg).append(")");
+            }
+            if (!tpl.isEmpty()) {
+                sb.append("->").append(tpl);
+            }
         }
         return sb.toString();
     }
@@ -338,55 +351,52 @@ public class AiRouterClient {
 
     public static JSONArray buildToolDeclarations(
             Context ctx, boolean sensitiveConfinement, String latestUserText) throws Exception {
-        boolean includeMaintenance = shouldIncludeMaintenanceTools(latestUserText);
         JSONArray decls = new JSONArray();
 
         // 0. inspect_self_diagnostics
         decls.put(new JSONObject()
                 .put("name", "inspect_self_diagnostics")
-                .put("description", "读取 ShellMind 自身实时权限真值、6缝全链路体检报告及内部语音引擎/悬浮球最近45条遥测日志（排查自身故障必调）")
+                .put("description", "读取 ShellMind 自身实时权限真值、全链路体检报告及最近45条遥测日志（排查自身故障必调）")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("refresh_assets", prop("BOOLEAN", "是否同步刷新本机资产卡快照，默认 false")))));
 
-        if (includeMaintenance) {
-            // 0.1 inspect_ui_layout
-            decls.put(new JSONObject()
-                    .put("name", "inspect_ui_layout")
-                    .put("description", "无需截屏和视觉Token，直接检测当前 ShellMind 前台窗口所有按钮和文字控件是否存在上下/左右裁切溢出 (CLIPPED_Y/CLIPPED_X)")
-                    .put("parameters", new JSONObject().put("type", "OBJECT").put("properties", new JSONObject())));
+        // 0.1 inspect_ui_layout
+        decls.put(new JSONObject()
+                .put("name", "inspect_ui_layout")
+                .put("description", "无截屏零流量检测当前窗口控件是否存在裁切溢出 (CLIPPED_Y/CLIPPED_X)")
+                .put("parameters", new JSONObject().put("type", "OBJECT").put("properties", new JSONObject())));
 
-            // 0.2 probe_model_capabilities
-            decls.put(new JSONObject()
-                    .put("name", "probe_model_capabilities")
-                    .put("description", "实测当前主模型或视觉/语音副手模型的网络直连、看图、语音直听与ASR能力并持久化到 model-profile.json；可选拉取可用模型列表")
-                    .put("parameters", new JSONObject().put("type", "OBJECT")
-                            .put("properties", new JSONObject()
-                                    .put("slot", prop("STRING", "primary | helper | status（status 仅查当前档案，不发探针）"))
-                                    .put("fetch_models", prop("BOOLEAN", "是否同时请求远端 /models 接口拉取模型清单")))
-                            .put("required", new JSONArray().put("slot"))));
+        // 0.2 probe_model_capabilities
+        decls.put(new JSONObject()
+                .put("name", "probe_model_capabilities")
+                .put("description", "实测主/副模型直连、看图与语音能力并保存档案；可选拉取远端模型清单")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("slot", prop("STRING", "primary | helper | status（status 仅查当前档案，不发探针）"))
+                                .put("fetch_models", prop("BOOLEAN", "是否同时请求远端 /models 接口拉取模型清单")))
+                        .put("required", new JSONArray().put("slot"))));
 
-            // 0.3 request_credential_card
-            decls.put(new JSONObject()
-                    .put("name", "request_credential_card")
-                    .put("description", "在聊天流中弹出纯本地加密凭证配置卡引导机主配置主模型或视觉/语音副模型（密钥仅存本机，绝不上云）。仅返回脱敏能力结论")
-                    .put("parameters", new JSONObject().put("type", "OBJECT")
-                            .put("properties", new JSONObject()
-                                    .put("slot", prop("STRING", "primary（切换主模型）| helper（新增看图/听声副模型）"))
-                                    .put("title", prop("STRING", "卡片标题，如“配置视觉副模型”"))
-                                    .put("preset_provider", prop("STRING", "gemini | doubao | deepseek | siliconflow | qwen | openrouter | custom"))
-                                    .put("reason", prop("STRING", "向机主说明为什么需要配置它")))
-                            .put("required", new JSONArray().put("slot").put("title"))));
+        // 0.3 request_credential_card
+        decls.put(new JSONObject()
+                .put("name", "request_credential_card")
+                .put("description", "弹出纯本地加密凭证配置卡引导机主配置主模型或看图/听声副模型（密钥不上云）")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("slot", prop("STRING", "primary（切换主模型）| helper（新增看图/听声副模型）"))
+                                .put("title", prop("STRING", "卡片标题，如“配置视觉副模型”"))
+                                .put("preset_provider", prop("STRING", "gemini | doubao | deepseek | siliconflow | qwen | openrouter | custom"))
+                                .put("reason", prop("STRING", "向机主说明为什么需要配置它")))
+                        .put("required", new JSONArray().put("slot").put("title"))));
 
-            // 0.5 install_apk_update
-            decls.put(new JSONObject()
-                    .put("name", "install_apk_update")
-                    .put("description", "校验证书签名与文件存在后，在机主当面批准下调用 pm install -r 无损覆盖更新 ShellMind 安装包（严禁卸载清数据）")
-                    .put("parameters", new JSONObject().put("type", "OBJECT")
-                            .put("properties", new JSONObject()
-                                    .put("apk_path", prop("STRING", "本机 APK 绝对路径，如 /data/local/tmp/update.apk")))
-                            .put("required", new JSONArray().put("apk_path"))));
-        }
+        // 0.5 install_apk_update
+        decls.put(new JSONObject()
+                .put("name", "install_apk_update")
+                .put("description", "校验证书签名后在机主批准下无损覆盖更新 ShellMind 安装包（不卸载不清数据）")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("apk_path", prop("STRING", "本机 APK 绝对路径，如 /data/local/tmp/update.apk")))
+                        .put("required", new JSONArray().put("apk_path"))));
 
         // 0.4 launch_companion_ai
         decls.put(new JSONObject()
@@ -460,7 +470,7 @@ public class AiRouterClient {
 
         decls.put(new JSONObject()
                 .put("name", "query_ui_tree")
-                .put("description", "毫秒级脉冲开启无障碍读取当前屏幕精简控件语义树（读完即刻归零关闭无障碍）")
+                .put("description", "临时开启无障碍读屏读取当前屏幕精简控件语义树（读完即刻关闭无障碍）")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("max_nodes", prop("INTEGER", "最大节点数 (默认 50)")))));
@@ -507,17 +517,15 @@ public class AiRouterClient {
                             .put("required", new JSONArray().put("package_or_component"))));
         }
 
-        // 4.2 Shizuku 隐身兼容中枢管理 (低频维护工具)
-        if (includeMaintenance) {
-            decls.put(new JSONObject()
-                    .put("name", "manage_shizuku_hub")
-                    .put("description", "管理 Shizuku 隐身供血中枢 (sm_shz_hub)：查询运行态、扫描依赖 Shizuku 的本机应用、生成启动命令或管理白名单")
-                    .put("parameters", new JSONObject().put("type", "OBJECT")
-                            .put("properties", new JSONObject()
-                                    .put("action", prop("STRING", "status | boot_cmd | allow_client | revoke_client"))
-                                    .put("target_pkg", prop("STRING", "allow_client/revoke_client 时的目标包名")))
-                            .put("required", new JSONArray().put("action"))));
-        }
+        // 4.2 内置权限共享服务管理
+        decls.put(new JSONObject()
+                .put("name", "manage_shizuku_hub")
+                .put("description", "管理内置权限共享服务 (sm_shz_hub)：查运行态、扫依赖应用、生成启动命令或管理白名单")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("action", prop("STRING", "status | boot_cmd | allow_client | revoke_client"))
+                                .put("target_pkg", prop("STRING", "allow_client/revoke_client 时的目标包名")))
+                        .put("required", new JSONArray().put("action"))));
 
         // 4.3 原厂助手委派（保留兼容）
         if (ConfigManager.isPartEnabled(ctx, "stock-assistant-scaffold")) {
@@ -543,11 +551,11 @@ public class AiRouterClient {
                             .put("required", new JSONArray().put("intent_key").put("action_spec"))));
         }
 
-        // 6 & 7. 双账本记忆
+        // 6 & 7. 长期记忆与临时待办
         if (ConfigManager.isPartEnabled(ctx, "dual-memory")) {
             decls.put(new JSONObject()
                     .put("name", "manage_pocket_ledger")
-                    .put("description", "管理「一本多相瞬态跑腿账本」(取件码/房间号/临时待办，不进长期记忆)：action=add|done|list")
+                    .put("description", "管理「临时待办本」(取件码/房间号/临时待办，不进长期记忆)：action=add|done|list")
                     .put("parameters", new JSONObject().put("type", "OBJECT")
                             .put("properties", new JSONObject()
                                     .put("action", prop("STRING", "add | done | list"))
@@ -585,46 +593,55 @@ public class AiRouterClient {
         if (ConfigManager.isPartEnabled(ctx, "luban-remote")) {
             decls.put(new JSONObject()
                     .put("name", "luban_remote")
-                    .put("description", "联动电脑桌面端鲁班工作台 (dsh-luban :8952)：action=state|command|decide")
+                    .put("description", "联动桌面端鲁班工作台 (dsh-luban :8952)：查状态、发指令、拍板及跨角色对话")
                     .put("parameters", new JSONObject().put("type", "OBJECT")
                             .put("properties", new JSONObject()
-                                    .put("action", prop("STRING", "state | command | decide"))
-                                    .put("command", prop("STRING", "远控指令如 /continue 或 /compact"))
+                                    .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list"))
+                                    .put("command", prop("STRING", "command 时的远控指令如 /continue 或 /compact"))
                                     .put("question_id", prop("STRING", "decide 拍板时的 questionId"))
-                                    .put("option_index", prop("INTEGER", "decide 拍板时的 1-based 选项序号")))
+                                    .put("option_index", prop("INTEGER", "decide 拍板时的 1-based 选项序号"))
+                                    .put("target", prop("STRING", "目标角色或工单：@coordinator | @worker.errand | @qa.blackbox | @T-..."))
+                                    .put("message", prop("STRING", "dialogue_send 时的消息内容"))
+                                    .put("ticket_id", prop("STRING", "可选工单 ID（如 T-...）"))
+                                    .put("urgent", prop("BOOLEAN", "是否加急对话"))
+                                    .put("tier", prop("STRING", "执行档位：auto | l1_web | errand_no_qa | l3_main"))
+                                    .put("context_mode", prop("STRING", "上下文模式：life | engineering")))
                             .put("required", new JSONArray().put("action"))));
         }
 
-        // 10 & 11. 热配置与热换肤 (低频维护工具)
-        if (includeMaintenance) {
-            if (ConfigManager.isPartEnabled(ctx, "dropin-skills")) {
-                decls.put(new JSONObject()
-                        .put("name", "update_config")
-                        .put("description", "实时热修改 ShellMind 档位、TTS 播报模式(OFF/HEADSET_ONLY/VOICE_WAKE_ONLY/ALWAYS)、12零件开关或透明度")
-                        .put("parameters", new JSONObject().put("type", "OBJECT")
-                                .put("properties", new JSONObject()
-                                        .put("patch", new JSONObject().put("type", "OBJECT")
-                                                .put("description", "配置补丁对象，如 {\"tts_mode\":\"HEADSET_ONLY\",\"profile\":\"HEADSET_VOICE\"}")))
-                                .put("required", new JSONArray().put("patch"))));
-            }
-
+        // 10 & 11. 热配置与热换肤
+        if (ConfigManager.isPartEnabled(ctx, "dropin-skills")) {
             decls.put(new JSONObject()
-                    .put("name", "update_theme")
-                    .put("description", "实时热更新界面主题颜色、圆角与字号倍率")
+                    .put("name", "update_config")
+                    .put("description", "热修改语音播报、震动、透明度、思考深度、桌面鲁班路由及档位等配置")
                     .put("parameters", new JSONObject().put("type", "OBJECT")
                             .put("properties", new JSONObject()
-                                    .put("purpose", prop("STRING", "修改说明"))
-                                    .put("name", prop("STRING", "主题名"))
-                                    .put("bg", prop("STRING", "主背景 #RRGGBB"))
-                                    .put("surface", prop("STRING", "顶底栏 #RRGGBB"))
-                                    .put("card", prop("STRING", "AI卡片 #RRGGBB"))
-                                    .put("userCard", prop("STRING", "用户卡片 #RRGGBB"))
-                                    .put("border", prop("STRING", "描边 #RRGGBB"))
-                                    .put("accent", prop("STRING", "强调色 #RRGGBB"))
-                                    .put("cornerRadiusDp", prop("INTEGER", "圆角 4~24"))
-                                    .put("fontScale", prop("NUMBER", "字号倍率 0.85~1.30")))
-                            .put("required", new JSONArray().put("purpose"))));
+                                    .put("tts_mode", prop("STRING", "OFF | HEADSET_ONLY | VOICE_WAKE_ONLY | ALWAYS"))
+                                    .put("haptic_enabled", prop("BOOLEAN", "是否开启触觉反馈"))
+                                    .put("hud_alpha", prop("NUMBER", "悬浮窗透明度 0.45~1.0"))
+                                    .put("thinking_policy", prop("STRING", "AUTO | LOW | HIGH | XHIGH"))
+                                    .put("luban_route_mode", prop("STRING", "桌面鲁班路由模式：auto | local_first | desktop_first"))
+                                    .put("luban_tier", prop("STRING", "桌面鲁班默认档位：auto | l1_web | errand_no_qa | l3_main"))
+                                    .put("patch", new JSONObject().put("type", "OBJECT")
+                                            .put("description", "可选配置补丁对象（如 profile、parts 等）")))));
         }
+
+        decls.put(new JSONObject()
+                .put("name", "update_theme")
+                .put("description", "实时热更新界面配色、圆角与字号倍率")
+                .put("parameters", new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject()
+                                .put("purpose", prop("STRING", "修改说明"))
+                                .put("name", prop("STRING", "主题名"))
+                                .put("bg", prop("STRING", "主背景 #RRGGBB"))
+                                .put("surface", prop("STRING", "顶底栏 #RRGGBB"))
+                                .put("card", prop("STRING", "AI卡片 #RRGGBB"))
+                                .put("userCard", prop("STRING", "用户卡片 #RRGGBB"))
+                                .put("border", prop("STRING", "描边 #RRGGBB"))
+                                .put("accent", prop("STRING", "强调色 #RRGGBB"))
+                                .put("cornerRadiusDp", prop("INTEGER", "圆角 4~24"))
+                                .put("fontScale", prop("NUMBER", "字号倍率 0.85~1.30")))
+                        .put("required", new JSONArray().put("purpose"))));
 
         return decls;
     }

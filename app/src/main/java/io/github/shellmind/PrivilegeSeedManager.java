@@ -18,8 +18,15 @@ import android.os.Process;
 import android.provider.Settings;
 import android.view.InputDevice;
 
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -241,6 +248,7 @@ public class PrivilegeSeedManager {
             }
             ShellMindAccessibilityService active = ShellMindAccessibilityService.getActiveInstance();
             if (active != null) {
+                ShellMindAccessibilityService.markDisablingAndClearInstance();
                 active.disableSelf();
             }
         } catch (Throwable ignored) {}
@@ -258,6 +266,7 @@ public class PrivilegeSeedManager {
             }
             ShellMindAccessibilityService active = ShellMindAccessibilityService.getActiveInstance();
             if (active != null && (prevServices == null || !prevServices.contains(A11Y_COMPONENT))) {
+                ShellMindAccessibilityService.markDisablingAndClearInstance();
                 active.disableSelf();
             }
         } catch (Throwable ignored) {}
@@ -336,6 +345,29 @@ public class PrivilegeSeedManager {
         return "⚠ 当前尚未授予永久设置权限（WRITE_SECURE_SETTINGS），请先前往「设置 → 关于本机」连续点击 7 次版本号开启开发者选项。";
     }
 
+    private static boolean isLocalHostAddress(InetAddress host) {
+        if (host == null) return false;
+        if (host.isLoopbackAddress()) return true;
+        try {
+            byte[] targetBytes = host.getAddress();
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            if (ifaces == null) return false;
+            while (ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (nif == null) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress local = addrs.nextElement();
+                    if (local == null) continue;
+                    if (local.equals(host) || Arrays.equals(local.getAddress(), targetBytes)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     /**
      * 无线调试自复活端口探测：自动拉起 adb_wifi_enabled=1 并通过 mDNS (_adb-tls-connect._tcp) 扫描本机端口
      */
@@ -348,6 +380,41 @@ public class PrivilegeSeedManager {
 
         final AtomicInteger foundPort = new AtomicInteger(-1);
         final CountDownLatch latch = new CountDownLatch(1);
+        final BlockingQueue<NsdServiceInfo> resolveQueue = new LinkedBlockingQueue<>();
+        final AtomicBoolean running = new AtomicBoolean(true);
+
+        Thread resolverThread = new Thread(() -> {
+            while (running.get() && foundPort.get() <= 0) {
+                try {
+                    NsdServiceInfo candidate = resolveQueue.poll(300, TimeUnit.MILLISECONDS);
+                    if (candidate == null) continue;
+                    final CountDownLatch oneLatch = new CountDownLatch(1);
+                    nsd.resolveService(candidate, new NsdManager.ResolveListener() {
+                        @Override
+                        public void onResolveFailed(NsdServiceInfo si, int err) {
+                            oneLatch.countDown();
+                        }
+
+                        @Override
+                        public void onServiceResolved(NsdServiceInfo si) {
+                            try {
+                                if (si != null && si.getPort() > 0 && isLocalHostAddress(si.getHost())) {
+                                    foundPort.compareAndSet(-1, si.getPort());
+                                    latch.countDown();
+                                }
+                            } finally {
+                                oneLatch.countDown();
+                            }
+                        }
+                    });
+                    oneLatch.await(1500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    break;
+                } catch (Throwable ignored) {}
+            }
+        }, "sm-nsd-resolver");
+        resolverThread.setDaemon(true);
+        resolverThread.start();
 
         NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { latch.countDown(); }
@@ -356,16 +423,9 @@ public class PrivilegeSeedManager {
             @Override public void onDiscoveryStopped(String serviceType) {}
             @Override
             public void onServiceFound(NsdServiceInfo serviceInfo) {
-                nsd.resolveService(serviceInfo, new NsdManager.ResolveListener() {
-                    @Override public void onResolveFailed(NsdServiceInfo si, int err) {}
-                    @Override
-                    public void onServiceResolved(NsdServiceInfo si) {
-                        if (si != null && si.getPort() > 0) {
-                            foundPort.compareAndSet(-1, si.getPort());
-                            latch.countDown();
-                        }
-                    }
-                });
+                if (serviceInfo != null && running.get() && foundPort.get() <= 0) {
+                    resolveQueue.offer(serviceInfo);
+                }
             }
             @Override public void onServiceLost(NsdServiceInfo serviceInfo) {}
         };
@@ -375,6 +435,8 @@ public class PrivilegeSeedManager {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Throwable ignored) {
         } finally {
+            running.set(false);
+            resolverThread.interrupt();
             try { nsd.stopServiceDiscovery(listener); } catch (Throwable ignored) {}
         }
         PrivilegeExecutor.ensureUserServiceAsync();
@@ -441,9 +503,9 @@ public class PrivilegeSeedManager {
         boolean seed = hasWriteSecureSettings(ctx);
         boolean shi = PrivilegeExecutor.isShizukuGranted();
         boolean root = PrivilegeExecutor.hasSuBinary();
-        if (seed && shi) return "SEED+ADB (永久火种 + Shizuku 双擎)";
-        if (seed && root) return "SEED+SU (永久火种 + Root 双擎)";
-        if (seed) return "SEED✓ (免电脑永久过户火种已激活)";
+        if (seed && shi) return "SEED+ADB (免电脑长期授权 + Shizuku)";
+        if (seed && root) return "SEED+SU (免电脑长期授权 + Root)";
+        if (seed) return "已开启免电脑长期授权";
         if (root) return "SU (Root 超级用户)";
         if (shi) return "ADB✓ (Shizuku UserService)";
         return "SH (基础沙箱模式)";

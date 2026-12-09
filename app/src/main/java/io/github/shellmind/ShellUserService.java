@@ -47,6 +47,7 @@ public class ShellUserService extends IShellService.Stub {
     private Handler bgHandler;
     private volatile int bgDisplayId = -1;
     private volatile boolean bgDisplayPublic = false;
+    private volatile boolean bgPublicUnavailableOnRom = false;
     private int bgWidth = 720;
     private int bgHeight = 1600;
     private volatile byte[] latestJpegBytes;
@@ -95,10 +96,12 @@ public class ShellUserService extends IShellService.Stub {
             int reqW = width > 240 ? Math.min(1440, width) : 720;
             int reqH = height > 320 ? Math.min(3200, height) : 1600;
             int reqDpi = dpi >= 120 ? Math.min(640, dpi) : 320;
-            if (bgDisplay != null && bgDisplayId > 0 && reqW == bgWidth && reqH == bgHeight && bgDisplayPublic) {
+            if (bgDisplay != null && bgDisplayId > 0 && reqW == bgWidth && reqH == bgHeight
+                    && (bgDisplayPublic || bgPublicUnavailableOnRom)) {
                 return bgDisplayId;
             }
             releaseBgDisplay();
+            bgPublicUnavailableOnRom = false;
 
             try {
                 exemptHiddenApisQuietly();
@@ -155,6 +158,7 @@ public class ShellUserService extends IShellService.Stub {
                             int dispFlags = d.getFlags();
                             boolean isPub = (dispFlags & Display.FLAG_PRIVATE) == 0;
                             bgDisplayPublic = isPub;
+                            bgPublicUnavailableOnRom = !isPub;
                             bgDiag = "ok tier=" + (t + 1) + " flags=" + flags + " id=" + bgDisplayId
                                     + " public=" + isPub + " dispFlags=" + dispFlags;
                             return bgDisplayId;
@@ -187,12 +191,13 @@ public class ShellUserService extends IShellService.Stub {
         int clampedQ = quality >= 30 ? Math.min(95, quality) : 76;
 
         byte[] cached = latestJpegBytes;
-        if (cached != null && cached.length > 0 && clampedSide >= 1024) {
+        long ageMs = System.currentTimeMillis() - lastEncodeMs;
+        if (cached != null && cached.length > 0 && clampedSide >= 1024 && ageMs < 180L) {
             return Base64.encodeToString(cached, Base64.NO_WRAP);
         }
 
         ImageReader r = bgReader;
-        if (r != null) {
+        if (r != null && (cached == null || cached.length == 0 || ageMs >= 180L || clampedSide < 1024)) {
             Image img = null;
             try {
                 img = r.acquireLatestImage();
@@ -200,6 +205,7 @@ public class ShellUserService extends IShellService.Stub {
                     byte[] fresh = imageToScaledJpeg(img, clampedSide, clampedQ);
                     if (fresh != null && fresh.length > 0) {
                         latestJpegBytes = fresh;
+                        lastEncodeMs = System.currentTimeMillis();
                         return Base64.encodeToString(fresh, Base64.NO_WRAP);
                     }
                 }
@@ -227,6 +233,7 @@ public class ShellUserService extends IShellService.Stub {
         synchronized (bgLock) {
             bgDisplayId = -1;
             bgDisplayPublic = false;
+            bgPublicUnavailableOnRom = false;
             latestJpegBytes = null;
             if (bgDisplay != null) {
                 try { bgDisplay.release(); } catch (Throwable ignored) {}
@@ -247,6 +254,16 @@ public class ShellUserService extends IShellService.Stub {
     @Override
     public String getBgDisplayDiag() {
         return bgDiag;
+    }
+
+    @Override
+    public int getBgDisplayWidth() {
+        return bgWidth;
+    }
+
+    @Override
+    public int getBgDisplayHeight() {
+        return bgHeight;
     }
 
     private static void exemptHiddenApisQuietly() {

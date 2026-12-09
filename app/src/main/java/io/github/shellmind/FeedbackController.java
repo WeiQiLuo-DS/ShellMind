@@ -5,6 +5,7 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -29,6 +30,16 @@ public class FeedbackController {
         vibratePattern(ctx, new long[]{0, 14, 42, 22}, -1);
     }
 
+    public static void pulseSuccessInteractiveOnly(Context ctx) {
+        if (ctx == null) return;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isInteractive()) {
+                pulseSuccess(ctx);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void pulseWarn(Context ctx) {
         vibratePattern(ctx, new long[]{0, 28, 38, 28, 38, 36}, -1);
     }
@@ -36,6 +47,8 @@ public class FeedbackController {
     private static void vibratePattern(Context ctx, long[] timings, int repeat) {
         if (ctx == null || !ConfigManager.isHapticEnabled(ctx)) return;
         try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return;
             Vibrator vib;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);

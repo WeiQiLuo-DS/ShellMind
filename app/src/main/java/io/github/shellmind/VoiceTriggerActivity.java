@@ -36,7 +36,7 @@ public class VoiceTriggerActivity extends Activity {
         if ("io.github.shellmind.ACTION_CLEAN_SHIELD".equals(action)) {
             boolean forceFull = intent.getBooleanExtra("force_full", false);
             String msg = PrivilegeSeedManager.enterCleanShieldMode(this, forceFull);
-            OverlayHudManager.updateStatus(this, "🛡 素机净空", msg);
+            OverlayHudManager.updateStatus(this, "🛡 防检测隐私模式", msg);
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
             return;
         }

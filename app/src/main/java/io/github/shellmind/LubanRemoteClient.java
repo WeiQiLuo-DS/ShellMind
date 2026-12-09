@@ -490,8 +490,20 @@ public class LubanRemoteClient {
     }
 
     public static String sendRemoteCommand(Context ctx, String command, String idempotencyKey) {
+        return sendRemoteCommand(ctx, command, "life", "auto", idempotencyKey);
+    }
+
+    public static String sendRemoteCommand(
+            Context ctx,
+            String command,
+            String contextMode,
+            String tier,
+            String idempotencyKey
+    ) {
         captureAppContext(ctx);
-        DelegateResult res = sendContractCommandInternal(ctx, command, "life", "auto", false, false, idempotencyKey);
+        String cleanCtx = (contextMode != null && !contextMode.trim().isEmpty()) ? contextMode.trim() : "life";
+        String cleanTier = (tier != null && !tier.trim().isEmpty()) ? tier.trim() : "auto";
+        DelegateResult res = sendContractCommandInternal(ctx, command, cleanCtx, cleanTier, false, false, idempotencyKey);
         return res.replyMarkdown;
     }
 
@@ -501,8 +513,12 @@ public class LubanRemoteClient {
 
     public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
         captureAppContext(ctx);
-        String tier = inferRequestedTier(prompt, escalateToMainBrain);
-        return sendContractCommandInternal(ctx, prompt, "life", tier, escalateToMainBrain, false, null);
+        String configuredTier = (ctx != null) ? ConfigManager.getLubanPreferredTier(ctx) : "auto";
+        String tier = escalateToMainBrain
+                ? "l3_main"
+                : ((configuredTier != null && !configuredTier.trim().isEmpty()) ? configuredTier.trim() : "auto");
+        String contextMode = (ctx != null) ? ConfigManager.getLubanContextMode(ctx) : "life";
+        return sendContractCommandInternal(ctx, prompt, contextMode, tier, escalateToMainBrain, false, null);
     }
 
     private static DelegateResult sendContractCommandInternal(
@@ -524,7 +540,6 @@ public class LubanRemoteClient {
         DelegateResult firstAttempt = postCommandToBase(base, token, ws, command,
                 contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
         if (firstAttempt.accepted) {
-            FeedbackController.pulseSuccess(ctx);
             return firstAttempt;
         }
         if (firstAttempt.replyMarkdown.startsWith("❌")) {
@@ -533,7 +548,6 @@ public class LubanRemoteClient {
                 String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
                 DelegateResult retry = postCommandToBase(newBase, token, ws, command,
                         contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, true);
-                if (retry.accepted) FeedbackController.pulseSuccess(ctx);
                 return retry;
             }
             if (MobileCompanionServer.isRunning()) {
@@ -541,7 +555,6 @@ public class LubanRemoteClient {
                         command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) {
-                    if (rev.accepted) FeedbackController.pulseSuccess(ctx);
                     return rev;
                 }
             }
@@ -554,7 +567,15 @@ public class LubanRemoteClient {
         String shown = rawFallback != null ? rawFallback : "";
         String respTier = tier;
         if (obj != null) {
-            respTier = obj.optString("tier", tier);
+            respTier = obj.optString("effectiveTier", obj.optString("tier", tier));
+            JSONObject dataObj = obj.optJSONObject("data");
+            if (dataObj != null) {
+                String dataTier = dataObj.optString("effectiveTier", dataObj.optString("tier", "")).trim();
+                if (!dataTier.isEmpty() && (respTier == null || respTier.isEmpty()
+                        || "remote".equalsIgnoreCase(respTier) || "route".equalsIgnoreCase(respTier))) {
+                    respTier = dataTier;
+                }
+            }
             String txt = obj.optString("reply", obj.optString("answer",
                     obj.optString("summary", obj.optString("message", ""))));
             if (!txt.isEmpty()) shown = txt;
@@ -572,9 +593,13 @@ public class LubanRemoteClient {
         if (revResp == null) return null;
         String err = revResp.optString("error", "").trim();
         String status = revResp.optString("status", "").trim();
-        if (!err.isEmpty() || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
+        int httpStatus = revResp.optInt("status", 200);
+        boolean okFlag = !revResp.has("ok") || revResp.optBoolean("ok", true);
+        if (!err.isEmpty() || !okFlag || httpStatus >= 400
+                || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
+            String detail = !err.isEmpty() ? err : revResp.optString("reply", status);
             return new DelegateResult(false,
-                    "⚠ 桌面鲁班反向通道返回错误: " + (err.isEmpty() ? status : err), tier);
+                    "⚠ 桌面鲁班反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier);
         }
         return formatCommandSuccess(command, tier, escalateToMainBrain, revResp, "");
     }
@@ -787,58 +812,34 @@ public class LubanRemoteClient {
             boolean urgent
     ) {
         captureAppContext(ctx);
-        JSONObject err = new JSONObject();
-        if (ctx == null) {
-            try {
-                err.put("ok", false).put("httpCode", -1).put("error", "missing_context");
-            } catch (Throwable ignored) {}
-            return err;
-        }
+        if (ctx == null) return buildDialogueErrorJson("missing_context");
         String msg = message != null ? message.trim() : "";
-        if (msg.isEmpty()) {
-            try {
-                err.put("ok", false).put("httpCode", -1).put("error", "empty_message");
-            } catch (Throwable ignored) {}
-            return err;
-        }
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
-        String token = ConfigManager.getLubanToken(ctx);
-        HttpURLConnection conn = null;
+        if (msg.isEmpty()) return buildDialogueErrorJson("empty_message");
+
+        String cleanTarget = target != null ? target.trim() : "";
+        String cleanTicket = ticketId != null ? ticketId.trim() : "";
+        JSONObject bodyPayload = new JSONObject();
         try {
-            conn = openLanAwareConnection(new URL(base + "/dialogue"));
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2200);
-            conn.setReadTimeout(8000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("x-workbench-remote", "1");
-            if (!token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
+            bodyPayload.put("target", cleanTarget);
+            bodyPayload.put("message", msg);
+            if (!cleanTicket.isEmpty()) bodyPayload.put("ticketId", cleanTicket);
+            bodyPayload.put("urgent", urgent);
+            bodyPayload.put("actor", "shellmind");
+        } catch (Throwable ignored) {}
 
-            JSONObject payload = new JSONObject();
-            payload.put("target", target != null ? target.trim() : "");
-            payload.put("message", msg);
-            if (ticketId != null && !ticketId.trim().isEmpty()) {
-                payload.put("ticketId", ticketId.trim());
-            }
-            payload.put("urgent", urgent);
-            payload.put("actor", "shellmind");
+        JSONObject relayPayload = new JSONObject();
+        try {
+            relayPayload.put("path", "/dialogue");
+            relayPayload.put("method", "POST");
+            relayPayload.put("body", bodyPayload);
+            relayPayload.put("target", cleanTarget);
+            relayPayload.put("message", msg);
+            if (!cleanTicket.isEmpty()) relayPayload.put("ticketId", cleanTicket);
+            relayPayload.put("urgent", urgent);
+            relayPayload.put("actor", "shellmind");
+        } catch (Throwable ignored) {}
 
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            return parseDialogueResponse(conn);
-        } catch (Throwable e) {
-            try {
-                err.put("ok", false)
-                        .put("httpCode", -1)
-                        .put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-            } catch (Throwable ignored) {}
-            return err;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+        return executeDialogueWithFallback(ctx, "POST", "/dialogue", bodyPayload, relayPayload);
     }
 
     public static JSONObject fetchRoleDialogue(
@@ -848,44 +849,127 @@ public class LubanRemoteClient {
             int limit
     ) {
         captureAppContext(ctx);
-        JSONObject err = new JSONObject();
-        if (ctx == null) {
-            try {
-                err.put("ok", false).put("httpCode", -1).put("error", "missing_context");
-            } catch (Throwable ignored) {}
-            return err;
-        }
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
-        String token = ConfigManager.getLubanToken(ctx);
+        if (ctx == null) return buildDialogueErrorJson("missing_context");
+
         int clampLimit = Math.max(1, Math.min(200, limit <= 0 ? 50 : limit));
-        StringBuilder urlSb = new StringBuilder(base).append("/dialogue?limit=").append(clampLimit);
+        StringBuilder pathSb = new StringBuilder("/dialogue?limit=").append(clampLimit);
         if (target != null && !target.trim().isEmpty()) {
-            urlSb.append("&target=").append(Uri.encode(target.trim()));
+            pathSb.append("&target=").append(Uri.encode(target.trim()));
         }
         if (ticketId != null && !ticketId.trim().isEmpty()) {
-            urlSb.append("&ticketId=").append(Uri.encode(ticketId.trim()));
+            pathSb.append("&ticketId=").append(Uri.encode(ticketId.trim()));
         }
+        String relPath = pathSb.toString();
 
+        JSONObject relayPayload = new JSONObject();
+        try {
+            relayPayload.put("path", relPath);
+            relayPayload.put("method", "GET");
+        } catch (Throwable ignored) {}
+
+        return executeDialogueWithFallback(ctx, "GET", relPath, null, relayPayload);
+    }
+
+    private static JSONObject executeDialogueWithFallback(
+            Context ctx,
+            String method,
+            String relPath,
+            JSONObject postBody,
+            JSONObject relayPayload
+    ) {
+        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String token = ConfigManager.getLubanToken(ctx);
+        try {
+            return requestDialogueOnce(base + relPath, method, token, postBody);
+        } catch (Throwable firstErr) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                try {
+                    return requestDialogueOnce(newBase + relPath, method, token, postBody);
+                } catch (Throwable ignored) {}
+            }
+            if (MobileCompanionServer.isRunning() && relayPayload != null) {
+                JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 10000L);
+                JSONObject normalized = normalizeReverseDialogueResponse(revResp);
+                if (normalized != null) {
+                    return normalized;
+                }
+            }
+            String errMsg = firstErr.getMessage() != null ? firstErr.getMessage() : firstErr.getClass().getSimpleName();
+            return buildDialogueErrorJson(errMsg);
+        }
+    }
+
+    private static JSONObject requestDialogueOnce(
+            String urlStr,
+            String method,
+            String token,
+            JSONObject postBody
+    ) throws Exception {
         HttpURLConnection conn = null;
         try {
-            conn = openLanAwareConnection(new URL(urlSb.toString()));
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(2000);
-            conn.setReadTimeout(6000);
-            if (!token.isEmpty()) {
+            conn = openLanAwareConnection(new URL(urlStr));
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout("GET".equals(method) ? 6000 : 8000);
+            if (token != null && !token.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }
+            if (!"GET".equals(method) && postBody != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("x-workbench-remote", "1");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(postBody.toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
             return parseDialogueResponse(conn);
-        } catch (Throwable e) {
-            try {
-                err.put("ok", false)
-                        .put("httpCode", -1)
-                        .put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-            } catch (Throwable ignored) {}
-            return err;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    static JSONObject normalizeReverseDialogueResponse(JSONObject revResp) {
+        if (revResp == null) return null;
+        boolean ok = !revResp.has("ok") || revResp.optBoolean("ok", true);
+        int status = revResp.optInt("status", ok ? 200 : 500);
+        if (status >= 400) ok = false;
+
+        JSONObject out = new JSONObject();
+        JSONObject dataObj = revResp.optJSONObject("data");
+        if (dataObj != null) {
+            java.util.Iterator<String> it = dataObj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                try {
+                    out.put(k, dataObj.get(k));
+                } catch (Throwable ignored) {}
+            }
+        }
+        try {
+            out.put("ok", ok);
+            out.put("httpCode", status);
+            out.put("viaReverseRelay", true);
+            if (revResp.has("reply") && !out.has("reply")) {
+                out.put("reply", revResp.optString("reply", ""));
+            }
+            if (!ok && !out.has("error")) {
+                String errTxt = revResp.optString("error", revResp.optString("reply", "HTTP " + status));
+                out.put("error", errTxt);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static JSONObject buildDialogueErrorJson(String message) {
+        JSONObject err = new JSONObject();
+        try {
+            err.put("ok", false)
+                    .put("httpCode", -1)
+                    .put("error", message != null ? message : "unknown");
+        } catch (Throwable ignored) {}
+        return err;
     }
 
     private static JSONObject parseDialogueResponse(HttpURLConnection conn) throws Exception {

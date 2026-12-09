@@ -323,6 +323,7 @@ public class MobileCompanionServer {
         if ("POST".equals(method) && "/companion/pair".equals(path)) {
             JSONObject req = parseJsonObjectSafe(bodyStr);
             if (req == null) {
+                SelfDiagnostics.log("COMPANION", "pair failed: invalid_json");
                 writeJsonResponse(out, 400, errorJson("invalid_json"));
                 return;
             }
@@ -333,15 +334,21 @@ public class MobileCompanionServer {
                     && constantTimeEquals(savedCode, pairingCode);
             boolean bearerMatch = !savedToken.isEmpty() && !bearer.isEmpty()
                     && constantTimeEquals(savedToken, bearer);
+            String desktopName = safeTrim(req.optString("desktopName", ""));
             if (!codeMatch && !bearerMatch) {
+                SelfDiagnostics.log("COMPANION", "pair failed: invalid_pairing_code desktop="
+                        + (desktopName.isEmpty() ? "-" : desktopName));
                 writeJsonResponse(out, 403, errorJson("invalid_pairing_code"));
                 return;
             }
 
             String lubanUrl = safeTrim(req.optString("lubanUrl", ""));
             String lubanToken = safeTrim(req.optString("lubanToken", ""));
-            String desktopName = safeTrim(req.optString("desktopName", ""));
             bridge.savePairing(lubanUrl, lubanToken, desktopName);
+            SelfDiagnostics.log("COMPANION", "pair ok: desktop="
+                    + (desktopName.isEmpty() ? "-" : desktopName)
+                    + " url=" + (lubanUrl.isEmpty() ? "-" : lubanUrl));
+            CommandCoordinator.notifyConfigUpdated();
 
             JSONObject resp = new JSONObject();
             try {
@@ -356,11 +363,13 @@ public class MobileCompanionServer {
 
         if ("POST".equals(method) && "/companion/exec".equals(path)) {
             if (!isAuthorized(bearer)) {
+                SelfDiagnostics.log("COMPANION", "exec failed: unauthorized");
                 writeJsonResponse(out, 401, errorJson("unauthorized"));
                 return;
             }
             JSONObject req = parseJsonObjectSafe(bodyStr);
             if (req == null) {
+                SelfDiagnostics.log("COMPANION", "exec failed: invalid_json");
                 writeJsonResponse(out, 400, errorJson("invalid_json"));
                 return;
             }
@@ -373,6 +382,10 @@ public class MobileCompanionServer {
 
             JSONObject res = bridge.executeMobileOp(op, params);
             if (res == null) res = errorJson("exec_returned_null");
+            boolean ok = res.optBoolean("ok", !res.has("error"));
+            SelfDiagnostics.log("COMPANION", "exec op=" + (op.isEmpty() ? "-" : op)
+                    + " ticketId=" + (ticketId.isEmpty() ? "-" : ticketId)
+                    + " ok=" + ok);
             try {
                 if (!actionId.isEmpty()) res.put("actionId", actionId);
                 if (!ticketId.isEmpty()) res.put("ticketId", ticketId);

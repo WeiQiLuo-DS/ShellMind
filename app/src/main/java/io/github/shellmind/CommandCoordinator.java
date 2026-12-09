@@ -30,6 +30,7 @@ public class CommandCoordinator {
         boolean requestHighRiskApproval(String purpose, String cmd, String expectedChange);
         void onBusyStateChanged(boolean busy);
         default void onCheckpoint(String pkg, String reason, String resumePrompt) {}
+        default void onSessionTimelineReplaced() {}
         default String requestCredentialCard(String slot, String title, String presetProvider, String reason) {
             return "当前无交互界面，请打开 ShellMind 主台面进行安全配置。";
         }
@@ -51,6 +52,11 @@ public class CommandCoordinator {
 
     public static void detachSink(UiSink sink) {
         if (activeSink == sink) activeSink = null;
+    }
+
+    public static void notifyConfigUpdated() {
+        UiSink s = activeSink;
+        if (s != null) s.onConfigUpdated();
     }
 
     public static boolean isAgentLoopRunning() {
@@ -228,14 +234,108 @@ public class CommandCoordinator {
         return "";
     }
 
+    public static boolean handleUserCommand(Context ctx, String rawInput) {
+        if (ctx == null || rawInput == null) return false;
+        String trimmed = rawInput.trim();
+        if (!trimmed.startsWith("/")) return false;
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        String cmd = lower;
+        String arg = "";
+        int spIdx = trimmed.indexOf(' ');
+        if (spIdx > 0) {
+            cmd = lower.substring(0, spIdx);
+            arg = trimmed.substring(spIdx + 1).trim();
+        }
+        if (!"/compact".equals(cmd) && !"/new".equals(cmd) && !"/export".equals(cmd) && !"/clear".equals(cmd)) {
+            return false;
+        }
+
+        Context app = ctx.getApplicationContext();
+        String sessionId = ensureSessionLoaded(app);
+
+        if ("/export".equals(cmd)) {
+            String md = HarnessSessionStore.exportSessionMarkdown(app, sessionId);
+            String savedPath = "";
+            try {
+                java.io.File exportDir = new java.io.File(app.getFilesDir(), "exports");
+                if (!exportDir.exists()) exportDir.mkdirs();
+                java.io.File outFile = new java.io.File(exportDir, sessionId + "_" + System.currentTimeMillis() + ".md");
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                    fos.write(md.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                savedPath = outFile.getAbsolutePath();
+            } catch (Throwable ignored) {}
+            String preview = md.length() > 1800 ? md.substring(0, 1800) + "\n\n…(已截断，完整内容已保存至导出文件)" : md;
+            String note = "📄 会话已导出为 Markdown"
+                    + (savedPath.isEmpty() ? "" : "（`" + savedPath + "`）")
+                    + "：\n\n" + preview;
+            OverlayHudManager.updateStatus(app, "📄 已导出 Markdown", savedPath.isEmpty() ? "会话导出完成" : savedPath);
+            emitSystemNote(app, sessionId, note);
+            return true;
+        }
+
+        if (agentLoopRunning.get()) {
+            emitSystemNote(app, sessionId, "⏳ 任务执行中，请等待完成或先点 [⏹ 急停] 后再执行 `" + cmd + "`。");
+            return true;
+        }
+
+        if ("/compact".equals(cmd)) {
+            int keep = 8;
+            if (!arg.isEmpty()) {
+                try {
+                    keep = Math.max(0, Math.min(40, Integer.parseInt(arg)));
+                } catch (Throwable ignored) {}
+            }
+            int removed = HarnessSessionStore.compactLlmHistory(app, sessionId, keep);
+            reloadActiveSessionIntoMemory(app);
+            String msg = removed > 0
+                    ? "🗜 上下文压缩完成：已归档 " + removed + " 条早期消息。"
+                    : "🗜 当前上下文已足够精简，无需压缩。";
+            if (removed == 0) {
+                emitSystemNote(app, sessionId, msg);
+            } else {
+                UiSink sink = activeSink;
+                if (sink != null) sink.onSessionTimelineReplaced();
+            }
+            OverlayHudManager.updateStatus(app, "🗜 上下文压缩", msg);
+            return true;
+        }
+
+        if ("/new".equals(cmd)) {
+            HarnessSessionStore.SessionMeta created = HarnessSessionStore.createNewSession(app, arg.isEmpty() ? null : arg);
+            reloadActiveSessionIntoMemory(app);
+            String msg = "✨ 已新建并切换至独立会话：" + created.title;
+            emitSystemNote(app, created.id, msg);
+            UiSink sink = activeSink;
+            if (sink != null) sink.onSessionTimelineReplaced();
+            OverlayHudManager.updateStatus(app, "✨ 新建会话", created.title);
+            return true;
+        }
+
+        // /clear
+        clearSessionHistory(app);
+        String msg = "🧹 已清空当前会话对话记录与模型上下文。";
+        emitSystemNote(app, sessionId, msg);
+        UiSink sink = activeSink;
+        if (sink != null) sink.onSessionTimelineReplaced();
+        OverlayHudManager.updateStatus(app, "🧹 已清空会话", msg);
+        return true;
+    }
+
     public static void dispatchEscalatedToMainBrainAsync(Context ctx, String rawInput) {
+        dispatchEscalatedToMainBrainAsync(ctx, rawInput, null);
+    }
+
+    public static void dispatchEscalatedToMainBrainAsync(Context ctx, String rawInput, String draftReplyMarkdown) {
         String userText = (rawInput != null && !rawInput.trim().isEmpty())
                 ? rawInput.trim()
                 : extractLastRoleTextFromHistory("user");
         if (userText.isEmpty()) {
             userText = "请接管当前上下文并给出最优解决路径";
         }
-        String draftText = extractLastRoleTextFromHistory("model");
+        String draftText = (draftReplyMarkdown != null && !draftReplyMarkdown.trim().isEmpty())
+                ? draftReplyMarkdown.trim()
+                : extractLastRoleTextFromHistory("model");
         StringBuilder promptSb = new StringBuilder();
         promptSb.append("[机主原话]\n").append(userText);
         if (!draftText.isEmpty()) {
@@ -271,6 +371,9 @@ public class CommandCoordinator {
         final String text = (rawInput != null && !rawInput.trim().isEmpty())
                 ? rawInput.trim()
                 : (hasImage ? "请帮我查看并处理这张图片里的内容" : "请听取并执行语音指令");
+        if (!hasImage && !hasAudio && !forceEscalateMainBrain && handleUserCommand(app, text)) {
+            return;
+        }
         final String sessionId = ensureSessionLoaded(app);
 
         if (agentLoopRunning.get()) {
@@ -306,44 +409,66 @@ public class CommandCoordinator {
                 }
             }
 
-            // Stage 1: 无本地付费 API Key（或主动点「🧠 升维」）时优先通过无线路由联动桌面端 DSH 鲁班工作台（含图文/语音兜底说明）
+            // Stage 1: 根据 luban_route_mode / 无本地 API Key / 主动升维，通过无线路由联动桌面端 DSH 鲁班工作台
             ModelProfileManager.syncPrimaryFromPrefs(app);
             final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
-            if (apiKey.isEmpty() || forceEscalateMainBrain) {
-                boolean hasLubanPair = !ConfigManager.getLubanToken(app).isEmpty();
-                if (hasLubanPair && ConfigManager.isPartEnabled(app, "luban-remote")) {
-                    String lubanPrompt = text;
-                    if (hasAudio) {
-                        String voiceText = "";
-                        try {
-                            voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
-                        } catch (Throwable ignored) {}
-                        if (voiceText != null && !voiceText.trim().isEmpty()) {
-                            lubanPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
-                        } else {
-                            lubanPrompt = text + "\n[附带语音指令媒体：手机本地未配转写模型，若需听声请先在手机端补充语音副模型或转文字]";
-                        }
-                    } else if (hasImage) {
-                        lubanPrompt = text + "\n[附带图片附件：已由手机端捕获，若需要看图识别请结合本地看图副模型或文字描述协同]";
+            final String routeMode = ConfigManager.getLubanRouteMode(app);
+            final boolean lubanEnabled = ConfigManager.isPartEnabled(app, "luban-remote");
+            final boolean hasLubanPair = !ConfigManager.getLubanToken(app).isEmpty();
+            final boolean shouldRouteLuban = forceEscalateMainBrain
+                    || "prefer_luban".equals(routeMode)
+                    || (!"local_only".equals(routeMode) && apiKey.isEmpty());
+            String lubanFailDetail = "";
+
+            if (shouldRouteLuban && lubanEnabled && hasLubanPair) {
+                String lubanPrompt = text;
+                if (hasAudio) {
+                    String voiceText = "";
+                    try {
+                        voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
+                    } catch (Throwable ignored) {}
+                    if (voiceText != null && !voiceText.trim().isEmpty()) {
+                        lubanPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
+                    } else {
+                        lubanPrompt = text + "\n[附带语音指令媒体：手机本地未配转写模型，若需听声请先在手机端补充语音副模型或转文字]";
                     }
-                    LubanRemoteClient.DelegateResult dr =
-                            LubanRemoteClient.delegatePromptToLuban(app, lubanPrompt, forceEscalateMainBrain);
-                    if (dr.accepted) {
-                        String modelTag = forceEscalateMainBrain ? "桌面鲁班·主脑" : "桌面鲁班·ACP";
-                        appendTextPairToHistory(lubanPrompt, dr.replyMarkdown);
-                        HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
-                        OverlayHudManager.updateStatus(app, "✅ " + modelTag,
-                                dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
-                        emitAssistantMessage(app, sessionId, dr.replyMarkdown, modelTag);
-                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
-                        return;
-                    }
+                } else if (hasImage) {
+                    lubanPrompt = text + "\n[附带图片附件：已由手机端捕获，若需要看图识别请结合本地看图副模型或文字描述协同]";
                 }
+                LubanRemoteClient.DelegateResult dr =
+                        LubanRemoteClient.delegatePromptToLuban(app, lubanPrompt, forceEscalateMainBrain);
+                if (dr.accepted) {
+                    String modelTag = formatLubanModelTag(dr.tierUsed, forceEscalateMainBrain);
+                    appendTextPairToHistory(lubanPrompt, dr.replyMarkdown);
+                    HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
+                    OverlayHudManager.updateStatus(app, "✅ " + modelTag,
+                            dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
+                    emitAssistantMessage(app, sessionId, dr.replyMarkdown, modelTag);
+                    HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                    return;
+                }
+                lubanFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
+                if (!apiKey.isEmpty()) {
+                    emitSystemNote(app, sessionId, "⚠ 桌面鲁班暂未响应，已回退本机模型继续执行。");
+                }
+            } else if (shouldRouteLuban && !apiKey.isEmpty() && "prefer_luban".equals(routeMode)) {
+                emitSystemNote(app, sessionId, !lubanEnabled
+                        ? "ℹ 「桌面鲁班」零件当前已关闭，已改用本机模型执行。"
+                        : "ℹ 桌面鲁班尚未完成配对，已改用本机模型执行。");
             }
+
             if (apiKey.isEmpty()) {
-                String warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面鲁班」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
+                String warn;
+                if (!lubanFailDetail.isEmpty()) {
+                    warn = lubanFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端 dsh-luban 在线或前往「🖥 桌面鲁班」重新搜寻/配对。";
+                } else if ("local_only".equals(routeMode)) {
+                    warn = "⚠ 当前已设为「仅本机执行 (local_only)」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 桌面鲁班」切回自动/桌面优先模式。";
+                } else {
+                    warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面鲁班」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
+                }
                 OverlayHudManager.updateStatus(app, "⚠ 未连桌面鲁班 / 缺 Key", warn);
                 emitSystemNote(app, sessionId, warn);
+                HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                 return;
             }
 
@@ -491,7 +616,7 @@ public class CommandCoordinator {
                     }
 
                     if (calls.isEmpty()) {
-                        FeedbackController.pulseSuccess(app);
+                        FeedbackController.pulseSuccessInteractiveOnly(app);
                         break;
                     }
 
@@ -586,7 +711,7 @@ public class CommandCoordinator {
         } else if ("record_asset_route".equals(name)) {
             return "🧠 正在把学到的捷径写回本机资产卡...";
         } else if ("manage_pocket_ledger".equals(name) || "manage_memory_vault".equals(name)) {
-            return "📒 正在整理本地双账本记忆...";
+            return "📒 正在整理本地记忆与待办...";
         } else if ("notif_quick_reply".equals(name)) {
             return "💬 正在处理通知快捷消息...";
         } else if ("update_config".equals(name) || "update_theme".equals(name)) {
@@ -608,7 +733,7 @@ public class CommandCoordinator {
         } else if ("launch_app_freeform".equals(name)) {
             return "🪟 正在用并行小窗打开目标应用...";
         } else if ("manage_shizuku_hub".equals(name)) {
-            return "🔌 正在查看/管理 Shizuku 隐身供血中枢...";
+            return "🔌 正在管理内置高权限共享...";
         } else if ("luban_remote".equals(name)) {
             return "🖥 正在连接桌面鲁班协同执行...";
         }
@@ -624,14 +749,14 @@ public class CommandCoordinator {
                     DeviceAssetCard.resetFrozenSessionCache();
                 }
                 String out = SelfDiagnostics.runFullSelfInspection(app).toString(2);
-                emitToolAudit(app, sessionId, true, "🩺 自检自身权限家底与内部遥测日志", out);
+                emitToolAudit(app, sessionId, true, "🩺 自检当前权限与运行日志", out);
                 return out;
             }
 
             if ("inspect_ui_layout".equals(name)) {
                 android.app.Activity fg = sink != null ? sink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
                 String out = UiLayoutInspector.inspectCurrentActivityJson(fg).toString(2);
-                emitToolAudit(app, sessionId, true, "📐 本机界面 L0 几何排版自检", out);
+                emitToolAudit(app, sessionId, true, "📐 界面排版自检", out);
                 return out;
             }
 
@@ -725,10 +850,7 @@ public class CommandCoordinator {
             }
 
             if ("update_config".equals(name)) {
-                JSONObject patch = args.optJSONObject("patch");
-                if (patch == null) {
-                    patch = new JSONObject(args.optString("patch_json", "{}"));
-                }
+                JSONObject patch = mergeConfigPatchArgs(args);
                 String out = ConfigManager.applyConfigPatch(app, patch);
                 if (sink != null) sink.onConfigUpdated();
                 emitToolAudit(app, sessionId, true, "⚙ 热修改配置", out);
@@ -748,7 +870,7 @@ public class CommandCoordinator {
                 ShellMindAccessibilityService.SemanticDump dump =
                         PrivilegeSeedManager.withAccessibilityPulse(app, 850, svc -> svc.dumpSemanticTree(maxNodes));
                 String out = dump.toJson().toString();
-                emitToolAudit(app, sessionId, true, "👁 脉冲读屏 (" + dump.packageName + ")", out);
+                emitToolAudit(app, sessionId, true, "👁 临时读屏 (" + dump.packageName + ")", out);
                 return out;
             }
 
@@ -829,10 +951,10 @@ public class CommandCoordinator {
                     out = ShizukuCompatHub.buildAppProcessBootCommand(app);
                 } else if ("allow_client".equalsIgnoreCase(act) && !targetPkg.isEmpty()) {
                     ShizukuCompatHub.setClientAllowed(app, targetPkg, true);
-                    out = "✅ 已将 `" + targetPkg + "` 加入 Shizuku 隐身供血白名单。";
+                    out = "✅ 已将 `" + targetPkg + "` 加入内置权限共享白名单。";
                 } else if ("revoke_client".equalsIgnoreCase(act) && !targetPkg.isEmpty()) {
                     ShizukuCompatHub.setClientAllowed(app, targetPkg, false);
-                    out = "🛡 已撤销 `" + targetPkg + "` 的 Shizuku 供血白名单权限。";
+                    out = "🛡 已撤销 `" + targetPkg + "` 的内置权限共享白名单。";
                 } else {
                     boolean alive = ShizukuCompatHub.isHubAlive();
                     java.util.List<ShizukuCompatHub.ClientAppInfo> clients = ShizukuCompatHub.scanShizukuClientApps(app);
@@ -846,7 +968,7 @@ public class CommandCoordinator {
                     }
                     out = sb.toString();
                 }
-                emitToolAudit(app, sessionId, true, "🔌 隐身供血中枢 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "🔌 内置权限共享 [" + act + "]", out);
                 return out;
             }
 
@@ -874,14 +996,14 @@ public class CommandCoordinator {
                             args.optString("topic", "临时事项"),
                             args.optString("note", ""),
                             args.optInt("ttl_hours", 24));
-                    out = "已记入跑腿账本: " + item.toString();
+                    out = "已记入临时待办: " + item.toString();
                 } else if ("done".equalsIgnoreCase(act)) {
                     boolean ok = DualMemoryVault.markPocketDone(app, args.optString("topic"));
-                    out = ok ? "已划掉完成事项" : "未找到匹配的活跃跑腿事项";
+                    out = ok ? "已划掉完成事项" : "未找到匹配的活跃待办事项";
                 } else {
                     out = DualMemoryVault.loadPocketItems(app, true).toString(2);
                 }
-                emitToolAudit(app, sessionId, true, "📒 跑腿账本 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "📒 临时待办 [" + act + "]", out);
                 return out;
             }
 
@@ -915,7 +1037,28 @@ public class CommandCoordinator {
                     out = LubanRemoteClient.decideQuestion(app,
                             args.optString("question_id"), args.optInt("option_index", 1));
                 } else if ("command".equalsIgnoreCase(act)) {
-                    out = LubanRemoteClient.sendRemoteCommand(app, args.optString("command"), null);
+                    out = LubanRemoteClient.sendRemoteCommand(
+                            app,
+                            args.optString("command"),
+                            args.optString("context_mode", "life"),
+                            args.optString("tier", "auto"),
+                            null);
+                } else if ("dialogue_send".equalsIgnoreCase(act)) {
+                    String msg = args.optString("message", args.optString("command", ""));
+                    out = LubanRemoteClient.sendRoleDialogue(
+                            app,
+                            args.optString("target", ""),
+                            msg,
+                            args.optString("ticket_id", ""),
+                            args.optBoolean("urgent", false)
+                    ).toString(2);
+                } else if ("dialogue_list".equalsIgnoreCase(act)) {
+                    out = LubanRemoteClient.fetchRoleDialogue(
+                            app,
+                            args.optString("target", ""),
+                            args.optString("ticket_id", ""),
+                            args.optInt("limit", 30)
+                    ).toString(2);
                 } else {
                     LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(app, false);
                     out = ps.message + (ps.statePayload != null ? ("\n" + ps.statePayload.toString()) : "");
@@ -924,17 +1067,22 @@ public class CommandCoordinator {
                 return out;
             }
 
-            // 默认：run_shell
-            String purpose = args.optString("purpose", "执行命令");
-            String cmd = args.optString("command", "");
-            String change = args.optString("expected_change", "无写入改动");
-            boolean risky = PrivilegeExecutor.isHighRisk(cmd);
-            boolean approved = !risky || (sink != null && sink.requestHighRiskApproval(purpose, cmd, change));
-            String out = approved
-                    ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
-                    : "高危命令已被拦截（需机主在工作台面当面确认）。";
-            emitToolAudit(app, sessionId, approved, cmd, out);
-            return out;
+            if ("run_shell".equals(name)) {
+                String purpose = args.optString("purpose", "执行命令");
+                String cmd = args.optString("command", "");
+                String change = args.optString("expected_change", "无写入改动");
+                boolean risky = PrivilegeExecutor.isHighRisk(cmd);
+                boolean approved = !risky || (sink != null && sink.requestHighRiskApproval(purpose, cmd, change));
+                String out = approved
+                        ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
+                        : "高危命令已被拦截（需机主在工作台面当面确认）。";
+                emitToolAudit(app, sessionId, approved, cmd, out);
+                return out;
+            }
+
+            String errJson = buildUnknownToolJson(name);
+            emitToolAudit(app, sessionId, false, "❓ 未知工具 [" + name + "]", errJson);
+            return errJson;
         } catch (Throwable t) {
             return "工具执行错误 (" + name + "): " + t.getMessage();
         }
@@ -1032,6 +1180,20 @@ public class CommandCoordinator {
         return true;
     }
 
+    static String formatLubanModelTag(String tierUsed, boolean forceEscalateMainBrain) {
+        String t = tierUsed != null ? tierUsed.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (forceEscalateMainBrain || "l3_main".equals(t) || "l3".equals(t) || "main".equals(t)) {
+            return "桌面鲁班 · 主脑";
+        }
+        if ("errand_no_qa".equals(t) || "l2_hydrogen".equals(t) || "l2".equals(t) || "errand".equals(t)) {
+            return "桌面鲁班 · 快查";
+        }
+        if ("l1_web".equals(t) || "l1".equals(t) || "web".equals(t)) {
+            return "桌面鲁班 · 免费草稿";
+        }
+        return "桌面鲁班 · 智能分级";
+    }
+
     private static String firstNonEmptyStr(String... candidates) {
         if (candidates == null) return "";
         for (String c : candidates) {
@@ -1057,7 +1219,7 @@ public class CommandCoordinator {
             String curSig = extractPrimarySignerHex(curPi);
             String newSig = extractPrimarySignerHex(newPi);
             if (curSig.isEmpty() || !curSig.equals(newSig)) {
-                return "❌ 安全拦截：目标 APK 证书签名与本机已装 ShellMind 不一致，禁止覆盖安装以防损坏永久火种与本地数据！";
+                return "❌ 安全拦截：目标 APK 证书签名与本机已装 ShellMind 不一致，禁止覆盖安装以防损坏长期授权与本地数据！";
             }
             return null;
         } catch (Throwable t) {
@@ -1075,6 +1237,57 @@ public class CommandCoordinator {
             return pi.signatures[0].toCharsString();
         }
         return "";
+    }
+
+    static JSONObject mergeConfigPatchArgs(JSONObject args) {
+        JSONObject merged = new JSONObject();
+        if (args == null) return merged;
+        try {
+            String patchJson = args.optString("patch_json", "").trim();
+            if (!patchJson.isEmpty()) {
+                copyFlatKeys(new JSONObject(patchJson), merged);
+            }
+        } catch (Throwable ignored) {}
+        JSONObject nested = args.optJSONObject("patch");
+        if (nested != null) {
+            copyFlatKeys(nested, merged);
+        }
+        JSONArray names = args.names();
+        if (names != null) {
+            for (int i = 0; i < names.length(); i++) {
+                String k = names.optString(i, "");
+                if (k.isEmpty() || "patch".equals(k) || "patch_json".equals(k)) continue;
+                try {
+                    merged.put(k, args.get(k));
+                } catch (Throwable ignored) {}
+            }
+        }
+        return merged;
+    }
+
+    private static void copyFlatKeys(JSONObject src, JSONObject dst) {
+        if (src == null || dst == null) return;
+        JSONArray names = src.names();
+        if (names == null) return;
+        for (int i = 0; i < names.length(); i++) {
+            String k = names.optString(i, "");
+            if (k.isEmpty()) continue;
+            try {
+                dst.put(k, src.get(k));
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    static String buildUnknownToolJson(String name) {
+        try {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", "unknown_tool")
+                    .put("message", "未知工具名: " + name + "，请使用已声明的工具如 bg_app_session, read_share_link, run_shell, luban_remote 等")
+                    .toString();
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"unknown_tool\"}";
+        }
     }
 
     static JSONObject mergeBgSessionArgs(JSONObject args) {
