@@ -330,8 +330,8 @@ public class ShellMindCoreTest {
         assertEquals("bg_open", BgVirtualDisplayManager.normalizeOp("open"));
         assertEquals("bg_act_batch", BgVirtualDisplayManager.normalizeOp("act"));
         assertEquals("bg_handoff_human", BgVirtualDisplayManager.normalizeOp("handoff_human"));
-        assertEquals("com.sankuai.meituan", BgVirtualDisplayManager.resolveAliasCandidate("美团"));
-        assertEquals("com.xingin.xhs", BgVirtualDisplayManager.resolveAliasCandidate("小红书"));
+        assertEquals("bg_catalog", BgVirtualDisplayManager.normalizeOp("catalog"));
+        assertEquals("mytravelapp", BgVirtualDisplayManager.normalizeAppLabel("My-Travel (App)!"));
 
         assertEquals("imeituan://www.meituan.com/search?q=%E6%B8%A9%E6%B3%89",
                 AppRecipeVault.renderEntryUri("imeituan://www.meituan.com/search?q={query}", "温泉"));
@@ -610,9 +610,9 @@ public class ShellMindCoreTest {
 
     @Test
     public void lanCidrMatchingBypassesPhoneVpnOnlyForPhysicalSubnet() {
-        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.1.188", "192.168.1.189", 24));
-        assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.1.189", 24));
-        assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.1.189", 24));
+        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.50.10", "192.168.50.20", 24));
+        assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.50.20", 24));
+        assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.50.20", 24));
         assertTrue(LubanRemoteClient.ipv4InCidr("192.168.70.22", "192.168.70.242", 24));
     }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShellMind（随身鲁班）v3.0.1 · 离线可交互架构演示</title>
+  <title>ShellMind（随身鲁班）v3.1.0 · 离线可交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -629,8 +629,8 @@
     <div class="brand">
       <div class="brand-badge">🛠</div>
       <div>
-        <h1>ShellMind（随身鲁班） <span>v3.0.1</span></h1>
-        <p id="subtitleText">免 Root 安卓原生多会话 AI 管家 &amp; 桌面鲁班工作台 (`dsh-luban`) 无线伴侣 · 100% 离线单文件交互演示</p>
+        <h1>ShellMind（随身鲁班） <span>v3.1.0</span></h1>
+        <p id="subtitleText">免 Root 安卓原生 AI 管家 · 通用自描述 MCP 伴侣 &amp; 桌面鲁班工作台 (`dsh-luban`) 无线端 · 100% 离线单文件演示</p>
       </div>
     </div>
     <div class="top-actions">
@@ -651,8 +651,8 @@
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.0.1 设计哲学：真红线 + 弱模型脚手架 + 强模型省 Token</strong>
-        <span id="lblPhilosophyBody">读网页、比价格、点返回全程放行；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结并生成检查点。支持 0 手机 API Key 直连桌面鲁班四级算力、急单/草稿/沙盘图传 (`/remote/mobile/artifact`)、`DUMP` 保护静默唤醒与 `:8953` 6 位短码免防火墙无线配对。</span>
+        <strong id="lblPhilosophyTitle">v3.1.0 设计哲学：零硬编码自描述 + 通用 MCP + 真红线</strong>
+        <span id="lblPhilosophyBody">100% 零商业包名硬编码：通过本机 PackageManager + AppRecipeVault + bg_catalog 动态解析任意应用。支持标准 Streamable-HTTP MCP (`/mcp`)、`/companion/manifest`、`/companion/skill.md`、`📋 复制 AI 接入引导卡`、动态空闲端口回退、mDNS/UDP `:8954` 发现与 `bg_snapshot` 默认 JPEG 截图；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结。</span>
       </div>
     </section>
 
@@ -727,13 +727,12 @@
       </div>
       <div class="pipeline-log" id="pipelineLog"></div>
       <div class="arch-strip">
-        <strong>核心模块映射：</strong><br />
-        • <code>HarnessSessionStore</code> (`index.json` + `timeline.jsonl` + `/compact` + `/export`)<br />
-        • <code>ShareLinkResolver</code> (`read_share_link` + `og:image`) &amp; <code>AppRecipeVault</code><br />
-        • <code>ShellUserService</code> (`PUBLIC` VirtualDisplay) &amp; <code>BgVirtualDisplayManager</code><br />
-        • <code>SelfAdbReviver</code> (RSA + TLS 1.3) &amp; <code>MobileCompanionServer</code> (`:8953` / `:8954`)<br />
-        • <code>LubanRemoteClient</code> (`dsh-luban` 四级路由 / `urgent:true` 急单 / `/remote/mobile/artifact` 沙盘 / Worker 自动重发现)<br />
-        • <code>LubanBridgeReceiver</code> (`DUMP` 权限隔离无界面伴侣唤醒)
+        <strong>核心模块映射 (`v3.1.0`)：</strong><br />
+        • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / 动态空闲端口回退 / `:8954` UDP + `_shellmind._tcp.` mDNS)<br />
+        • <code>BgVirtualDisplayManager</code> (零商业包名硬编码 / `PackageManager` + `bg_catalog` / `bg_snapshot` 默认 JPEG / 付款红线) &amp; <code>AppRecipeVault</code><br />
+        • <code>HarnessSessionStore</code> (`index.json` + `timeline.jsonl` + `/compact` + `/export`) &amp; <code>ShareLinkResolver</code><br />
+        • <code>SelfAdbReviver</code> (RSA + TLS 1.3) &amp; <code>ShellUserService</code> (`PUBLIC` VirtualDisplay)<br />
+        • <code>LubanRemoteClient</code> (`dsh-luban` `_dsh-luban._tcp.` mDNS / `lubanUrls` 多路径配对 / 四级路由 / `/remote/mobile/artifact`) &amp; <code>LubanBridgeReceiver</code> (`DUMP`)
       </div>
     </section>
   </main>
@@ -742,29 +741,29 @@
     const SCENARIOS = [
       {
         id: 's1',
-        tag: '场景 1 · 副屏与红线',
-        titleZh: '小红书短链 + 美团/携程后台隐身比价',
-        titleEn: 'Share-Link Fast Read + Offscreen PUBLIC Display Price Check',
-        descZh: '演示 read_share_link 秒解短链 → 按需唤醒 uid=2000 公共副屏 → 自动跳过开屏广告 → 读取券后价 → 触发最终付款红线挂起为「▶ 我处理完了，继续执行」检查点。',
-        descEn: 'Resolves short links over HTTP, wakes uid=2000 PUBLIC VirtualDisplay, dismisses splash ads, reads coupon price, and pauses at payment confirmation checkpoint.',
+        tag: '场景 1 · 零硬编码副屏与红线',
+        titleZh: '分享短链 + 本机动态解析应用后台比价',
+        titleEn: 'Share-Link Fast Read + Zero-Hardcode Offscreen Display Check',
+        descZh: '演示 read_share_link 秒解短链 → 本机 PackageManager 动态解析应用名 → 唤醒 uid=2000 公共副屏自动跳过弹窗 → 读取券后价 → 触发最终付款红线挂起为「▶ 我处理完了，继续执行」检查点。',
+        descEn: 'Resolves short links over HTTP, resolves installed apps via device PackageManager, wakes uid=2000 PUBLIC VirtualDisplay, dismisses splash ads, and pauses at payment confirmation checkpoint.',
         tab: 'chat'
       },
       {
         id: 's2',
-        tag: '场景 2 · 桌面鲁班闭环',
-        titleZh: '手机零 API 直连桌面鲁班 + 一键升维 + @coordinator',
-        titleEn: 'Zero-API Desktop Luban + Main Brain Escalation + /dialogue',
-        descZh: '演示 L1 免费草稿气泡点击「🧠 升维交主脑」，并切入「🖥 桌面鲁班」面板展示 :8953 六位短码免防火墙配对、四级算力与多角色直聊。',
-        descEn: 'Demonstrates inline "Escalate to Main Brain" on L1 drafts plus :8953 6-digit zero-firewall pairing, 4-tier routing, and /dialogue role chat.',
-        tab: 'chat'
+        tag: '场景 2 · 通用 MCP & 桌面鲁班',
+        titleZh: '📋 复制 AI 接入引导卡 + /mcp 自描述 + 桌面鲁班协同',
+        titleEn: 'AI Onboarding Card + /mcp Self-Describing Companion & Desktop Luban',
+        descZh: '切入「🖥 桌面鲁班」演练 v3.1.0 标准 /mcp、/companion/manifest、/companion/skill.md 自描述协议与「📋 复制 AI 接入引导卡」，并演示零 API 手机直连桌面鲁班与升维交主脑。',
+        descEn: 'Explore v3.1.0 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, and zero-API Desktop Luban pairing.',
+        tab: 'luban'
       },
       {
         id: 's3',
         tag: '场景 3 · Harness 与配方',
         titleZh: '多会话切换、/compact 压缩与 🧩 应用配方管理',
         titleEn: 'Multi-Session Harness, /compact & AppRecipeVault Management',
-        descZh: '切换 ☰ 会话抽屉、触发安全 /compact（不截断孤立 functionResponse）、导出 Markdown，并打开「🧩 应用配方」增删 App 技能卡片。',
-        descEn: 'Switch sessions, run boundary-safe /compact, export Markdown, and manage reusable AppRecipeVault entries in UI.',
+        descZh: '切换 ☰ 会话抽屉、触发安全 /compact（不截断孤立 functionResponse）、导出 Markdown，并打开「🧩 应用配方」管理支持 aliases 别名的 App 技能卡片。',
+        descEn: 'Switch sessions, run boundary-safe /compact, export Markdown, and manage reusable AppRecipeVault entries with aliases in UI.',
         tab: 'assets'
       },
       {
@@ -772,8 +771,8 @@
         tag: '场景 4 · 隐身与恢复',
         titleZh: '防检测隐私模式一键隐身 & 一键恢复',
         titleEn: 'One-Tap Anti-Detection Stealth Mode & One-Tap Restore',
-        descZh: '玩游戏或进银行 App 前一键关闭无障碍、无线调试与 :8953 伴侣端口并隐藏开发者选项；结束后点「🔓 退出隐身恢复调试」秒级恢复。',
-        descEn: 'Silently disables accessibility, wireless ADB, and :8953 companion server before gaming/banking, then restores debugging in one tap.',
+        descZh: '玩游戏或进银行 App 前一键关闭无障碍、无线调试与伴侣端口并隐藏开发者选项；结束后点「🔓 退出隐身恢复调试」秒级恢复。',
+        descEn: 'Silently disables accessibility, wireless ADB, and companion HTTP server before gaming/banking, then restores debugging in one tap.',
         tab: 'console'
       }
     ];
@@ -810,25 +809,32 @@
         }
       ],
       activeSessionId: 'sess_hotel',
+      companionPort: 8953,
+      companionHost: '192.168.50.20',
+      mcpTab: 'card',
       recipes: [
         {
-          pkg: 'com.sankuai.meituan',
-          appName: '美团',
-          entryUriTemplate: 'imeituan://www.meituan.com/search?q={query}',
+          id: 'demo_local',
+          pkg: 'com.example.local',
+          appName: '示例本地生活 App',
+          aliases: ['本地生活', '团购App'],
+          entryUriTemplate: 'localapp://search?q={query}',
           dismissHints: ['跳过', '关闭弹窗'],
           verifiedStepsNote: '直搜关键词 -> 读取团购券后价 -> 停在提交订单前'
         },
         {
-          pkg: 'ctrip.android.view',
-          appName: '携程旅行',
-          entryUriTemplate: 'ctrip://wireless/hotelsearch?keyword={query}',
+          id: 'demo_travel',
+          pkg: 'com.example.travel',
+          appName: '示例商旅出行 App',
+          aliases: ['商旅出行', '酒店预订'],
+          entryUriTemplate: 'travel://hotel/search?keyword={query}',
           dismissHints: ['暂不升级', '跳过广告'],
           verifiedStepsNote: '提取最低可订房型与早餐条件'
         }
       ],
       dialogueFeed: [
         '[09:38] human:mobile -> @coordinator: 帮我把手机端提交的西湖酒店需求排入外勤快查队列',
-        '[09:38] @coordinator -> human:mobile: 已派单 @worker.errand 对比美团与携程券后价，遇到付款前自动交给手机主人拍板。'
+        '[09:38] @coordinator -> human:mobile: 已派单 @worker.errand 通过 /mcp 对比本机已安装出行 App 券后价，遇到付款前自动交给手机主人拍板。'
       ],
       pipeline: []
     };
@@ -870,25 +876,26 @@
         const s = getActiveSession();
         s.status = 'paused_checkpoint';
         s.messages = [
-          { role: 'user', meta: '09:40', text: '看下这条分享 https://xhslink.com/a/demoHotel，再去美团和携程后台帮我对比今晚券后价，停在付款前就行' },
+          { role: 'user', meta: '09:40', text: '看下这条分享 https://share.example.com/a/demoHotel，再去本机装的本地生活和商旅出行 App 后台帮我对比今晚券后价，停在付款前就行' },
           { role: 'tool', meta: 'ShareLinkResolver · read_share_link', text: 'HTTP 302 重定向跟踪完成 -> 标题:《杭州西湖湖滨步行街精选酒店实测》\n提取 og:image 原图 4 张 · 地址关键词:「杭州西湖湖滨商圈」' },
-          { role: 'tool', meta: 'SelfAdbReviver + ShellUserService', text: 'autoEnsureShizukuHub(): RSA-2048 + TLS 1.3 本地握手唤醒 uid=2000\nensureBgDisplay(): 创建 PUBLIC 离屏副屏 (displayId=4, public=true, dispFlags=329)\n自动跳过开屏广告「跳过」 · 读取美团/携程券后最低价' },
-          { role: 'assistant', meta: '09:40 · 后台比价结果', text: '已完成不抢主屏的后台比价：\n1. 美团高级大床房券后 **¥468/晚**（含双早）\n2. 携程同房型券后 **¥489/晚**\n\n已帮你打开美团确认订单页，正要点击「立即支付」前触发动作红线。' },
+          { role: 'tool', meta: 'SelfAdbReviver + BgVirtualDisplayManager', text: 'autoEnsureShizukuHub(): RSA-2048 + TLS 1.3 本地握手唤醒 uid=2000\nresolvePackageOrAppName(): 零硬编码检索 AppRecipeVault + PackageManager -> com.example.local / com.example.travel\nensureBgDisplay(): 创建 PUBLIC 离屏副屏 (displayId=4, public=true, dispFlags=329) · bg_snapshot 默认附带 JPEG 截图' },
+          { role: 'assistant', meta: '09:40 · 后台比价结果', text: '已完成不抢主屏的后台比价：\n1. 示例本地生活 App 高级大床房券后 **¥468/晚**（含双早）\n2. 示例商旅出行 App 同房型券后 **¥489/晚**\n\n已帮你打开确认订单页，正要点击「立即支付」前触发动作红线。' },
           { role: 'checkpoint', meta: '⛔ 动作层付款红线已拦截 · 等待机主确认', text: '检测到目标按钮为「立即支付 ¥468」（或系统安全输入界面），已物理冻结自动点击。请你在手机确认房型与价格后处理支付，或点下方按钮继续收尾归档。', checkpointDone: false }
         ];
         state.activeTab = 'chat';
         addLog('ShareLinkResolver.resolveAndSummarize', '纯 HTTP 秒解短链并抽取 4 张 og:image 原图，未唤醒第三方 App 主屏', 'cyan');
-        addLog('SelfAdbReviver.autoEnsureShizukuHub', '本机 127.0.0.1 TLS 1.3 无线 ADB 自唤醒 uid=2000 成功', 'green');
-        addLog('ShellUserService.ensureBgDisplay', '以 AOSP PUBLIC 标志梯队创建后台副屏 displayId=4 (public=true)', 'green');
+        addLog('BgVirtualDisplayManager.resolvePackageOrAppName', '零商业包名硬编码：通过 AppRecipeVault + 本机 PackageManager 标签动态匹配目标包名', 'gold');
+        addLog('ShellUserService.ensureBgDisplay', '以 AOSP PUBLIC 标志梯队创建后台副屏 displayId=4 (public=true) + bg_snapshot 默认 JPEG 截图', 'green');
         addLog('BgVirtualDisplayManager (RedLine)', '放行比价与读屏；在点击「立即支付」时物理冻结并写入 paused_checkpoint', 'red');
       } else if (id === 's2') {
         state.stealthMode = false;
         state.companionRunning = true;
         state.activeSessionId = 'sess_luban';
-        state.activeTab = 'chat';
-        addLog('ConfigManager (Luban v3 Routing)', '算力路由=prefer_luban（免手机 API Key），档位=auto', 'gold');
-        addLog('MobileCompanionServer (:8953 / :8954)', 'UDP DSH_LUBAN_DISCOVER + _shellmind._tcp. mDNS 已广播，6位配对码=' + state.pairCode, 'cyan');
-        addLog('LubanRemoteClient', '支持气泡内「🧠 升维交主脑」与 POST /dialogue (@coordinator) 双向角色直聊', 'green');
+        state.activeTab = 'luban';
+        addLog('MobileCompanionServer (v3.1.0)', '优先绑定 :' + state.companionPort + '（冲突自动 port 0 回退），广播 :8954 UDP 与 _shellmind._tcp. mDNS', 'cyan');
+        addLog('Self-Describing /mcp & /companion/*', '暴露 GET /companion/manifest、GET /companion/skill.md 与标准 JSON-RPC 2.0 POST /mcp (8 个扁平工具)', 'green');
+        addLog('MainActivity.buildAiOnboardingCardText', '生成零硬编码「📋 复制 AI 接入引导卡」，支持任意兼容 MCP 的客户端或桌面鲁班接入', 'gold');
+        addLog('LubanRemoteClient', '支持 _dsh-luban._tcp. mDNS + lubanUrls 多候选配对、L1->L3 升维交主脑与 /dialogue 角色直聊', 'cyan');
       } else if (id === 's3') {
         state.stealthMode = false;
         state.activeSessionId = 'sess_hotel';
@@ -896,7 +903,7 @@
         state.assetFilter = 'recipes';
         addLog('HarnessSessionStore', '加载 index.json (2 个持久会话) 与各自 timeline.jsonl / llm_history.json', 'cyan');
         addLog('HarnessSessionStore.compactLlmHistory', '压缩时严格对齐干净 user 文本轮次，绝不截断在孤立 functionResponse 上', 'green');
-        addLog('AppRecipeVault', '加载 2 份已验证应用配方（美团、携程旅行），支持 UI 新增/删除与自动注入提示', 'gold');
+        addLog('AppRecipeVault', '加载 2 份带 aliases 别名的应用配方（com.example.local / com.example.travel），支持 UI 与 bg_catalog 检索', 'gold');
       } else if (id === 's4') {
         state.activeTab = 'console';
         toggleStealthMode(true, true);
@@ -917,7 +924,7 @@
       s.messages.push({
         role: 'system',
         meta: '09:41 · 检查点续跑',
-        text: '▶ 收到机主确认「我处理完了，继续执行」，已释放副屏资源并沉淀美团配方到 AppRecipeVault。'
+        text: '▶ 收到机主确认「我处理完了，继续执行」，已释放副屏资源并沉淀应用配方到 AppRecipeVault。'
       });
       s.messages.push({
         role: 'assistant',
@@ -942,7 +949,7 @@
       s.messages.push({
         role: 'assistant',
         meta: '09:41 · 桌面鲁班 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.0.1` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.1.0` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
       addLog('LubanRemoteClient', '优先尝试非 VPN 物理局域网 :8952，失败时自动经 :8953 /companion/outbox 中继', 'green');
@@ -1056,7 +1063,7 @@
       toggleVoicePod();
       const s = getActiveSession();
       s.messages.push({ role: 'user', meta: '🎙 悬浮球语音', text: '查一下券后价并停在下单前' });
-      s.messages.push({ role: 'assistant', meta: '09:42 · 同流响应', text: '已通过悬浮球实时同步到主会话：后台副屏核对美团券后价仍为 ¥468，等待你确认下单。' });
+      s.messages.push({ role: 'assistant', meta: '09:42 · 同流响应', text: '已通过悬浮球实时同步到主会话：后台副屏核对示例本地生活 App 券后价仍为 ¥468，等待你确认下单。' });
       state.activeTab = 'chat';
       addLog('UniversalVoiceEngine -> CommandCoordinator', '悬浮球语音指令直接写入当前活动会话并同流渲染', 'green');
       renderAll();
@@ -1122,9 +1129,9 @@
           <strong style="font-size:13px;color:var(--gold-soft);">➕ 新增应用配方 (AppRecipeVault)</strong>
           <button class="mini-btn" onclick="closePhoneModal()">取消</button>
         </div>
-        <input id="recPkg" value="com.dianping.v1" placeholder="包名 pkg" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
-        <input id="recName" value="大众点评" placeholder="应用名 appName" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
-        <input id="recUri" value="dianping://searchshoplist?keyword={query}" placeholder="直达 URI 模板" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
+        <input id="recPkg" value="com.example.reviews" placeholder="包名 pkg" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
+        <input id="recName" value="示例点评 App" placeholder="应用名 displayName" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
+        <input id="recUri" value="reviews://search?keyword={query}" placeholder="直达 URI 模板" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
         <input id="recNote" value="跳过首页领券弹窗，按评分排序" placeholder="已验证步骤备注" style="padding:7px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:12px;">
         <button class="btn-gold" onclick="saveDemoRecipe()">保存配方到 AppRecipeVault</button>
       `;
@@ -1182,7 +1189,7 @@
       bSeed.textContent = '已授权✓';
       bBg.textContent = state.stealthMode ? '副屏休眠' : 'PUBLIC副屏';
       bBg.className = 'badge-chip ' + (state.stealthMode ? 'stealth' : 'ok');
-      bComp.textContent = state.stealthMode ? '🛡 隐身中' : ':8953在线';
+      bComp.textContent = state.stealthMode ? '🛡 隐身中' : (':' + state.companionPort + '在线');
       bComp.className = 'badge-chip ' + (state.stealthMode ? 'stealth' : 'warn');
     }
 
@@ -1255,8 +1262,8 @@
         body.innerHTML = `
           <div class="ui-card">
             <h4><span>📒 临时跑腿备忘 (PocketLedger · TTL自动过期)</span></h4>
-            <div class="mono-box">[active] 西湖湖滨大床房比价：美团券后 ¥468 vs 携程 ¥489 (24h 自动归档)
-[active] 菜鸟驿站取件码：12-3-4088 (今天 23:59 自动清理)</div>
+            <div class="mono-box">[active] 西湖湖滨大床房比价：本地生活 App ¥468 vs 商旅出行 App ¥489 (24h 自动归档)
+[active] 快递驿站取件码：12-3-4088 (今天 23:59 自动清理)</div>
           </div>
           <div class="ui-card">
             <h4><span>🧠 长期偏好记忆 (USER.md)</span></h4>
@@ -1266,12 +1273,27 @@
           </div>
         `;
       } else if (state.activeTab === 'luban') {
+        const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
         body.innerHTML = `
           <div class="ui-card">
-            <h4><span>📡 :8953 免防火墙伴侣网关</span><button class="mini-btn" onclick="refreshPairCode()">刷新短码</button></h4>
+            <h4>
+              <span>📡 动态伴侣网关 &amp; 通用 MCP</span>
+              <span style="display:flex;gap:4px;">
+                <button class="mini-btn" onclick="toggleDynamicPort()">切换端口</button>
+                <button class="mini-btn" onclick="refreshPairCode()">刷新短码</button>
+              </span>
+            </h4>
             <div style="font-size:12px;">
-              状态：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (:8953 HTTP / :8954 UDP)' : '隐身停用'}</strong><br>
+              状态：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (:' + state.companionPort + ' HTTP / :8954 UDP / mDNS)' : '隐身停用'}</strong><br>
               6 位配对码：<code style="font-size:15px;color:var(--gold-soft);font-weight:700;letter-spacing:2px;">${state.pairCode}</code>
+            </div>
+            <div class="mono-box" style="font-size:10.5px;">MCP: ${baseUrl}/mcp
+Skill: ${baseUrl}/companion/skill.md</div>
+            <div class="chip-row">
+              <button class="btn-gold" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
+              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="openMcpInspector('manifest')">/companion/manifest</button>
+              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="openMcpInspector('skill')">/companion/skill.md</button>
+              <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="openMcpInspector('mcp')">POST /mcp 演练</button>
             </div>
             <a href="https://github.com/WeiQiLuo-DS/dsh-luban" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 鲁班工作台 (dsh-luban)」↗</a>
           </div>
@@ -1309,6 +1331,162 @@
         `;
       }
       body.scrollTop = body.scrollHeight;
+    }
+
+    function toggleDynamicPort() {
+      state.companionPort = state.companionPort === 8953 ? 41827 : 8953;
+      addLog(
+        'MobileCompanionServer.start',
+        state.companionPort === 8953
+          ? '首选默认端口 :8953 绑定成功，已广播 :8954 UDP 与 _shellmind._tcp. mDNS'
+          : '模拟 :8953 被占用 -> 自动回退系统空闲端口 :' + state.companionPort + ' 并通过 mDNS/UDP 广播真实端口',
+        'gold'
+      );
+      renderAll();
+    }
+
+    function buildOnboardingCardPreview() {
+      const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
+      const demoToken = 'sm_demo_tok_' + state.pairCode;
+      return '请连接我的手机 ShellMind：先读取动态说明 ' + baseUrl + '/companion/skill.md?token=' + demoToken
+        + '（认证 Header: Authorization: Bearer ' + demoToken + ' 或 X-Companion-Token: ' + demoToken + '）了解手机后台副屏与全部操作能力；\n'
+        + '请先征得我确认，再将标准 MCP 端点 ' + baseUrl + '/mcp 与该说明挂载到你自己的原生 Skill 或 MCP 配置中；\n'
+        + '挂载后直接用自然应用名和紧凑参数安全操作手机，并返回精简摘要或截图。';
+    }
+
+    function buildManifestPreview() {
+      const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
+      return JSON.stringify({
+        ok: true,
+        name: 'ShellMind',
+        version: '3.1.0',
+        contractVersion: 2,
+        port: state.companionPort,
+        mcpPath: '/mcp',
+        skillPath: '/companion/skill.md',
+        virtualDisplayReady: state.shizukuReady,
+        companionUrls: [baseUrl],
+        savedRecipes: state.recipes.map(r => ({
+          id: r.id || r.pkg,
+          displayName: r.appName,
+          packageName: r.pkg
+        })),
+        recentApps: state.recipes.slice(0, 2).map(r => ({ app: r.appName, packageName: r.pkg })),
+        ops: {
+          bg_search: { params: ['app', 'query', 'recipeId', 'registerPreview'] },
+          bg_open: { params: ['app', 'packageName', 'recipeId', 'uri'] },
+          bg_act_batch: { params: ['steps', 'app', 'packageName'] },
+          bg_snapshot: { params: ['includeImage', 'registerPreview', 'previewLabel'] },
+          bg_recipe: { params: ['action', 'app', 'packageName', 'recipeId', 'recipe'] },
+          bg_handoff_human: { params: ['app', 'packageName', 'reason'] },
+          bg_catalog: { params: ['query', 'limit'] },
+          bg_close: { params: [] }
+        }
+      }, null, 2);
+    }
+
+    function buildSkillMarkdownPreview() {
+      const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
+      return [
+        '---',
+        'name: shellmind-mobile',
+        'description: Operate the user\'s paired Android device in an isolated offscreen virtual display via ShellMind\'s universal MCP and companion HTTP endpoints.',
+        '---',
+        '',
+        '# ShellMind Mobile Companion (v3.1.0)',
+        '',
+        '## Live Endpoints',
+        '- Active HTTP Port: `' + state.companionPort + '`',
+        '- Streamable HTTP MCP: `' + baseUrl + '/mcp`',
+        '- Dynamic Manifest: `' + baseUrl + '/companion/manifest`',
+        '- Companion Exec RPC: `' + baseUrl + '/companion/exec`',
+        '',
+        '## MCP Tools (8 Flat Tools)',
+        '- `mobile_search(app, query, recipeId?, registerPreview?)`',
+        '- `mobile_open(app?, packageName?, recipeId?, uri?)`',
+        '- `mobile_act(steps, app?, packageName?)`',
+        '- `mobile_snapshot(includeImage?, registerPreview?, previewLabel?)` (JPEG default=true)',
+        '- `mobile_recipe(action, app?, packageName?, recipeId?, recipe?)` (' + state.recipes.length + ' saved)',
+        '- `mobile_handoff(app?, packageName?, reason?)`',
+        '- `mobile_catalog(query?, limit?)`',
+        '- `mobile_close()`',
+        '',
+        '## Context Hygiene & Safety Rules',
+        '1. Pass natural display names directly; call `mobile_catalog` only when needed.',
+        '2. Delegate multi-step UI exploration to an isolated lightweight worker when supported.',
+        '3. Final payment confirmation clicks are physically blocked; call `mobile_handoff`.'
+      ].join('\n');
+    }
+
+    function buildMcpFlowPreview() {
+      return [
+        '// 1) POST /mcp  -> initialize',
+        '--> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
+        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.1.0"}}}',
+        '',
+        '// 2) POST /mcp  -> notifications/initialized',
+        '--> {"jsonrpc":"2.0","method":"notifications/initialized"}',
+        '<-- HTTP 202 Accepted',
+        '',
+        '// 3) POST /mcp  -> tools/list (8 tools)',
+        '--> {"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+        '<-- {"jsonrpc":"2.0","id":2,"result":{"tools":["mobile_search","mobile_open","mobile_act","mobile_snapshot","mobile_recipe","mobile_handoff","mobile_catalog","mobile_close"]}}',
+        '',
+        '// 4) POST /mcp  -> tools/call mobile_snapshot (JPEG separated from text JSON)',
+        '--> {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mobile_snapshot","arguments":{"includeImage":true}}}',
+        '<-- {"jsonrpc":"2.0","id":3,"result":{"isError":false,"content":[{"type":"text","text":"{\\"ok\\":true,\\"displayId\\":4,\\"packageName\\":\\"com.example.local\\",\\"pageDigest\\":[...]}"},{"type":"image","mimeType":"image/jpeg","data":"<base64-jpeg-omitted>"}]}}'
+      ].join('\n');
+    }
+
+    function copyOnboardingCardText() {
+      const txt = buildOnboardingCardPreview();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      addLog('MainActivity.buildAiOnboardingCardText', '已复制「📋 复制 AI 接入引导卡」（零硬编码外部路径，指向 /companion/skill.md 与 /mcp）', 'gold');
+      const statusEl = document.getElementById('mcpCopyStatus');
+      if (statusEl) statusEl.textContent = '✓ 已复制引导卡（可发给任意兼容 MCP 的 AI 助手）';
+    }
+
+    function openMcpInspector(tab) {
+      state.mcpTab = tab || state.mcpTab || 'card';
+      const modal = document.getElementById('phoneModal');
+      let title = '📋 AI 接入引导卡';
+      let contentText = '';
+      if (state.mcpTab === 'card') {
+        title = '📋 复制 AI 接入引导卡（跨客户端零硬编码）';
+        contentText = buildOnboardingCardPreview();
+        addLog('MainActivity.buildAiOnboardingCardText', '预览 AI 接入引导卡 -> :' + state.companionPort + '/companion/skill.md & /mcp', 'gold');
+      } else if (state.mcpTab === 'manifest') {
+        title = 'GET /companion/manifest (实时 JSON)';
+        contentText = buildManifestPreview();
+        addLog('MobileCompanionServer (/companion/manifest)', '返回实时 port=' + state.companionPort + '、savedRecipes、recentApps 与 8 个 ops 描述', 'cyan');
+      } else if (state.mcpTab === 'skill') {
+        title = 'GET /companion/skill.md (动态 Skill 文档)';
+        contentText = buildSkillMarkdownPreview();
+        addLog('MobileCompanionServer (/companion/skill.md)', '生成动态 shellmind-mobile Skill 文档（含安全红线与上下文卫生规则）', 'green');
+      } else {
+        title = 'POST /mcp (Streamable-HTTP JSON-RPC 2.0 演练)';
+        contentText = buildMcpFlowPreview();
+        addLog('MobileCompanionServer (/mcp)', '演练 initialize -> notifications/initialized -> tools/list -> mobile_snapshot 图文分离返回', 'cyan');
+      }
+      document.getElementById('phoneModalContent').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:12.5px;color:var(--gold-soft);">${escapeHtml(title)}</strong>
+          <button class="mini-btn" onclick="closePhoneModal()">关闭</button>
+        </div>
+        <div class="chip-row">
+          ${[['card','📋 引导卡'],['manifest','manifest'],['skill','skill.md'],['mcp','/mcp JSON-RPC']].map(([k,v]) =>
+            `<button class="choice-chip ${state.mcpTab===k?'active':''}" onclick="openMcpInspector('${k}')">${v}</button>`
+          ).join('')}
+        </div>
+        <div class="mono-box" style="max-height:360px;overflow-y:auto;font-size:10.5px;">${escapeHtml(contentText)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span id="mcpCopyStatus" style="font-size:11px;color:var(--green);">100% 离线模拟 · 真实源码端点结构</span>
+          <button class="btn-gold" onclick="copyOnboardingCardText()">📋 复制引导卡文本</button>
+        </div>
+      `;
+      modal.classList.add('open');
     }
 
     function renderPipeline() {

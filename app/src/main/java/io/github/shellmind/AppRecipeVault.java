@@ -14,7 +14,7 @@ import java.util.Locale;
 /**
  * 通用 App 探索经验配方库 (AppRecipeVault · 零特定平台硬编码)：
  * 首次在隐身后台副屏探索跑通某款 App（如过弹窗、打开搜索页、定位关键控件）后，
- * 由主控/氢调用 bg_recipe 将通用路径沉淀到 files/app-recipes/*.json，后续 2 秒复用直达。
+ * 由前端/子智能体调用 bg_recipe 将通用路径沉淀到 files/app-recipes/*.json，后续快速复用直达。
  */
 public class AppRecipeVault {
 
@@ -42,8 +42,31 @@ public class AppRecipeVault {
         }
         JSONObject out = new JSONObject();
         try {
+            String appName = raw.optString("appName", raw.optString("displayName", pkg)).trim();
+            if (appName.isEmpty()) appName = pkg;
+            String displayName = raw.optString("displayName", appName).trim();
+            if (displayName.isEmpty()) displayName = appName;
+            String rawId = raw.optString("recipeId", raw.optString("id", "")).trim();
+            String safeId = sanitizeRecipeKey(rawId.isEmpty() ? pkg : rawId);
+            if (safeId.isEmpty()) safeId = sanitizeRecipeKey(pkg);
+
+            out.put("id", safeId);
+            out.put("recipeId", safeId);
             out.put("pkg", pkg);
-            out.put("appName", raw.optString("appName", pkg).trim());
+            out.put("packageName", pkg);
+            out.put("appName", appName);
+            out.put("displayName", displayName);
+
+            JSONArray rawAliases = raw.optJSONArray("aliases");
+            JSONArray cleanAliases = new JSONArray();
+            if (rawAliases != null) {
+                for (int i = 0; i < rawAliases.length(); i++) {
+                    String a = rawAliases.optString(i, "").trim();
+                    if (!a.isEmpty()) cleanAliases.put(a);
+                }
+            }
+            out.put("aliases", cleanAliases);
+
             out.put("entryUriTemplate", raw.optString("entryUriTemplate", "").trim());
             JSONArray hints = raw.optJSONArray("dismissHints");
             out.put("dismissHints", hints != null ? hints : new JSONArray());
@@ -87,12 +110,8 @@ public class AppRecipeVault {
         return getRecipe(ensureDir(ctx), pkgOrKey);
     }
 
-    public static synchronized JSONObject getRecipe(File dir, String pkgOrKey) {
-        if (dir == null) return null;
-        String key = sanitizeRecipeKey(pkgOrKey);
-        if (key.isEmpty()) return null;
-        File f = new File(dir, key + ".json");
-        if (!f.exists() || f.length() < 4) return null;
+    private static JSONObject readRecipeFile(File f) {
+        if (f == null || !f.exists() || f.length() < 4) return null;
         try (FileInputStream fis = new FileInputStream(f)) {
             byte[] buf = new byte[(int) Math.min(f.length(), 65536)];
             int n = fis.read(buf);
@@ -101,6 +120,50 @@ public class AppRecipeVault {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    public static synchronized JSONObject getRecipe(File dir, String pkgOrKey) {
+        if (dir == null || pkgOrKey == null) return null;
+        String trimmed = pkgOrKey.trim();
+        if (trimmed.isEmpty()) return null;
+        String key = sanitizeRecipeKey(trimmed);
+        if (!key.isEmpty()) {
+            File f = new File(dir, key + ".json");
+            JSONObject direct = parseAndValidateRecipe(readRecipeFile(f));
+            if (direct != null) return direct;
+        }
+        JSONArray all = listRecipesFull(dir);
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject r = all.optJSONObject(i);
+            if (r == null) continue;
+            if (matchesRecipeIdentifier(r, trimmed)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    static boolean matchesRecipeIdentifier(JSONObject recipe, String query) {
+        if (recipe == null || query == null) return false;
+        String q = query.trim();
+        if (q.isEmpty()) return false;
+        if (q.equalsIgnoreCase(recipe.optString("pkg", ""))
+                || q.equalsIgnoreCase(recipe.optString("packageName", ""))
+                || q.equalsIgnoreCase(recipe.optString("id", ""))
+                || q.equalsIgnoreCase(recipe.optString("recipeId", ""))
+                || q.equalsIgnoreCase(recipe.optString("displayName", ""))
+                || q.equalsIgnoreCase(recipe.optString("appName", ""))) {
+            return true;
+        }
+        JSONArray aliases = recipe.optJSONArray("aliases");
+        if (aliases != null) {
+            for (int j = 0; j < aliases.length(); j++) {
+                if (q.equalsIgnoreCase(aliases.optString(j, "").trim())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static synchronized JSONArray listRecipesSummary(Context ctx) {
@@ -115,10 +178,19 @@ public class AppRecipeVault {
             JSONObject r = full.optJSONObject(i);
             if (r == null) continue;
             try {
-                arr.put(new JSONObject()
+                JSONObject item = new JSONObject()
+                        .put("id", r.optString("id", sanitizeRecipeKey(r.optString("pkg"))))
+                        .put("recipeId", r.optString("recipeId", sanitizeRecipeKey(r.optString("pkg"))))
                         .put("pkg", r.optString("pkg"))
+                        .put("packageName", r.optString("packageName", r.optString("pkg")))
                         .put("appName", r.optString("appName"))
-                        .put("entryUriTemplate", r.optString("entryUriTemplate")));
+                        .put("displayName", r.optString("displayName", r.optString("appName")))
+                        .put("entryUriTemplate", r.optString("entryUriTemplate"));
+                JSONArray aliases = r.optJSONArray("aliases");
+                if (aliases != null && aliases.length() > 0) {
+                    item.put("aliases", aliases);
+                }
+                arr.put(item);
             } catch (Throwable ignored) {}
         }
         return arr;
@@ -137,8 +209,7 @@ public class AppRecipeVault {
         java.util.Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
         for (File f : files) {
             if (!f.isFile() || !f.getName().endsWith(".json")) continue;
-            String rawKey = f.getName().substring(0, f.getName().length() - ".json".length());
-            JSONObject raw = getRecipe(dir, rawKey);
+            JSONObject raw = readRecipeFile(f);
             JSONObject normalized = parseAndValidateRecipe(raw);
             if (normalized != null) {
                 arr.put(normalized);
@@ -152,11 +223,22 @@ public class AppRecipeVault {
         return deleteRecipe(ensureDir(ctx), pkg);
     }
 
-    public static synchronized boolean deleteRecipe(File dir, String pkg) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return false;
-        String key = sanitizeRecipeKey(pkg);
+    public static synchronized boolean deleteRecipe(File dir, String pkgOrKey) {
+        if (dir == null || !dir.exists() || !dir.isDirectory() || pkgOrKey == null) return false;
+        String trimmed = pkgOrKey.trim();
+        if (trimmed.isEmpty() || trimmed.contains("..")) return false;
+        String key = sanitizeRecipeKey(trimmed);
         if (key.isEmpty()) return false;
         File f = new File(dir, key + ".json");
+        if (!f.exists()) {
+            JSONObject matched = getRecipe(dir, trimmed);
+            if (matched != null) {
+                String resolvedKey = sanitizeRecipeKey(matched.optString("pkg", ""));
+                if (!resolvedKey.isEmpty()) {
+                    f = new File(dir, resolvedKey + ".json");
+                }
+            }
+        }
         try {
             File canonicalDir = dir.getCanonicalFile();
             File canonicalFile = f.getCanonicalFile();

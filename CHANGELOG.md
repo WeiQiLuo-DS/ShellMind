@@ -1,6 +1,28 @@
 # 更新日志 (CHANGELOG)
 
-本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.0.1` 的完整演进历程。
+本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.1.0` 的完整演进历程。
+
+---
+
+## [v3.1.0] - 2026-12-10
+
+### 新增与重大重构
+- **通用标准 Streamable-HTTP MCP (`/mcp`) & 自描述端点 (`/companion/manifest`, `/companion/skill.md`)**：
+  - `MobileCompanionServer` 新增标准 JSON-RPC 2.0 **`/mcp`** 端点（支持 `GET /mcp` 元信息查询与 `POST /mcp` 的 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；支持 `2025-03-26` 与 `2024-11-05` 协议协商；对 `Accept: text/event-stream` 按规范返回 `405 Allow: POST`）。
+  - 暴露 8 个扁平 Schema MCP 工具：`mobile_search`、`mobile_open`、`mobile_act`、`mobile_snapshot`、`mobile_recipe`、`mobile_handoff`、`mobile_catalog` 与 `mobile_close`；`tools/call` 自动从 JSON `text` 块中剥离原始 JPEG base64，并附加标准 MCP `image/jpeg` 图片内容块。
+  - 新增 **`GET /companion/manifest`** 与 **`GET /companion/skill.md`**（输出 `shellmind-mobile` 动态 Skill 文档），并支持 `Authorization: Bearer <token>`、`X-Companion-Token: <token>` 与 `?token=<token>` 三通道鉴权。
+- **`📋 复制 AI 接入引导卡`：零硬编码跨客户端接入**：
+  - `MainActivity` 在「🖥 桌面鲁班」面板新增 **`📋 复制 AI 接入引导卡`**（`buildAiOnboardingCardText`）并实时显示 `MCP:` 与 `Skill:` 地址；任意兼容 MCP 的桌面 AI 读取 `/companion/skill.md` 后会先征得用户确认，再把 `/mcp` 与该说明挂载到自己的原生配置中，不绑定任何特定 IDE 目录。
+- **100% 零商业包名硬编码：本机应用名动态解析 + `AppRecipeVault` 有机沉淀 + `bg_catalog`**：
+  - 彻底删除 `BgVirtualDisplayManager` 中的硬编码商业应用别名表（`CHINESE_APP_ALIASES` / `resolveAliasCandidate`）；`resolvePackageOrAppName` 改为完全基于本机 `PackageManager` 已安装应用标签（含 `normalizeAppLabel` 归一化匹配）、`DeviceAssetCard` 与用户自己沉淀的 `AppRecipeVault` 配方动态解析。
+  - `AppRecipeVault` 新增 `id` / `recipeId`、`displayName`、`aliases` 别名数组支持，并在 `bg_recipe` 中补齐 `delete` 动作；新增 `recentTouchedApps` 最近触达应用记忆（写入 `manifest.recentApps`）。
+  - 新增按需目录查询 **`bg_catalog`**（MCP 工具名 `mobile_catalog`），按关键词检索已保存配方（`savedRecipes`）与本机可启动应用（`installedApps`），避免首轮上下文膨胀。
+- **`bg_snapshot` 默认返回 JPEG 截图**：
+  - `BgVirtualDisplayManager.shouldIncludeBgScreenshot` 默认返回 `true`（仅当显式传入 `screenshot=false` / `includeImage=false` / `includeScreenshot=false` / `include_image=false` 时才跳过图片），确保 MCP 客户端与桌面工作台无需隐藏参数即可拿到实时副屏图像。
+- **动态空闲端口兜底 + mDNS/UDP `:8954` 双向发现 + `lubanUrls` 多候选配对**：
+  - `MobileCompanionServer` 优先监听 `:8953`，被占用时自动回退系统分配空闲端口（`port 0`），并通过 `:8954` UDP（`DSH_LUBAN_DISCOVER` / `DSH_LUBAN_FIND_HUB` / `SHELLMIND_DISCOVER`）与 `_shellmind._tcp.` NSD/mDNS 广播真实端口与 `companionUrls`（`AndroidManifest.xml` 新增 `CHANGE_WIFI_MULTICAST_STATE` 权限）。
+  - `POST /companion/pair` 新增接收 `lubanUrls` 多候选地址数组与动态 `lanPort`（`savePairingWithCandidates`）；`LubanRemoteClient` 新增 `_dsh-luban._tcp.` mDNS 与 `:8954` UDP 桌面发现（`parseHubDiscoveryReply`、`bindDatagramSocketToPhysicalLan`、`mergeAndSaveCandidateUrls`），并保持自定义动态端口不被覆盖。
+  - 新增 `ShellMindV31Test` 全套纯 JVM 单测覆盖动态端口回退、三通道鉴权、MCP 生命周期与图文分离、动态 Skill/Manifest 零硬编码与零泄漏校验、`lubanUrls` 多路径配对与 `AppRecipeVault` 别名检索。
 
 ---
 

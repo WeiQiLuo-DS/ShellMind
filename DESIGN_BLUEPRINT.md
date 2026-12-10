@@ -1,16 +1,17 @@
-# ShellMind 架构设计蓝图 (`v3.0.1`)
+# ShellMind 架构设计蓝图 (`v3.1.0`)
 
-> 本文件描述 **ShellMind（随身鲁班）`v3.0.1`** 的真实工程架构、权限模型、离屏后台副屏引擎、安全红线与桌面端 **[DSH 鲁班工作台 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** 联合契约（Joint Contract v2 / v3）。
+> 本文件描述 **ShellMind（随身鲁班）`v3.1.0`** 的真实工程架构、零硬编码设备原生应用解析、通用标准 Streamable-HTTP MCP (`/mcp`) 与自描述伴侣网关、离屏后台副屏引擎、安全红线及桌面端 **[DSH 鲁班工作台 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)** 联合契约（Joint Contract v2 / v3）。
 
 ---
 
 ## 1. 设计哲学与核心定位
 
-- **核心定位**：免 Root Android 原生多会话 AI 控制管家 & 桌面鲁班工作台无线伴侣，纯 Java 原生构建（零 Termux 依赖、零遥测上报）。
-- **三大设计哲学**：
-  1. **动作层真红线（不搞形式主义弹窗墙）**：浏览页面、查看价格、点击返回与翻页一律放行；仅在真正点击「立即支付 / 确认付款」按钮或系统安全密码键盘弹出时，在动作执行层物理冻结并挂起为可恢复检查点。
-  2. **给弱模型扁平脚手架**：全量工具参数扁平化（剔除易出错的嵌套 JSON 字符串转义），日常对话屏蔽低频换肤/设置工具；配合 `ShareLinkResolver` 短链秒读与 `AppRecipeVault` 应用技能配方降低摸黑试错成本。
-  3. **给强模型省 Token 高速通道**：首轮冻结静态《本机资产卡》与 `USER.md` 保护 KV Cache；后台副屏交互每次自动返回紧凑文本 `pageDigest` 与规范化控件坐标，消除无意义重复截图开销。
+- **核心定位**：免 Root Android 原生多会话 AI 管家、**通用自描述 MCP 手机伴侣** & 桌面鲁班工作台无线伴侣，纯 Java 原生构建（零 Termux 依赖、零遥测上报、零商业包名硬编码）。
+- **四大设计哲学**：
+  1. **动作层真红线（不搞形式主义弹窗墙）**：浏览页面、查看价格、点击返回与翻页一律放行；仅在真正点击「立即支付 / 确认付款」按钮或系统安全密码键盘弹出时，在动作执行层物理冻结并挂起为可恢复检查点（MCP 中对应 `mobile_handoff`）。
+  2. **100% 零商业包名硬编码**：核心引擎不内置任何商业包名白名单或别名映射表，完全依赖设备端 `PackageManager` 实时应用标签、`DeviceAssetCard`、按需 `bg_catalog` 目录检索与用户自己沉淀的 `AppRecipeVault` 配方。
+  3. **自描述通用 MCP 与客户端无关接入**：手机端直接暴露 `/mcp`、`/companion/manifest` 与 `/companion/skill.md`，配合「📋 复制 AI 接入引导卡」，让任意 MCP 兼容客户端按自身原生方式接入，不硬编码任何外部 IDE 目录或工具配置路径。
+  4. **省 Token 与上下文卫生**：首轮冻结静态《本机资产卡》与 `USER.md` 保护 KV Cache；`bg_snapshot` 默认返回紧凑 `pageDigest` 与 JPEG 截图（MCP 中自动分离 `text` 块与标准 `image/jpeg` 块），并建议多步 UI 探索交由隔离轻量任务执行、只返回精简摘要。
 
 ---
 
@@ -30,19 +31,26 @@
 
 ---
 
-## 3. 真 `PUBLIC` 离屏后台副屏与技能配方引擎
+## 3. 真 `PUBLIC` 离屏后台副屏与零硬编码应用解析引擎
 
 - **系统上下文预热与 `PUBLIC` 标志梯队 (`ShellUserService` + `StealthShizukuServer`)**：
   - `StealthShizukuServer` 在主 `Looper` 启动阶段即调用 `prewarmSystemContextOnMainLooper()` 预热系统上下文（Binder 工作线程未命中时跨线程同步初始化并附带 `getContextInitStatus()` 诊断），消除 `no_system_context` 建屏失败。
   - `ShellUserService.ensureBgDisplay(...)` 按优先不含受限标志的通用 AOSP `PUBLIC` 标志梯队创建 `VirtualDisplay`（`1|8|64|128|256|1024` → `1|8|64|256` → `1|8|256` → `1|8` → `1`），并实时上报 `public=<true|false> dispFlags=<int>` 诊断信息。
-- **后台副屏任务调度与安全红线 (`BgVirtualDisplayManager` + `ShellMindAccessibilityService`)**：
-  - 启动前幂等配置 `force_resizable_activities` 与 `enable_freeform_support`，对未驻留副屏且非 Display 0 前台的应用使用 `am start -S` 隔离启动，避免 `singleTask` 抢占手机主屏。
-  - 支持专属 `displayId` 无障碍手势点击/滑动（`dispatchTapOnDisplay` / `dispatchSwipeOnDisplay`）、动作参数规范化 `normalizeActionStep`（兼容 `tap`/`click`/`click_xy` 与 `x`/`cx`、`y`/`cy`）以及输入法不可用时的剪贴板粘贴兜底。
-  - 自动跳过开屏广告/弹窗，每轮输出紧凑 `pageDigest` 与可交互节点列表，熄屏与静音模式下保持零打扰。
+- **设备原生应用名解析与按需目录 (`BgVirtualDisplayManager` + `AppRecipeVault`)**：
+  - `resolvePackageOrAppName(app, rawAppOrPkg)` 按以下顺序 100% 动态解析目标应用：
+    1. 若含 `.` 且经本机 `PackageManager` 验证已安装，直接命中；
+    2. 检索用户本机 `AppRecipeVault` 沉淀配方（支持 `id` / `recipeId`、`displayName`、`appName`、`aliases` 别名数组与 `packageName`）；
+    3. 匹配 `DeviceAssetCard` 与 `PackageManager` 可启动应用标签（精确匹配、`normalizeAppLabel` 标点空白归一化匹配、子串匹配）。
+  - 新增 `bg_catalog`（MCP 中对应 `mobile_catalog`）：支持按 `query` 与 `limit` 按需检索本机 `savedRecipes` 与 `installedApps`，不主动把整机应用列表塞入默认系统提示。
+  - 新增 `recordRecentTouchedApp` / `getRecentTouchedApps`（最多保留最近 10 个非系统应用的显示名与包名并注入 `manifest.recentApps`）。
+  - `AppRecipeVault` 支持 `id` / `recipeId`、`displayName`、`aliases` 持久化及 `bg_recipe(action=delete)` 安全删除（带规范路径防目录穿越校验），并在「🗂 功能清单 → 🧩 应用配方」提供可视化管理 UI。
+- **后台副屏执行、`bg_snapshot` 默认 JPEG 截图与动作层红线**：
+  - 启动前幂等配置 `force_resizable_activities` 与 `enable_freeform_support`，对未驻留副屏且非 Display 0 前台的应用使用 `am start -S` 隔离启动，避免 `singleTask` 抢占主屏。
+  - `shouldIncludeBgScreenshot(safeArgs)` 默认返回 `true`，`bg_snapshot` 默认同时返回紧凑 `pageDigest`、`nodes` 与真实 JPEG 截图（仅在显式传 `screenshot=false` / `includeImage=false` / `includeScreenshot=false` / `include_image=false` 时关闭）。
+  - 支持专属 `displayId` 无障碍手势点击/滑动、动作参数规范化 `normalizeActionStep`、输入法不可用时的剪贴板粘贴兜底与自动跳过开屏弹窗。
   - **动作层支付红线**：`isPaymentConfirmText`、`isPointOnPaymentConfirmButton` 与系统密码键盘检测联动，仅冻结实际支付确认或密码输入，放行阅读与返回。
-- **分享短链秒解 (`ShareLinkResolver`) & 应用配方库 (`AppRecipeVault`)**：
-  - `read_share_link` 纯 HTTP 跟踪小红书、抖音、淘宝、大众点评等短链重定向，提取标题、摘要与最多 8 张去重清洗后的 `og:image` 原图 URL (`extractImageUrls`)。
-  - `AppRecipeVault` 将各 App 的包名、直达 URI 模板（`entryUriTemplate`）、广告跳过提示（`dismissHints`）与已验证步骤备注持久化为 JSON；并在「🗂 功能清单 → 🧩 应用配方」提供 UI 增删改查管理。
+- **分享短链秒解 (`ShareLinkResolver`)**：
+  - `read_share_link` 纯 HTTP 跟踪分享短链重定向，提取标题、摘要与最多 8 张去重清洗后的 `og:image` 原图 URL (`extractImageUrls`)。
 
 ---
 
@@ -51,43 +59,45 @@
 - **永久权限过户 (`PrivilegeSeedManager` & `PrivilegeExecutor`)**：
   - 通过一次性 ADB 授予 `WRITE_SECURE_SETTINGS`、`DUMP`、`PACKAGE_USAGE_STATS`、`SYSTEM_ALERT_WINDOW` 与通知监听权限，拔线重启后长期有效。
 - **本地 RSA + TLS 1.3 无线 ADB 自唤醒 (`SelfAdbReviver`)**：
-  - 实现 Android 标准 524 字节小端序 `RSAPublicKey` 编码、SHA-1 DigestInfo PKCS#1 签名及纯 Java TLS 1.3 `_adb-tls-connect._tcp` 握手，提供 `autoEnsureShizukuHub` 双栈（经典 `127.0.0.1:5555` + 无线调试 `A_STLS`）按需本地拉起 `uid=2000` 权限共享服务 (`ShizukuCompatHub`)。
+  - 实现 Android 标准 524 字节小端序 `RSAPublicKey` 编码、SHA-1 DigestInfo PKCS#1 签名及纯 Java TLS 1.3 `_adb-tls-connect._tcp` 握手，提供 `autoEnsureShizukuHub` 双栈按需本地拉起 `uid=2000` 权限共享服务 (`ShizukuCompatHub`)。
 - **防检测隐身模式 (`CleanShieldTileService` & 控制台一键恢复)**：
-  - 一键关闭无障碍、无线调试、开发者选项可见性及 `:8953` 伴侣端口；需要恢复时通过控制台「🔓 退出隐身恢复调试」或语音/文字口令秒级恢复。
+  - 一键关闭无障碍、无线调试、开发者选项可见性及伴侣端口；需要恢复时通过控制台「🔓 退出隐身恢复调试」或语音/文字口令秒级恢复。
 - **快慢双轨与双账本记忆**：
-  - `FastNluEngine`（`<1ms` 本地硬件与常用开关直控，收紧搜词/查价/提问边界不误拦截 AI 请求）+ `AiRouterClient`（多模型协议路由 + 主模型超时 90 秒软熔断 + `VisionGateway` 4 级视觉回退）+ `DualMemoryVault`（瞬态备忘自动过期 vs `USER.md` 长期偏好）+ `ShellMindDoctor`（一键诊断自检）。
+  - `FastNluEngine`（`<1ms` 本地硬件与常用开关直控）+ `AiRouterClient`（多模型协议路由 + 主模型超时 90 秒软熔断 + `VisionGateway` 4 级视觉回退）+ `DualMemoryVault`（瞬态备忘自动过期 vs `USER.md` 长期偏好）+ `ShellMindDoctor`（一键诊断自检）。
 
 ---
 
-## 5. 桌面端 `dsh-luban` 双端协同架构 (Joint Contract v2 / v3)
+## 5. 通用自描述伴侣网关、`/mcp` 与桌面鲁班协同架构 (`v3.1.0`)
 
 ```text
-手机端 ShellMind (v3.0.1)                                   电脑端 DSH 鲁班工作台 (dsh-luban)
-+-----------------------------------+                       +----------------------------------+
-| MainActivity / OverlayHudManager  |                       | Workbench v2 HTTP Server (:8952) |
-|   ├── LubanRemoteClient           | === LAN / ADB Rev ==> |   ├── /remote/state & /command   |
-|   │   (非VPN物理网卡绑定 / CIDR)  |   (+ /mobile/artifact |   ├── /remote/mobile/poll|result |
-|   │   (4级路由 + 急单 + 沙盘图传) |    + urgent:true)     |   ├── /remote/mobile/artifact    |
-|   │   (Worker >=2次断网自动重发现)|                       |   └── /dialogue (角色直聊路由)   |
-|   ├── LubanBridgeReceiver (DUMP)  |                       +----------------------------------+
-|   │   (仅system/shell无界面唤醒)  |                                      ^
-|   └── MobileCompanionServer       | <== 6位短码主动反连 == Companion Client (绕过入站防火墙)
-|       (:8953 HTTP + :8954 UDP     |   (/companion/pair       ├── 自动发现 _shellmind._tcp.
-|        + _shellmind._tcp. mDNS)   |    /exec /outbox/in)     └── 调度手机后台副屏外勤任务
+手机端 ShellMind (v3.1.0)                                   电脑端 AI / DSH 鲁班工作台 (dsh-luban)
++-----------------------------------+                       +--------------------------------------+
+| MainActivity / OverlayHudManager  |                       | 1) 任意兼容 Streamable-HTTP MCP 客户端 |
+|   ├── 📋 复制 AI 接入引导卡       |                       |    └── GET /companion/skill.md       |
+|   ├── LubanRemoteClient           | === LAN / ADB Rev ==> |    └── GET /companion/manifest       |
+|   │   (非VPN物理网卡绑定 / CIDR)  |   (+ /mobile/artifact |    └── POST /mcp (JSON-RPC 2.0)      |
+|   │   (_dsh-luban._tcp. mDNS +    |    + urgent:true)     +--------------------------------------+
+|   │    :8954 UDP 发现 + 多候选URL)|                       | 2) DSH 鲁班工作台 (:8952 / 动态端口)   |
+|   ├── LubanBridgeReceiver (DUMP)  |                       |   ├── /remote/state & /command       |
+|   └── MobileCompanionServer       | <== 6位短码主动反连 ==|   ├── /remote/mobile/poll | result   |
+|       (:8953 优先 / port 0 回退   |   (/companion/pair       ├── /remote/mobile/artifact        |
+|        + :8954 UDP + _shellmind   |    lubanUrls + /mcp      └── /dialogue (角色直聊路由)        |
+|        ._tcp. mDNS)               |    /manifest /skill.md)
 +-----------------------------------+
 ```
 
-1. **反向免防火墙伴侣网关 (`MobileCompanionServer :8953`) & `DUMP` 保护静默唤醒 (`LubanBridgeReceiver`)**：
-   - 手机监听 `:8953` HTTP、`:8954` UDP (`DSH_LUBAN_DISCOVER`) 并注册 `_shellmind._tcp.` NSD/mDNS 服务；
-   - 通过 **6 位一次性配对码** 在 `/companion/pair` 交换 Bearer Token 并回写桌面端地址；提供 `/companion/ping`、`/companion/exec` 与 `/companion/outbox` + `/companion/inbox` 反向队列，让手机向 `:8952` 直连受电脑入站防火墙阻挡时自动经 `:8953` 完成请求与回执。
-   - 新增 `LubanBridgeReceiver`（强制声明 `android:permission="android.permission.DUMP"`，仅限 `system(1000)` / `shell(2000)` / ADB 触发），支持 `ensure_companion` 与 `probe_state` 静默唤醒 `:8953` 与 Worker，绝不亮屏、不震动、不发声、不弹出 Activity。
-2. **VPN 共存物理局域网绑定与 Worker 自动重发现 (`LubanRemoteClient`)**：
-   - 使用纯 Java `ipv4InCidr` 与 `ConnectivityManager` 非 VPN 物理网卡 `Network.openConnection(url)`，解决手机开启全局 TUN VPN 时无法直连同 Wi-Fi 桌面端的问题。
-   - 后台轮询线程在连续遇到 `>= 2` 次网络错误或非 401 HTTP 失败时自动调用 `discoverDesktopLubanUrl(app)`，在局域网 IP 与 `127.0.0.1:8952`（`adb reverse`）间平滑无缝切换。
-3. **桌面原型沙盘直传 (`/remote/mobile/artifact`)、`urgent: true` 急单与草稿快捷通道**：
-   - `LubanRemoteClient.uploadMobileArtifact`、`luban_remote(action="artifact_upload")` 与 `bg_snapshot(upload_to_luban=true)` 支持将后台虚拟副屏截图或手机相册附图送入桌面端原型沙盘；网络失败时自动重搜桌面地址并重试。
-   - `isUrgentCommandText` 识别 `急单：`、`急单:`、`加急：`、`加急:` 及 `⚡` 前缀并自动写入 `"urgent": true`；`MainActivity`「🖥 桌面鲁班」面板内置 **`⚡ 发急单`**、**`📝 记草稿`**（`草稿：`）与 **`🖼 截屏送沙盘`** 快捷按钮。
-4. **零手机 API Key 四级算力路由 + `🧠 升维交主脑` + `/dialogue`**：
-   - 路由通道支持 `auto` / `prefer_luban` / `local_only`，四级算力档位支持 `auto` / `l1_web`（L1 免费草稿）/ `errand_no_qa`（L2 外勤快查）/ `l3_main`（L3 主脑精思），支持 `life` / `engineering` 上下文模式切换。
-   - L1 草稿气泡附带 **`🧠 升维交主脑`** 按钮，结构化剥离草稿并唤醒桌面主脑重算。
-   - `/dialogue` 接口支持手机与桌面工作台角色（`@coordinator`、`@worker.errand`、`@qa.blackbox`）按 `target` 与可选 `ticketId` 实时直聊。
+1. **通用标准 Streamable-HTTP MCP (`/mcp`) (`MobileCompanionServer`)**：
+   - `GET /mcp`：返回 `protocol: "mcp-streamable-http"`、`protocolVersion: "2025-03-26"`、支持方法列表与 `serverInfo`；当 `Accept` 含 `text/event-stream` 时返回 `405 Method Not Allowed`（`Allow: POST`）。
+   - `POST /mcp`：完整实现 JSON-RPC 2.0 `initialize`（协商 `2025-03-26` / `2024-11-05` 并下发操作与上下文卫生 `instructions`）、`notifications/initialized`（`202 Accepted`）、`ping`、`tools/list`（8 个扁平工具）与 `tools/call`。
+   - `tools/call` 调用底层 `executeMobileOp` 后，将 `imageJpegB64` / `screenshotJpegB64` / `jpegBase64` 从 JSON 文本块剥离，并以标准 `{ "type": "image", "data": "<b64>", "mimeType": "image/jpeg" }` 附加在 `content` 数组末尾。
+   - **三通道鉴权**：`/mcp`、`/companion/manifest`、`/companion/skill.md`（已配对时）、`/companion/exec`、`/companion/outbox` 与 `/companion/inbox` 统一支持 `Authorization: Bearer <token>`、`X-Companion-Token: <token>` 与 `?token=<token>`。
+2. **动态自描述端点 (`/companion/ping`, `/companion/manifest`, `/companion/skill.md`) & `📋 复制 AI 接入引导卡`**：
+   - `GET /companion/ping` 返回 `port`、`mcpPath`、`skillPath`、`companionUrls`、`manifestSummary`、`savedRecipeCount` 与 `capabilities`（包含 `mcp_streamable_http`）。
+   - `GET /companion/manifest` 返回实时 `savedRecipes`、`recentApps` 与 8 个 `ops` 完整描述。
+   - `GET /companion/skill.md` 动态生成 `shellmind-mobile` Skill Markdown（内含实时 URL、真实端口、鉴权方式、工具清单、安全红线与上下文卫生指南）。
+   - `MainActivity.buildAiOnboardingCardText` 一键生成跨客户端引导卡，指导 AI 先读取 `/companion/skill.md`，征得用户确认后再挂载 `/mcp` 到自己的原生配置。
+3. **动态空闲端口兜底、mDNS/UDP `:8954` 发现与 `lubanUrls` 多候选地址配对**：
+   - `MobileCompanionServer` 默认尝试绑定 `:8953`，若端口被占用则立即回退 `new InetSocketAddress(0)` 系统空闲端口，并在 `:8954` UDP 与 `_shellmind._tcp.` mDNS 广播真实监听端口；`AndroidManifest.xml` 已声明 `CHANGE_WIFI_MULTICAST_STATE`。
+   - `POST /companion/pair` 支持传入 `lubanUrls` 数组与动态 `lanPort`，通过 `savePairingWithCandidates` 合并持久化为多候选地址列表；`LubanRemoteClient` 新增 `_dsh-luban._tcp.` NSD/mDNS 与 `:8954` UDP 桌面发现（物理局域网网卡绑定 + `parseHubDiscoveryReply`），并由 `normalizeLubanBaseUrl` 完整保留自定义或动态端口。
+4. **VPN 共存物理网卡绑定、沙盘图传、急单与四级算力路由**：
+   - 保留非 VPN 物理局域网绑定（`ipv4InCidr` + `ConnectivityManager`）、Worker 连续异常自动重发现、`/remote/mobile/artifact` 原型沙盘直传、`urgent: true` 急单、`DUMP` 权限隔离静默唤醒器（`LubanBridgeReceiver`）、四级算力路由（`auto` / `l1_web` / `errand_no_qa` / `l3_main`）、气泡内 **`🧠 升维交主脑`** 与 `/dialogue` 角色直聊。

@@ -4,8 +4,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,7 +19,9 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,34 +32,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v2.7)：
- * 支持应用名自动解析、开屏/弹窗自动清理、一步 bg_search、紧凑 pageDigest 摘要与扁平单步动作。
+ * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v3.1.0)：
+ * 100% 零商业包名硬编码，支持自然应用名动态解析、本地配方库沉淀、开屏/弹窗自动清理、
+ * 一步 bg_search、紧凑 pageDigest + JPEG 截图返回、on-demand bg_catalog 与自描述 Manifest。
  */
 public class BgVirtualDisplayManager {
 
-    private static final Map<String, String> CHINESE_APP_ALIASES;
-    static {
-        Map<String, String> m = new LinkedHashMap<>();
-        m.put("美团", "com.sankuai.meituan");
-        m.put("大众点评", "com.dianping.v1");
-        m.put("携程", "ctrip.android.view");
-        m.put("携程旅行", "ctrip.android.view");
-        m.put("小红书", "com.xingin.xhs");
-        m.put("淘宝", "com.taobao.taobao");
-        m.put("京东", "com.jingdong.app.mall");
-        m.put("拼多多", "com.xunmeng.pinduoduo");
-        m.put("闲鱼", "com.taobao.idlefish");
-        m.put("高德", "com.autonavi.minimap");
-        m.put("高德地图", "com.autonavi.minimap");
-        m.put("飞猪", "com.taobao.trip");
-        m.put("飞猪旅行", "com.taobao.trip");
-        m.put("饿了么", "me.ele");
-        m.put("12306", "com.MobileTicket");
-        m.put("铁路12306", "com.MobileTicket");
-        m.put("去哪儿", "com.Qunar");
-        m.put("去哪儿旅行", "com.Qunar");
-        CHINESE_APP_ALIASES = Collections.unmodifiableMap(m);
-    }
+    private static final String RECENT_APPS_PREF_KEY = "bg_recent_touched_apps";
+    private static final int MAX_RECENT_APPS = 10;
+    private static final List<JSONObject> recentTouchedAppsMemory = new ArrayList<>();
 
     private static final String PAYMENT_BLOCKED_MSG =
             "已拦截最终付款扣款点击（价格与页面信息可正常读取），如需付款请调用 handoff_human 交由机主本人确认";
@@ -279,6 +264,9 @@ public class BgVirtualDisplayManager {
             case "handoff_human":
             case "bg_handoff_human":
                 return "bg_handoff_human";
+            case "catalog":
+            case "bg_catalog":
+                return "bg_catalog";
             case "close":
             case "bg_close":
                 return "bg_close";
@@ -287,69 +275,413 @@ public class BgVirtualDisplayManager {
         }
     }
 
-    static String resolveAliasCandidate(String rawAppName) {
-        if (rawAppName == null) return "";
-        String t = rawAppName.trim();
-        if (t.isEmpty()) return "";
-        String exact = CHINESE_APP_ALIASES.get(t);
-        if (exact != null) return exact;
-        String low = t.toLowerCase(Locale.ROOT);
-        for (Map.Entry<String, String> e : CHINESE_APP_ALIASES.entrySet()) {
-            if (e.getKey().equalsIgnoreCase(low)) return e.getValue();
+    static String normalizeAppLabel(String raw) {
+        if (raw == null) return "";
+        return raw.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}·•—–（）()【】\\[\\]]+", "");
+    }
+
+    private static boolean isPackageInstalledOnDevice(PackageManager pm, String rawPkg) {
+        if (pm == null || rawPkg == null || rawPkg.trim().isEmpty()) return false;
+        String basePkg = rawPkg.trim();
+        int slashIdx = basePkg.indexOf('/');
+        if (slashIdx > 0) basePkg = basePkg.substring(0, slashIdx);
+        try {
+            if (pm.getLaunchIntentForPackage(basePkg) != null) return true;
+        } catch (Throwable ignored) {}
+        try {
+            return pm.getApplicationInfo(basePkg, 0) != null;
+        } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    private static String resolveLabelViaPackageManager(PackageManager pm, String trimmed) {
+        if (pm == null || trimmed == null || trimmed.isEmpty()) return "";
+        String normQuery = normalizeAppLabel(trimmed);
+        String lowQuery = trimmed.toLowerCase(Locale.ROOT);
+        List<Map.Entry<String, String>> candidates = new ArrayList<>();
+
+        try {
+            Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, 0);
+            if (resolved != null) {
+                for (ResolveInfo ri : resolved) {
+                    if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName.trim();
+                    if (pkg.isEmpty()) continue;
+                    CharSequence actLabelCs = ri.loadLabel(pm);
+                    String actLabel = actLabelCs != null ? actLabelCs.toString().trim() : "";
+                    if (!actLabel.isEmpty()) {
+                        if (actLabel.equalsIgnoreCase(trimmed)) return pkg;
+                        candidates.add(new java.util.AbstractMap.SimpleEntry<>(actLabel, pkg));
+                    }
+                    if (ri.activityInfo.applicationInfo != null) {
+                        CharSequence appLabelCs = pm.getApplicationLabel(ri.activityInfo.applicationInfo);
+                        String appLabel = appLabelCs != null ? appLabelCs.toString().trim() : "";
+                        if (!appLabel.isEmpty() && !appLabel.equals(actLabel)) {
+                            if (appLabel.equalsIgnoreCase(trimmed)) return pkg;
+                            candidates.add(new java.util.AbstractMap.SimpleEntry<>(appLabel, pkg));
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (!normQuery.isEmpty()) {
+            for (Map.Entry<String, String> c : candidates) {
+                if (normalizeAppLabel(c.getKey()).equals(normQuery)) {
+                    return c.getValue();
+                }
+            }
+        }
+        for (Map.Entry<String, String> c : candidates) {
+            String lbl = c.getKey();
+            if (lbl.toLowerCase(Locale.ROOT).contains(lowQuery)
+                    || (!normQuery.isEmpty() && normalizeAppLabel(lbl).contains(normQuery))) {
+                return c.getValue();
+            }
+        }
+
+        try {
+            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+            if (apps != null) {
+                for (ApplicationInfo ai : apps) {
+                    if (ai == null || ai.packageName == null) continue;
+                    if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                    CharSequence labelCs = pm.getApplicationLabel(ai);
+                    String label = labelCs != null ? labelCs.toString().trim() : "";
+                    if (label.isEmpty()) continue;
+                    if (label.equalsIgnoreCase(trimmed)
+                            || (!normQuery.isEmpty() && normalizeAppLabel(label).equals(normQuery))
+                            || label.toLowerCase(Locale.ROOT).contains(lowQuery)) {
+                        return ai.packageName;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         return "";
     }
 
     /**
-     * 解析应用包名或中文应用名：含 '.' 视为包名直接返回；否则先校验常见中文别名是否在本机可启动，
-     * 再回退到本机已安装应用列表的精确/子串匹配。
+     * 零硬编码动态解析应用名或包名：
+     * 1. 若含 '.' 且为本机已安装包名，直接返回；
+     * 2. 匹配用户本地 AppRecipeVault 沉淀配方（recipeId / displayName / aliases / packageName）；
+     * 3. 匹配本机已安装应用标签（DeviceAssetCard + PackageManager 启动器精确/归一化/子串匹配）。
      */
     public static String resolvePackageOrAppName(Context app, String rawAppOrPkg) {
         if (rawAppOrPkg == null) return "";
         String trimmed = rawAppOrPkg.trim();
-        if (trimmed.isEmpty()) return "";
-        if (trimmed.contains(".")) {
+        if (trimmed.isEmpty() || app == null) return "";
+        PackageManager pm = app.getPackageManager();
+
+        if (trimmed.contains(".") && pm != null && isPackageInstalledOnDevice(pm, trimmed)) {
             return trimmed;
         }
-        if (app == null) return "";
-        PackageManager pm = app.getPackageManager();
+
+        try {
+            JSONArray recipes = AppRecipeVault.listRecipesFull(app);
+            for (int i = 0; i < recipes.length(); i++) {
+                JSONObject r = recipes.optJSONObject(i);
+                if (r == null) continue;
+                if (AppRecipeVault.matchesRecipeIdentifier(r, trimmed)) {
+                    String rPkg = r.optString("pkg", "").trim();
+                    if (!rPkg.isEmpty() && (pm == null || isPackageInstalledOnDevice(pm, rPkg))) {
+                        return rPkg;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
         if (pm == null) return "";
 
         Map<String, String> installed = DeviceAssetCard.getInstalledAppMap(app);
         for (Map.Entry<String, String> e : installed.entrySet()) {
             if (e.getKey() != null && e.getKey().equalsIgnoreCase(trimmed)) {
                 String p = e.getValue();
-                if (p != null && pm.getLaunchIntentForPackage(p) != null) {
+                if (p != null && isPackageInstalledOnDevice(pm, p)) {
                     return p;
                 }
             }
         }
 
-        String aliasPkg = resolveAliasCandidate(trimmed);
-        if (!aliasPkg.isEmpty() && pm.getLaunchIntentForPackage(aliasPkg) != null) {
-            return aliasPkg;
+        String normQuery = normalizeAppLabel(trimmed);
+        if (!normQuery.isEmpty()) {
+            for (Map.Entry<String, String> e : installed.entrySet()) {
+                if (e.getKey() != null && normalizeAppLabel(e.getKey()).equals(normQuery)) {
+                    String p = e.getValue();
+                    if (p != null && isPackageInstalledOnDevice(pm, p)) {
+                        return p;
+                    }
+                }
+            }
+        }
+
+        String pmResolved = resolveLabelViaPackageManager(pm, trimmed);
+        if (!pmResolved.isEmpty()) {
+            return pmResolved;
         }
 
         Map.Entry<String, String> subHit = FastNluEngine.resolveAppMatch(installed, trimmed);
         if (subHit != null && subHit.getValue() != null
-                && pm.getLaunchIntentForPackage(subHit.getValue()) != null) {
+                && isPackageInstalledOnDevice(pm, subHit.getValue())) {
             return subHit.getValue();
         }
+        return "";
+    }
 
+    private static boolean shouldSkipRecentApp(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        return "io.github.shellmind".equals(pkg)
+                || "com.android.settings".equals(pkg)
+                || "com.android.systemui".equals(pkg)
+                || "com.android.permissioncontroller".equals(pkg)
+                || "com.google.android.permissioncontroller".equals(pkg)
+                || "com.android.packageinstaller".equals(pkg);
+    }
+
+    private static String resolveDisplayLabelForPkg(Context ctx, String pkg, String fallbackLabel) {
+        String clean = fallbackLabel != null ? fallbackLabel.trim() : "";
+        if (!clean.isEmpty() && !clean.equals(pkg)) return clean;
+        if (ctx != null && pkg != null && !pkg.isEmpty()) {
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                if (pm != null) {
+                    ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                    CharSequence cs = pm.getApplicationLabel(ai);
+                    if (cs != null && !cs.toString().trim().isEmpty()) {
+                        return cs.toString().trim();
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return pkg != null ? pkg : "";
+    }
+
+    private static List<JSONObject> loadRecentAppsLocked(Context ctx) {
+        if (!recentTouchedAppsMemory.isEmpty() || ctx == null) {
+            return recentTouchedAppsMemory;
+        }
         try {
-            String low = trimmed.toLowerCase(Locale.ROOT);
-            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
-            for (ApplicationInfo ai : apps) {
-                if (ai == null || ai.packageName == null) continue;
-                if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
-                CharSequence labelCs = pm.getApplicationLabel(ai);
-                String label = labelCs != null ? labelCs.toString().trim() : "";
-                if (!label.isEmpty() && label.toLowerCase(Locale.ROOT).contains(low)) {
-                    return ai.packageName;
+            SharedPreferences sp = ConfigManager.prefs(ctx);
+            String raw = sp.getString(RECENT_APPS_PREF_KEY, "");
+            if (raw != null && !raw.trim().isEmpty()) {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length() && recentTouchedAppsMemory.size() < MAX_RECENT_APPS; i++) {
+                    JSONObject item = arr.optJSONObject(i);
+                    if (item == null) continue;
+                    String p = item.optString("packageName", "").trim();
+                    String l = item.optString("app", p).trim();
+                    if (!p.isEmpty() && !shouldSkipRecentApp(p)) {
+                        recentTouchedAppsMemory.add(new JSONObject().put("app", l).put("packageName", p));
+                    }
                 }
             }
         } catch (Throwable ignored) {}
-        return "";
+        return recentTouchedAppsMemory;
+    }
+
+    public static synchronized void recordRecentTouchedApp(Context ctx, String pkg, String label) {
+        if (pkg == null) return;
+        String cleanPkg = pkg.trim();
+        int slashIdx = cleanPkg.indexOf('/');
+        if (slashIdx > 0) cleanPkg = cleanPkg.substring(0, slashIdx);
+        if (cleanPkg.isEmpty() || !cleanPkg.contains(".")
+                || !PrivilegeExecutor.isValidPackageOrComponent(cleanPkg)
+                || shouldSkipRecentApp(cleanPkg)) {
+            return;
+        }
+        String finalLabel = resolveDisplayLabelForPkg(ctx, cleanPkg, label);
+        List<JSONObject> list = loadRecentAppsLocked(ctx);
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (cleanPkg.equals(list.get(i).optString("packageName"))) {
+                list.remove(i);
+            }
+        }
+        try {
+            list.add(0, new JSONObject().put("app", finalLabel).put("packageName", cleanPkg));
+            while (list.size() > MAX_RECENT_APPS) {
+                list.remove(list.size() - 1);
+            }
+            if (ctx != null) {
+                JSONArray persisted = new JSONArray();
+                for (JSONObject o : list) persisted.put(o);
+                ConfigManager.prefs(ctx).edit().putString(RECENT_APPS_PREF_KEY, persisted.toString()).apply();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized JSONArray getRecentTouchedApps(Context ctx) {
+        JSONArray out = new JSONArray();
+        List<JSONObject> list = loadRecentAppsLocked(ctx);
+        for (JSONObject o : list) {
+            out.put(o);
+        }
+        return out;
+    }
+
+    static boolean shouldIncludeBgScreenshot(JSONObject safeArgs) {
+        if (safeArgs == null) return true;
+        if (safeArgs.optBoolean("registerPreview", false)
+                || safeArgs.optBoolean("upload_to_luban", false)
+                || safeArgs.optBoolean("uploadToLuban", false)) {
+            return true;
+        }
+        String[] keys = {"screenshot", "includeImage", "include_image", "includeScreenshot", "include_screenshot"};
+        for (String k : keys) {
+            if (safeArgs.has(k) && !safeArgs.optBoolean(k, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static JSONArray collectInstalledLaunchableApps(Context app, String query, int limit) {
+        JSONArray out = new JSONArray();
+        if (app == null) return out;
+        PackageManager pm = app.getPackageManager();
+        if (pm == null) return out;
+
+        Map<String, String> pkgToLabel = new LinkedHashMap<>();
+        try {
+            Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> list = pm.queryIntentActivities(mainIntent, 0);
+            if (list != null) {
+                for (ResolveInfo ri : list) {
+                    if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName.trim();
+                    if (pkg.isEmpty() || pkgToLabel.containsKey(pkg)) continue;
+                    CharSequence cs = ri.loadLabel(pm);
+                    String lbl = cs != null ? cs.toString().trim() : "";
+                    if (lbl.isEmpty() && ri.activityInfo.applicationInfo != null) {
+                        CharSequence acs = pm.getApplicationLabel(ri.activityInfo.applicationInfo);
+                        lbl = acs != null ? acs.toString().trim() : "";
+                    }
+                    if (lbl.isEmpty()) lbl = pkg;
+                    pkgToLabel.put(pkg, lbl);
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        Map<String, String> assetApps = DeviceAssetCard.getInstalledAppMap(app);
+        for (Map.Entry<String, String> e : assetApps.entrySet()) {
+            String lbl = e.getKey() != null ? e.getKey().trim() : "";
+            String pkg = e.getValue() != null ? e.getValue().trim() : "";
+            if (!pkg.isEmpty() && !pkgToLabel.containsKey(pkg)) {
+                pkgToLabel.put(pkg, lbl.isEmpty() ? pkg : lbl);
+            }
+        }
+
+        List<Map.Entry<String, String>> entries = new ArrayList<>(pkgToLabel.entrySet());
+        entries.sort(Comparator.comparing(e -> e.getValue().toLowerCase(Locale.ROOT)));
+        String lowQ = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+        int clampedLimit = Math.max(1, Math.min(200, limit <= 0 ? 50 : limit));
+        for (Map.Entry<String, String> e : entries) {
+            if (out.length() >= clampedLimit) break;
+            if (!lowQ.isEmpty()
+                    && !e.getValue().toLowerCase(Locale.ROOT).contains(lowQ)
+                    && !e.getKey().toLowerCase(Locale.ROOT).contains(lowQ)) {
+                continue;
+            }
+            try {
+                out.put(new JSONObject()
+                        .put("app", e.getValue())
+                        .put("packageName", e.getKey()));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private static JSONArray filterRecipesSummary(Context app, String query) {
+        JSONArray all = AppRecipeVault.listRecipesSummary(app);
+        String lowQ = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+        if (lowQ.isEmpty()) return all;
+        JSONArray filtered = new JSONArray();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject r = all.optJSONObject(i);
+            if (r == null) continue;
+            if (r.optString("displayName", "").toLowerCase(Locale.ROOT).contains(lowQ)
+                    || r.optString("appName", "").toLowerCase(Locale.ROOT).contains(lowQ)
+                    || r.optString("packageName", "").toLowerCase(Locale.ROOT).contains(lowQ)
+                    || r.optString("id", "").toLowerCase(Locale.ROOT).contains(lowQ)) {
+                filtered.put(r);
+            }
+        }
+        return filtered;
+    }
+
+    private static JSONObject opDesc(String summary, String... params) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("description", summary);
+            JSONArray pArr = new JSONArray();
+            for (String p : params) pArr.put(p);
+            o.put("params", pArr);
+        } catch (Throwable ignored) {}
+        return o;
+    }
+
+    /**
+     * 构建 100% 零硬编码的自描述伴侣 Manifest（供 MCP / /companion/manifest / 远程 poll 使用）。
+     */
+    public static JSONObject buildCompanionManifest(Context ctx, int activeHttpPort, JSONArray companionUrls) {
+        JSONObject manifest = new JSONObject();
+        try {
+            boolean vdReady = false;
+            try {
+                vdReady = PrivilegeExecutor.isShizukuGranted();
+            } catch (Throwable ignored) {}
+
+            manifest.put("name", "ShellMind");
+            manifest.put("version", "3.1.0");
+            manifest.put("contractVersion", 2);
+            manifest.put("port", activeHttpPort);
+            manifest.put("mcpPath", "/mcp");
+            manifest.put("skillPath", "/companion/skill.md");
+            manifest.put("virtualDisplayReady", vdReady);
+            manifest.put("companionUrls", companionUrls != null ? companionUrls : new JSONArray());
+            manifest.put("summary",
+                    "ShellMind exposes an isolated offscreen Android virtual display that keeps Display 0 untouched. "
+                            + "Pass any natural app display name directly to bg_search(app, query) or bg_open(app) with automatic splash-popup dismissal. "
+                            + "Context hygiene: run a single quick check directly, or delegate multi-step UI navigation to an isolated lightweight subagent/worker if supported and return only compact summaries/screenshots. "
+                            + "bg_handoff_human pauses safely on login/CAPTCHA, and final payment confirm buttons are physically guarded.");
+
+            JSONArray compactRecipes = new JSONArray();
+            if (ctx != null) {
+                JSONArray fullSummary = AppRecipeVault.listRecipesSummary(ctx);
+                for (int i = 0; i < fullSummary.length(); i++) {
+                    JSONObject r = fullSummary.optJSONObject(i);
+                    if (r == null) continue;
+                    compactRecipes.put(new JSONObject()
+                            .put("id", r.optString("id", r.optString("recipeId", "")))
+                            .put("displayName", r.optString("displayName", r.optString("appName", "")))
+                            .put("packageName", r.optString("packageName", r.optString("pkg", ""))));
+                }
+            }
+            manifest.put("savedRecipes", compactRecipes);
+            manifest.put("recentApps", getRecentTouchedApps(ctx));
+
+            JSONObject ops = new JSONObject();
+            ops.put("bg_search", opDesc("Launch an app by natural display name on the offscreen display, dismiss splash popups, and search query.",
+                    "app", "query", "recipeId", "registerPreview"));
+            ops.put("bg_open", opDesc("Open an app or deep-link URI on the offscreen virtual display.",
+                    "app", "packageName", "recipeId", "uri"));
+            ops.put("bg_act_batch", opDesc("Execute batched UI steps (click_text, tap_xy, set_text, swipe, back, enter, wait) offscreen.",
+                    "steps", "app", "packageName"));
+            ops.put("bg_snapshot", opDesc("Capture the offscreen UI tree digest and JPEG screenshot.",
+                    "includeImage", "registerPreview", "previewLabel"));
+            ops.put("bg_recipe", opDesc("List, get, save, or delete device-local app navigation recipes.",
+                    "action", "app", "packageName", "recipeId", "recipe"));
+            ops.put("bg_handoff_human", opDesc("Hand off login, verification, or manual confirmation safely to the phone user.",
+                    "app", "packageName", "reason"));
+            ops.put("bg_catalog", opDesc("On-demand lookup of saved recipes and installed launchable apps filtered by query.",
+                    "query", "limit"));
+            ops.put("bg_close", opDesc("Release the offscreen virtual display session."));
+            manifest.put("ops", ops);
+        } catch (Throwable ignored) {}
+        return manifest;
     }
 
     /**
@@ -722,7 +1054,7 @@ public class BgVirtualDisplayManager {
         try {
             if ("bg_open".equals(op) || "bg_search".equals(op)) {
                 boolean isSearch = "bg_search".equals(op);
-                String rawApp = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app");
+                String rawApp = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app", "recipeId");
                 String pkg = resolvePackageOrAppName(app, rawApp);
                 String query = firstNonEmptyArg(safeArgs, "query", "keyword", "text", "q");
                 String uri = safeArgs.optString("uri", "").trim();
@@ -854,6 +1186,9 @@ public class BgVirtualDisplayManager {
 
                 String launchOut = launchOutHolder[0] != null ? launchOutHolder[0] : "";
                 boolean launchOk = !launchOut.contains("Error") && !launchOut.contains("Exception");
+                if (launchOk && !pkg.isEmpty()) {
+                    recordRecentTouchedApp(app, pkg, rawApp.equals(pkg) ? "" : rawApp);
+                }
                 out.put("ok", launchOk);
                 out.put("virtualDisplayReady", true);
                 out.put("displayId", displayId);
@@ -885,12 +1220,17 @@ public class BgVirtualDisplayManager {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
                 }
-                int maxNodes = safeArgs.optInt("max_nodes", 70);
-                boolean includeImage = safeArgs.optBoolean("include_image", false);
-                boolean uploadToLuban = safeArgs.optBoolean("upload_to_luban", false);
+                int maxNodes = safeArgs.optInt("max_nodes", safeArgs.optInt("maxNodes", 70));
+                boolean wantScreenshot = shouldIncludeBgScreenshot(safeArgs);
+                boolean uploadToLuban = safeArgs.optBoolean("upload_to_luban",
+                        safeArgs.optBoolean("uploadToLuban", false));
 
-                JSONObject tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1200,
-                        svc -> svc.dumpDisplaySnapshotJson(displayId, preferPkg, maxNodes));
+                JSONObject tree = null;
+                try {
+                    tree = PrivilegeSeedManager.withAccessibilityPulse(app, 1200,
+                            svc -> svc.dumpDisplaySnapshotJson(displayId, preferPkg, maxNodes));
+                } catch (Throwable ignored) {}
+                if (tree == null) tree = new JSONObject();
                 String guardState = tree.optString("guardState", "normal");
 
                 out.put("ok", true);
@@ -898,12 +1238,17 @@ public class BgVirtualDisplayManager {
                 attachSnapshotSummary(out, tree, preferPkg);
                 out.put("uiTree", tree);
 
-                if ((includeImage || uploadToLuban) && !"payment_blocked".equals(guardState)) {
-                    String b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1024, 76);
+                if (wantScreenshot && !"payment_blocked".equals(guardState)) {
+                    String b64 = null;
+                    try {
+                        b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1024, 76);
+                    } catch (Throwable ignored) {}
                     if (b64 != null && !b64.isEmpty()) {
+                        out.put("imageJpegB64", b64);
                         out.put("screenshotJpegB64", b64);
+                        out.put("jpegBase64", b64);
                         if (uploadToLuban) {
-                            String label = firstNonEmptyArg(safeArgs, "label", "app", "prefer_pkg");
+                            String label = firstNonEmptyArg(safeArgs, "label", "previewLabel", "app", "prefer_pkg");
                             String ticketId = firstNonEmptyArg(safeArgs, "ticket_id", "ticketId");
                             String note = firstNonEmptyArg(safeArgs, "note", "query");
                             JSONObject art = LubanRemoteClient.uploadMobileArtifact(
@@ -927,6 +1272,9 @@ public class BgVirtualDisplayManager {
                 if (displayId <= 0) {
                     out.put("ok", false).put("error", "no_active_bg_display");
                     return out;
+                }
+                if (!preferPkg.isEmpty()) {
+                    recordRecentTouchedApp(app, preferPkg, rawPrefer.equals(preferPkg) ? "" : rawPrefer);
                 }
                 final JSONArray finalSteps = resolveActionSteps(safeArgs);
                 final JSONObject recipe = !preferPkg.isEmpty() ? AppRecipeVault.getRecipe(app, preferPkg) : null;
@@ -1032,28 +1380,47 @@ public class BgVirtualDisplayManager {
 
             if ("bg_recipe".equals(op)) {
                 String rawPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app", "recipeId");
-                String targetPkg = (!rawPkg.isEmpty() && !rawPkg.startsWith("recipe_"))
-                        ? resolvePackageOrAppName(app, rawPkg) : rawPkg;
+                String targetPkg = !rawPkg.isEmpty() ? resolvePackageOrAppName(app, rawPkg) : "";
                 if (targetPkg.isEmpty()) targetPkg = rawPkg;
 
                 String defaultAction = safeArgs.has("recipe") ? "save" : (!targetPkg.isEmpty() ? "get" : "list");
                 String action = safeArgs.optString("action", defaultAction);
                 if (action.trim().isEmpty()) action = defaultAction;
+
                 if ("save".equalsIgnoreCase(action)) {
                     JSONObject rawRecipe = safeArgs.optJSONObject("recipe") != null
                             ? new JSONObject(safeArgs.optJSONObject("recipe").toString())
                             : new JSONObject(safeArgs.toString());
-                    if (!targetPkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(targetPkg)
-                            && rawRecipe.optString("pkg", "").trim().isEmpty()) {
-                        rawRecipe.put("pkg", targetPkg);
+                    String recipeApp = firstNonEmptyArg(rawRecipe, "pkg", "package", "packageName", "app", "displayName", "appName");
+                    String resolvedRecipePkg = !recipeApp.isEmpty() ? resolvePackageOrAppName(app, recipeApp) : "";
+                    String finalRecipePkg = !resolvedRecipePkg.isEmpty() ? resolvedRecipePkg : targetPkg;
+                    if (!finalRecipePkg.isEmpty() && PrivilegeExecutor.isValidPackageOrComponent(finalRecipePkg)
+                            && rawRecipe.optString("pkg", "").trim().isEmpty()
+                            && rawRecipe.optString("packageName", "").trim().isEmpty()) {
+                        rawRecipe.put("pkg", finalRecipePkg);
+                    }
+                    if (!rawPkg.isEmpty() && !rawPkg.contains(".")
+                            && rawRecipe.optString("appName", "").trim().isEmpty()
+                            && rawRecipe.optString("displayName", "").trim().isEmpty()) {
+                        rawRecipe.put("displayName", rawPkg);
                     }
                     JSONObject saved = AppRecipeVault.saveRecipe(app, rawRecipe);
                     out.put("ok", saved != null);
                     if (saved != null) out.put("recipe", saved);
                 } else if ("get".equalsIgnoreCase(action)) {
                     JSONObject found = AppRecipeVault.getRecipe(app, targetPkg);
+                    if (found == null && !rawPkg.isEmpty() && !rawPkg.equals(targetPkg)) {
+                        found = AppRecipeVault.getRecipe(app, rawPkg);
+                    }
                     out.put("ok", found != null);
                     if (found != null) out.put("recipe", found);
+                } else if ("delete".equalsIgnoreCase(action)) {
+                    boolean deleted = AppRecipeVault.deleteRecipe(app, targetPkg);
+                    if (!deleted && !rawPkg.isEmpty() && !rawPkg.equals(targetPkg)) {
+                        deleted = AppRecipeVault.deleteRecipe(app, rawPkg);
+                    }
+                    out.put("ok", deleted);
+                    out.put("deleted", deleted);
                 } else {
                     out.put("ok", true);
                     out.put("recipes", AppRecipeVault.listRecipesSummary(app));
@@ -1061,10 +1428,22 @@ public class BgVirtualDisplayManager {
                 return out;
             }
 
+            if ("bg_catalog".equals(op)) {
+                String query = firstNonEmptyArg(safeArgs, "query", "keyword", "q");
+                int limit = safeArgs.optInt("limit", 50);
+                out.put("ok", true);
+                out.put("savedRecipes", filterRecipesSummary(app, query));
+                out.put("installedApps", collectInstalledLaunchableApps(app, query, limit));
+                return out;
+            }
+
             if ("bg_handoff_human".equals(op)) {
                 String rawPkg = firstNonEmptyArg(safeArgs, "pkg", "package", "packageName", "app");
                 String pkg = resolvePackageOrAppName(app, rawPkg);
                 String reason = safeArgs.optString("reason", "遇到登录、验证或最终确认支付界面，请顺手操作一下").trim();
+                if (!pkg.isEmpty()) {
+                    recordRecentTouchedApp(app, pkg, rawPkg.equals(pkg) ? "" : rawPkg);
+                }
                 if (PrivilegeSeedManager.hasWriteSecureSettings(app)) {
                     PrivilegeSeedManager.putGlobal(app, "enable_freeform_support", "1");
                 }

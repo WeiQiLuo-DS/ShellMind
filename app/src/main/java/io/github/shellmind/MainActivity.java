@@ -952,7 +952,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         card.addView(btnGetLuban);
 
         final TextView tvStatus = new TextView(this);
-        tvStatus.setText("⏳ 正在探测桌面端 dsh-luban (:8952)...");
+        tvStatus.setText("⏳ 正在探测桌面端工作台...");
         tvStatus.setTextColor(Color.parseColor("#FBBF24"));
         tvStatus.setTextSize(12.5f);
         tvStatus.setPadding(0, dp(6), 0, dp(4));
@@ -980,9 +980,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         companionRow.setPadding(0, dp(2), 0, dp(8));
 
         final TextView tvCompanion = new TextView(this);
-        String companionStatus = MobileCompanionServer.isRunning() ? "运行中" : "待命";
+        int activeCompanionPort = MobileCompanionServer.getActivePort();
+        String companionPortLabel = activeCompanionPort > 0 ? (":" + activeCompanionPort) : "待命";
         String pairCode = ConfigManager.getOrCreateLubanPairCode(this);
-        tvCompanion.setText("📡 反向免防火墙伴侣端口 :8953（" + companionStatus + "） · 🔑 6位配对码: " + pairCode);
+        tvCompanion.setText("📡 手机伴侣服务（" + companionPortLabel + "） · 🔑 6位配对码: " + pairCode);
         tvCompanion.setTextColor(Color.parseColor(MobileCompanionServer.isRunning() ? "#38BDF8" : "#94A3B8"));
         tvCompanion.setTextSize(12f);
         tvCompanion.setTypeface(null, Typeface.BOLD);
@@ -995,13 +996,34 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnRefreshCode.setLayoutParams(rlp);
         btnRefreshCode.setOnClickListener(v -> {
             String nextCode = ConfigManager.regenerateLubanPairCode(MainActivity.this);
-            String st = MobileCompanionServer.isRunning() ? "运行中" : "待命";
-            tvCompanion.setText("📡 反向免防火墙伴侣端口 :8953（" + st + "） · 🔑 6位配对码: " + nextCode);
+            int curPort = MobileCompanionServer.getActivePort();
+            String portStr = curPort > 0 ? (":" + curPort) : "待命";
+            tvCompanion.setText("📡 手机伴侣服务（" + portStr + "） · 🔑 6位配对码: " + nextCode);
             Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
         });
         companionRow.addView(tvCompanion);
         companionRow.addView(btnRefreshCode);
         card.addView(companionRow);
+
+        Button btnCopyAiCard = makeActionBtn("📋 复制 AI 接入引导卡", "#172536", "#38BDF8");
+        LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        aclp.setMargins(0, 0, 0, dp(8));
+        btnCopyAiCard.setLayoutParams(aclp);
+        btnCopyAiCard.setOnClickListener(v -> {
+            if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+                MobileCompanionServer.ensureStarted(getApplicationContext());
+            }
+            String cardText = buildAiOnboardingCardText(this);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("shellmind_ai_onboarding", cardText));
+                Toast.makeText(this, "已复制 AI 接入引导卡，可直接发给任意 AI 客户端", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "无法访问系统剪贴板", Toast.LENGTH_SHORT).show();
+            }
+        });
+        card.addView(btnCopyAiCard);
 
         card.addView(makeFieldLabel("桌面端 API Base URL（插线 adb reverse 默认 127.0.0.1:8952，无线填电脑局域网 IP）"));
         EditText etUrl = makeStyledEdit(ConfigManager.getLubanUrl(this), "http://127.0.0.1:8952/api/workbench-v2", false);
@@ -1067,7 +1089,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         aflp.setMargins(0, dp(8), 0, dp(4));
         btnAutoFind.setLayoutParams(aflp);
         btnAutoFind.setOnClickListener(v -> {
-            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的电脑端 dsh-luban (:8952)...");
+            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的电脑端工作台...");
             new Thread(() -> {
                 String res = LubanRemoteClient.discoverDesktopLubanUrl(getApplicationContext());
                 LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(getApplicationContext(), false);
@@ -1427,19 +1449,50 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         parent.addView(hs);
     }
 
+    private static String buildAiOnboardingCardText(Context ctx) {
+        int activePort = MobileCompanionServer.getActivePort();
+        int port = activePort > 0 ? activePort : MobileCompanionServer.DEFAULT_HTTP_PORT;
+        JSONArray urls = MobileCompanionServer.collectCompanionUrls(port);
+        String baseUrl = (urls != null && urls.length() > 0)
+                ? urls.optString(0, "http://127.0.0.1:" + port)
+                : ("http://127.0.0.1:" + port);
+        String token = ConfigManager.getLubanToken(ctx);
+        String pairCode = ConfigManager.getOrCreateLubanPairCode(ctx);
+        String skillUrl = token.isEmpty()
+                ? (baseUrl + "/companion/skill.md")
+                : (baseUrl + "/companion/skill.md?token=" + Uri.encode(token));
+        String mcpUrl = baseUrl + "/mcp";
+        String authHint = token.isEmpty()
+                ? ("请先用 6 位配对码 " + pairCode + " 调 POST " + baseUrl + "/companion/pair 换取或填入访问 Token")
+                : ("认证 Header: Authorization: Bearer " + token + " 或 X-Companion-Token: " + token + "（也可在 URL 附带 ?token=" + token + "）");
+        String lubanUrl = ConfigManager.getLubanUrl(ctx);
+        String workbenchNote = (!token.isEmpty() && !lubanUrl.isEmpty())
+                ? (" 已配对桌面工作台: " + lubanUrl)
+                : "";
+
+        return "请连接我的手机 ShellMind：先读取动态说明 " + skillUrl + "（" + authHint + "）了解手机后台副屏与全部操作能力；\n"
+                + "请先征得我确认，再将标准 MCP 端点 " + mcpUrl + " 与该说明挂载到你自己的原生 Skill 或 MCP 配置中；\n"
+                + "挂载后直接用自然应用名和紧凑参数安全操作手机，并返回精简摘要或截图。" + workbenchNote;
+    }
+
     private String formatLubanLiveStateSummary(LubanRemoteClient.ProbeStatus ps) {
         String url = ConfigManager.getLubanUrl(this);
         String hostLabel = url;
         try {
             java.net.URI u = java.net.URI.create(url);
             if (u.getHost() != null) {
-                hostLabel = u.getHost() + ":" + (u.getPort() > 0 ? u.getPort() : 8952);
+                hostLabel = u.getHost() + (u.getPort() > 0 ? (":" + u.getPort()) : "");
             }
         } catch (Throwable ignored) {}
         String desktopName = ConfigManager.prefs(this).getString("luban_desktop_name", "").trim();
+        int activePort = MobileCompanionServer.getActivePort();
         String bridgeState = MobileCompanionServer.isRunning()
-                ? "运行中 (:" + MobileCompanionServer.getActivePort() + ")"
-                : "待命 (:8953)";
+                ? "运行中 (:" + activePort + ")"
+                : "待命";
+        JSONArray companionUrls = activePort > 0
+                ? MobileCompanionServer.collectCompanionUrls(activePort)
+                : new JSONArray();
+        String primaryCompanion = companionUrls.length() > 0 ? companionUrls.optString(0, "") : "";
 
         StringBuilder sb = new StringBuilder();
         sb.append("直连地址: ").append(hostLabel);
@@ -1449,6 +1502,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         sb.append(" · 路由: ").append(ConfigManager.getLubanRouteMode(this))
                 .append(" / ").append(ConfigManager.getLubanPreferredTier(this))
                 .append(" / ").append(ConfigManager.getLubanContextMode(this));
+        if (!primaryCompanion.isEmpty()) {
+            sb.append('\n').append("MCP: ").append(primaryCompanion).append("/mcp");
+            sb.append('\n').append("Skill: ").append(primaryCompanion).append("/companion/skill.md");
+        }
 
         if (ps != null && ps.statePayload != null) {
             JSONObject st = ps.statePayload;

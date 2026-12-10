@@ -7,6 +7,9 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -17,9 +20,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +37,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionService;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +56,8 @@ import java.util.regex.Pattern;
 public class LubanRemoteClient {
 
     private static final int DEFAULT_PORT = 8952;
+    private static final int HUB_UDP_DISCOVERY_PORT = 8954;
+    private static final String HUB_NSD_SERVICE_TYPE = "_dsh-luban._tcp.";
     private static final int POLL_OK_HANDLED = 1;
     private static final int POLL_OK_IDLE = 0;
     private static final int POLL_AUTH_FAIL = -1;
@@ -286,11 +295,217 @@ public class LubanRemoteClient {
         return payload;
     }
 
+    static List<String> parseHubDiscoveryReply(String jsonBody, String senderIp) {
+        Set<String> out = new LinkedHashSet<>();
+        if (jsonBody == null || jsonBody.trim().isEmpty()) return new ArrayList<>();
+        try {
+            JSONObject obj = new JSONObject(jsonBody.trim());
+            int lanPort = obj.optInt("lanPort", obj.optInt("port", -1));
+            JSONArray urlsArr = obj.optJSONArray("urls");
+            if (urlsArr != null) {
+                for (int i = 0; i < urlsArr.length(); i++) {
+                    String raw = urlsArr.optString(i, "").trim();
+                    if (!raw.isEmpty()) {
+                        String norm = normalizeLubanBaseUrl(raw);
+                        if (norm.startsWith("http://") || norm.startsWith("https://")) {
+                            out.add(norm);
+                        }
+                    }
+                }
+            }
+            String singleUrl = obj.optString("apiBase", obj.optString("url", obj.optString("lubanUrl", ""))).trim();
+            if (!singleUrl.isEmpty()) {
+                String norm = normalizeLubanBaseUrl(singleUrl);
+                if (norm.startsWith("http://") || norm.startsWith("https://")) {
+                    out.add(norm);
+                }
+            }
+            if (lanPort > 0 && lanPort <= 65535 && senderIp != null && isLocalOrVirtualLanHost(senderIp)) {
+                out.add("http://" + senderIp.trim() + ":" + lanPort + "/api/workbench-v2");
+            }
+        } catch (Throwable ignored) {}
+        return new ArrayList<>(out);
+    }
+
+    static void mergeAndSaveCandidateUrls(Context ctx, List<String> newUrls) {
+        if (ctx == null || newUrls == null || newUrls.isEmpty()) return;
+        Set<String> merged = new LinkedHashSet<>();
+        for (String u : newUrls) {
+            if (u != null && !u.trim().isEmpty()) {
+                merged.add(normalizeLubanBaseUrl(u));
+            }
+        }
+        String existing = ConfigManager.getLubanCandidates(ctx);
+        if (!existing.isEmpty()) {
+            for (String u : existing.split(",")) {
+                if (u != null && !u.trim().isEmpty()) {
+                    merged.add(normalizeLubanBaseUrl(u));
+                }
+            }
+        }
+        if (!merged.isEmpty()) {
+            StringBuilder csv = new StringBuilder();
+            for (String u : merged) {
+                if (csv.length() > 0) csv.append(',');
+                csv.append(u);
+            }
+            ConfigManager.saveLubanCandidates(ctx, csv.toString());
+        }
+    }
+
+    private static void bindDatagramSocketToPhysicalLan(Context ctx, DatagramSocket ds) {
+        if (ctx == null || ds == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            Network[] networks = cm.getAllNetworks();
+            if (networks == null) return;
+            for (Network net : networks) {
+                if (net == null) continue;
+                NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                if (nc == null || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        || nc.hasTransport(NetworkCapabilities.TRANSPORT_USB)) {
+                    net.bindSocket(ds);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static List<InetAddress> collectBroadcastAddresses() {
+        Set<InetAddress> addrs = new LinkedHashSet<>();
+        try {
+            addrs.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Throwable ignored) {}
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (ia != null && ia.getBroadcast() != null) {
+                        addrs.add(ia.getBroadcast());
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new ArrayList<>(addrs);
+    }
+
+    private static List<String> discoverHubViaUdpBroadcast(Context ctx) {
+        Set<String> found = new LinkedHashSet<>();
+        DatagramSocket ds = null;
+        try {
+            ds = new DatagramSocket();
+            ds.setBroadcast(true);
+            ds.setSoTimeout(350);
+            bindDatagramSocketToPhysicalLan(ctx, ds);
+
+            List<InetAddress> bcasts = collectBroadcastAddresses();
+            byte[][] probes = new byte[][]{
+                    "DSH_LUBAN_FIND_HUB".getBytes(StandardCharsets.UTF_8),
+                    "DSH_LUBAN_DISCOVER".getBytes(StandardCharsets.UTF_8)
+            };
+            for (InetAddress bcast : bcasts) {
+                for (byte[] probe : probes) {
+                    try {
+                        ds.send(new DatagramPacket(probe, probe.length, bcast, HUB_UDP_DISCOVERY_PORT));
+                    } catch (Throwable ignored) {}
+                }
+            }
+
+            long deadline = System.currentTimeMillis() + 900L;
+            byte[] buf = new byte[4096];
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    ds.receive(pkt);
+                    String body = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
+                    String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
+                    found.addAll(parseHubDiscoveryReply(body, senderIp));
+                } catch (Throwable timeoutOrErr) {
+                    if (System.currentTimeMillis() >= deadline) break;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (ds != null) {
+                try { ds.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return new ArrayList<>(found);
+    }
+
+    private static List<String> discoverHubViaNsd(Context ctx) {
+        final Set<String> found = Collections.synchronizedSet(new LinkedHashSet<>());
+        if (ctx == null) return new ArrayList<>();
+        NsdManager nsd = null;
+        NsdManager.DiscoveryListener listener = null;
+        try {
+            nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
+            if (nsd == null) return new ArrayList<>();
+            final NsdManager finalNsd = nsd;
+            final CountDownLatch latch = new CountDownLatch(1);
+            listener = new NsdManager.DiscoveryListener() {
+                @Override public void onDiscoveryStarted(String regType) {}
+                @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { latch.countDown(); }
+                @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
+                @Override public void onDiscoveryStopped(String serviceType) {}
+                @Override public void onServiceLost(NsdServiceInfo serviceInfo) {}
+                @Override
+                public void onServiceFound(NsdServiceInfo serviceInfo) {
+                    if (serviceInfo == null) return;
+                    try {
+                        finalNsd.resolveService(serviceInfo, new NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(NsdServiceInfo si, int errorCode) {}
+                            @Override
+                            public void onServiceResolved(NsdServiceInfo resolved) {
+                                if (resolved != null && resolved.getHost() != null && resolved.getPort() > 0) {
+                                    String ip = resolved.getHost().getHostAddress();
+                                    if (ip != null && !ip.trim().isEmpty()) {
+                                        found.add("http://" + ip.trim() + ":" + resolved.getPort() + "/api/workbench-v2");
+                                        latch.countDown();
+                                    }
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
+            };
+            nsd.discoverServices(HUB_NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener);
+            latch.await(1200L, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        } finally {
+            if (nsd != null && listener != null) {
+                try { nsd.stopServiceDiscovery(listener); } catch (Throwable ignored) {}
+            }
+        }
+        return new ArrayList<>(found);
+    }
+
     public static String discoverDesktopLubanUrl(Context ctx) {
         if (ctx == null) return "未找到有效上下文";
         captureAppContext(ctx);
         Set<String> candidateBases = new LinkedHashSet<>();
         Set<String> explicitSavedBases = new LinkedHashSet<>();
+
+        // 0. 优先动态探测：Wi-Fi 物理网卡 UDP 广播 + mDNS (_dsh-luban._tcp.) 自动发现动态端口
+        List<String> dynamicDiscovered = new ArrayList<>();
+        dynamicDiscovered.addAll(discoverHubViaUdpBroadcast(ctx));
+        dynamicDiscovered.addAll(discoverHubViaNsd(ctx));
+        if (!dynamicDiscovered.isEmpty()) {
+            mergeAndSaveCandidateUrls(ctx, dynamicDiscovered);
+            for (String u : dynamicDiscovered) {
+                String clean = trimSlash(u);
+                if (!clean.isEmpty()) {
+                    candidateBases.add(clean);
+                    explicitSavedBases.add(clean);
+                }
+            }
+        }
+
         String saved = trimSlash(ConfigManager.getLubanUrl(ctx));
         if (!saved.isEmpty()) {
             candidateBases.add(saved);
@@ -332,7 +547,7 @@ public class LubanRemoteClient {
             startOrEnsureMobileWorkerLoop(ctx);
             return "✅ 已自动发现桌面鲁班并切换至: " + winner;
         }
-        return "⚠ 暂未扫到在线桌面鲁班 (:8952)。请确认电脑已启动 dsh-luban 且手机与电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
+        return "⚠ 暂未扫到在线桌面鲁班。请确认电脑已启动 dsh-luban 且手机与电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
     }
 
     private static String probeFirstReachableBase(List<String> bases) {
@@ -507,7 +722,7 @@ public class LubanRemoteClient {
 
             if (code == 401 || code == 403) {
                 return new ProbeStatus(true, false, code,
-                        "桌面端 dsh-luban 在线 (:8952 端口已通，等待填写或更新配对 Token)", null);
+                        "桌面端 dsh-luban 在线（端口已通，等待填写或更新配对 Token）", null);
             }
 
             return new ProbeStatus(true, false, code, "桌面端返回 HTTP " + code + ": " + body, null);
@@ -772,6 +987,11 @@ public class LubanRemoteClient {
         capList.put("app_recipes");
         capList.put("handoff_human");
 
+        int activeCompanionPort = MobileCompanionServer.getActivePort();
+        JSONArray companionUrls = MobileCompanionServer.collectCompanionUrls(activeCompanionPort);
+        JSONObject manifest = BgVirtualDisplayManager.buildCompanionManifest(
+                app, activeCompanionPort, companionUrls);
+
         JSONObject caps = new JSONObject()
                 .put("contractVersion", 2)
                 .put("deviceId", deviceId)
@@ -782,6 +1002,9 @@ public class LubanRemoteClient {
                 .put("a11yEnhancedWebReady", true)
                 .put("hasLocalApiKey", !ModelProfileManager.getApiKeyForSlot(app, "primary").isEmpty())
                 .put("appRecipes", AppRecipeVault.listRecipesSummary(app))
+                .put("companionPort", activeCompanionPort)
+                .put("companionUrls", companionUrls)
+                .put("manifest", manifest)
                 .put("waitMs", 12000);
 
         HttpURLConnection conn = null;
@@ -1159,6 +1382,9 @@ public class LubanRemoteClient {
         if (url == null) return "http://127.0.0.1:8952/api/workbench-v2";
         String trimmed = url.trim();
         if (trimmed.isEmpty()) return "http://127.0.0.1:8952/api/workbench-v2";
+        if (!trimmed.contains("://")) {
+            trimmed = "http://" + trimmed;
+        }
         while (trimmed.endsWith("/")) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
@@ -1168,7 +1394,31 @@ public class LubanRemoteClient {
         while (trimmed.endsWith("/")) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
-        return trimmed.isEmpty() ? "http://127.0.0.1:8952/api/workbench-v2" : trimmed;
+        try {
+            URL u = new URL(trimmed);
+            String proto = u.getProtocol().toLowerCase(java.util.Locale.ROOT);
+            if (!"http".equals(proto) && !"https".equals(proto)) {
+                return "http://127.0.0.1:8952/api/workbench-v2";
+            }
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) {
+                return "http://127.0.0.1:8952/api/workbench-v2";
+            }
+            int port = u.getPort();
+            String path = u.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                path = "/api/workbench-v2";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(proto).append("://").append(host);
+            if (port > 0) {
+                sb.append(':').append(port);
+            }
+            sb.append(path);
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return trimmed.isEmpty() ? "http://127.0.0.1:8952/api/workbench-v2" : trimmed;
+        }
     }
 
     private static String trimSlash(String url) {
