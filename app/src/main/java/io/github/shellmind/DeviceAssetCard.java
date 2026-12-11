@@ -23,7 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 鲁班同构「本机资产卡」(device-assets.json)：
+ * 随身外骨骼同构「本机资产卡」(device-assets.json)：
  * 1. 只收可直接调用的高确定性资产（通用系统直控开关与外置 OEM 配方、已验证应用深链 Scheme、原厂助手能力、关键目录、已学习确定性边）；
  * 2. 会话首轮冻结快照注入 System Prompt 头部，保护云端大模型 96%+ KV Cache 命中率；
  * 3. 探索成功的新入口/原厂助手原子指令支持确定性写回 (writebackVerifiedRoute)，一次跑通终身 1 步直达。
@@ -47,7 +47,7 @@ public class DeviceAssetCard {
             {"微信主界面", "com.tencent.mm", "weixin://", "P0秒开微信"}
     };
 
-    private static final String CURRENT_SCHEMA = "luban-mobile-device-assets-v2.5";
+    private static final String CURRENT_SCHEMA = "shellmind-mobile-device-assets-v3.2";
 
     public static synchronized JSONObject ensureLoaded(Context ctx) {
         File f = new File(ctx.getFilesDir(), ASSET_FILENAME);

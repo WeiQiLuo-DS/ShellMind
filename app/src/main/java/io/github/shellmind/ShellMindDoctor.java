@@ -12,13 +12,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 鲁班 6 缝全链路端到端体检引擎 (ShellMind Doctor)：
+ * ShellMind（随身外骨骼）6 缝全链路端到端体检引擎 (ShellMind Doctor)：
  * Seam 1 [overlay-window]   : 无抢焦悬浮窗权限与绘制通道
  * Seam 2 [ime-speech]       : 本机默认输入法语音直通 (默认输入法/系统识别服务) + 合规 RecognitionService
  * Seam 3 [privilege-seed]   : 永久过户火种权限 (WRITE_SECURE_SETTINGS/DUMP/USAGE_STATS) + 脉冲无障碍开合实测
  * Seam 4 [stock-assistant]  : 原厂语音助手识别 (动态探测/自学习) + 本机资产卡与硬件开关索引
  * Seam 5 [notif-listener]   : 实时通知感知与免解锁 RemoteInput 回复通道 + 双账本 SQLite FTS5
- * Seam 6 [luban-bridge]     : 桌面端 dsh-luban 协同通道网络可达性与契约状态
+ * Seam 6 [exo-bridge]       : 桌面端 dsh-exoskeleton 协同通道网络可达性与契约状态
  */
 public class ShellMindDoctor {
 
@@ -167,10 +167,10 @@ public class ShellMindDoctor {
                         + "，本地全文搜索 (" + ftsLabel + ")=" + (ftsOk ? "正常" : "降级")
         ));
 
-        // 检查 6: 桌面鲁班联动
-        String configuredLubanUrl = ConfigManager.getLubanUrl(ctx);
-        LubanRemoteClient.ProbeStatus luban = LubanRemoteClient.probeAndFetchState(ctx, false);
-        list.add(buildLubanBridgeSeam(configuredLubanUrl, luban));
+        // 检查 6: 桌面外骨骼联动
+        String configuredHubUrl = ConfigManager.getHubUrl(ctx);
+        ExoRemoteClient.ProbeStatus exo = ExoRemoteClient.probeAndFetchState(ctx, false);
+        list.add(buildExoBridgeSeam(configuredHubUrl, exo));
 
         int pass = 0;
         int warn = 0;
@@ -188,23 +188,23 @@ public class ShellMindDoctor {
         return report;
     }
 
-    static String formatLubanSeamTitle(String configuredUrl) {
+    static String formatExoSeamTitle(String configuredUrl) {
         String clean = configuredUrl != null ? configuredUrl.trim() : "";
         if (clean.isEmpty()) {
             return "检查 6 · 桌面端协同通道";
         }
-        String label = ConfigManager.describeLubanUrlLabel(clean, false);
+        String label = ConfigManager.describeHubUrlLabel(clean, false);
         return "检查 6 · 桌面端协同通道 (" + label + ")";
     }
 
-    static SeamResult buildLubanBridgeSeam(String configuredUrl, LubanRemoteClient.ProbeStatus luban) {
-        boolean authorized = luban != null && luban.authorized;
-        String detail = (luban != null && luban.message != null && !luban.message.isEmpty())
-                ? luban.message
-                : "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）";
+    static SeamResult buildExoBridgeSeam(String configuredUrl, ExoRemoteClient.ProbeStatus exo) {
+        boolean authorized = exo != null && exo.authorized;
+        String detail = (exo != null && exo.message != null && !exo.message.isEmpty())
+                ? exo.message
+                : "尚未配对桌面端（可在「桌面外骨骼」自动搜寻动态端口或导入配对）";
         return new SeamResult(
-                "seam-6:luban-bridge",
-                formatLubanSeamTitle(configuredUrl),
+                "seam-6:exo-bridge",
+                formatExoSeamTitle(configuredUrl),
                 authorized ? "PASS" : "WARN",
                 detail
         );

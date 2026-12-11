@@ -3,6 +3,7 @@ package io.github.shellmind;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -61,6 +62,9 @@ public class SelfDiagnostics {
             perms.put("SYSTEM_ALERT_WINDOW", PrivilegeSeedManager.canDrawOverlays(ctx));
             perms.put("RECORD_AUDIO", ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED);
+            perms.put("POST_NOTIFICATIONS", Build.VERSION.SDK_INT < 33
+                    || ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED);
             perms.put("BIND_NOTIFICATION_LISTENER", PrivilegeSeedManager.isNotificationListenerEnabled(ctx));
             perms.put("ROLE_ASSISTANT_ACTIVE", PrivilegeSeedManager.isAssistantRoleHeld(ctx));
             perms.put("STEALTH_SHIZUKU_HUB_ALIVE", ShizukuCompatHub.isHubAlive());
@@ -84,7 +88,7 @@ public class SelfDiagnostics {
                     .put("PrivilegeSeedManager + PrivilegeExecutor: 进程内ContentResolver直写Settings(Global/Secure/System) + 35ms零驻留临时无障碍读屏 + DUMP直读")
                     .put("FastNluEngine + StateSnapshotManager: <1ms AC多模自动机本地秒执行 + 5ms状态快照栈一键撤回")
                     .put("ShizukuCompatHub + StealthShizukuServer: 免原版Shizuku给Key Mapper/AppOps等白名单应用按需投递IShizukuService Binder")
-                    .put("DualMemoryVault + LubanRemoteClient: 临时跑腿待办 + SQLite FTS4全文记忆库 + 桌面端dsh-luban动态端口双向远控");
+                    .put("DualMemoryVault + ExoRemoteClient: 临时跑腿待办 + SQLite FTS4全文记忆库 + 桌面端dsh-exoskeleton动态端口双向远控");
             self.put("internalSubsystems", modules);
         } catch (Throwable ignored) {}
         return self;

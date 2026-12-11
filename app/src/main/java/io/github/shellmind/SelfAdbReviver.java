@@ -300,6 +300,10 @@ public class SelfAdbReviver {
         return bb.array();
     }
 
+    static byte[] buildAdbPublicKeyPayloadBytes(RSAPublicKey pub) {
+        return encodeAndroidAdbPublicKeyPayload(pub);
+    }
+
     static byte[] encodeAndroidAdbPublicKeyPayload(RSAPublicKey pub) {
         byte[] raw = encodeAndroidRsaPublicKeyBytes(pub);
         String b64 = java.util.Base64.getEncoder().encodeToString(raw);
@@ -376,6 +380,11 @@ public class SelfAdbReviver {
         return new AdbPacket(cmd, arg0, arg1, payload);
     }
 
+    static SSLContext createTls13Context(KeyPair kp) throws Exception {
+        X509Certificate cert = buildSelfSignedX509(kp);
+        return createTls13Context(kp.getPrivate(), cert);
+    }
+
     private static SSLContext createTls13Context(PrivateKey privKey, X509Certificate cert) throws Exception {
         final String alias = "shellmind_adb";
         final X509Certificate[] chain = new X509Certificate[]{cert};
@@ -395,6 +404,10 @@ public class SelfAdbReviver {
         SSLContext ctx = SSLContext.getInstance("TLSv1.3");
         ctx.init(new KeyManager[]{km}, new TrustManager[]{tm}, new SecureRandom());
         return ctx;
+    }
+
+    static synchronized KeyPair getOrCreateKeyPair(Context ctx) throws Exception {
+        return loadOrCreateKeyPair(ctx);
     }
 
     private static synchronized KeyPair loadOrCreateKeyPair(Context ctx) throws Exception {

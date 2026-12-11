@@ -97,6 +97,7 @@ public class UniversalVoiceEngine {
         ComponentName extRec = findExternalRecognitionService(ctx, defaultIme);
         boolean hasApiKey = !ModelProfileManager.getApiKeyForSlot(ctx, "primary").isEmpty()
                 || !ModelProfileManager.getApiKeyForSlot(ctx, "helper").isEmpty();
+        boolean exoReady = ConfigManager.isExoPaired(ctx) || ConfigManager.hasUsableHubConfig(ctx);
 
         if (MODE_IFLYTEK.equals(pref) && iflySpeechAvailable) return "讯飞引擎直连 -> 输入法/VAD容灾";
         if (MODE_SYSTEM.equals(pref) && extRec != null) return "系统语音直连 (" + extRec.getPackageName() + ")";
@@ -108,6 +109,9 @@ public class UniversalVoiceEngine {
         }
         if (hasApiKey) {
             return "无抢焦原生直听 (VAD + 一步音频直调)";
+        }
+        if (exoReady) {
+            return "无抢焦原生直听 (0-API 桌面外骨骼语音直传)";
         }
         if (iflySpeechAvailable) {
             return "讯飞后台直连 + 输入法兜底";
@@ -132,6 +136,8 @@ public class UniversalVoiceEngine {
         ComponentName extRec = findExternalRecognitionService(app, defaultIme);
         boolean hasApiKey = !ModelProfileManager.getApiKeyForSlot(app, "primary").isEmpty()
                 || !ModelProfileManager.getApiKeyForSlot(app, "helper").isEmpty();
+        boolean exoReady = ConfigManager.isExoPaired(app) || ConfigManager.hasUsableHubConfig(app);
+        boolean canUseVad = hasApiKey || exoReady;
 
         KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
         PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
@@ -140,7 +146,7 @@ public class UniversalVoiceEngine {
         boolean headsetEyesFree = findHeadsetInputDevice(app) != null;
 
         SelfDiagnostics.log("VOICE", "startDirectListening mode=" + mode
-                + " ime=" + defaultIme + " ifly=" + iflyAvailable + " hasKey=" + hasApiKey
+                + " ime=" + defaultIme + " ifly=" + iflyAvailable + " hasKey=" + hasApiKey + " exo=" + exoReady
                 + " locked=" + keyguardLocked + " screenOff=" + screenOff + " headset=" + headsetEyesFree
                 + " extRec=" + (extRec != null ? extRec.flattenToShortString() : "none"));
 
@@ -153,22 +159,22 @@ public class UniversalVoiceEngine {
             return;
         }
         if (MODE_IFLYTEK.equals(mode) && iflyAvailable) {
-            startIflytekDirectBinder(app, cb, hasApiKey ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
+            startIflytekDirectBinder(app, cb, canUseVad ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
             return;
         }
         if (MODE_SYSTEM.equals(mode) && extRec != null) {
-            startExternalSystemRecognizer(app, extRec, cb, hasApiKey ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
+            startExternalSystemRecognizer(app, extRec, cb, canUseVad ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
             return;
         }
 
         // AUTO 零抢焦直听策略（严禁在可静默收音时弹出输入法遮挡画面）：
         // 1. 优先不弹键盘的系统级 RecognitionService（如部分厂商自带系统语音服务）
         if (extRec != null) {
-            startExternalSystemRecognizer(app, extRec, cb, hasApiKey ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
+            startExternalSystemRecognizer(app, extRec, cb, canUseVad ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
             return;
         }
-        // 2. 否则有 API Key 即 0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听（兼容 v2.4 一步音频直调，全程保持 FLAG_NOT_FOCUSABLE）
-        if (hasApiKey) {
+        // 2. 有本地 API Key 或已配对桌面外骨骼时，0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听（全程保持 FLAG_NOT_FOCUSABLE）
+        if (canUseVad) {
             startCloudMicVad(app, cb);
             return;
         }
@@ -544,7 +550,8 @@ public class UniversalVoiceEngine {
     private static void startCloudMicVad(Context app, VoiceCallback cb) {
         final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
         final String helperKey = ModelProfileManager.getApiKeyForSlot(app, "helper");
-        if (apiKey.isEmpty() && helperKey.isEmpty()) {
+        final boolean exoReady = ConfigManager.isExoPaired(app) || ConfigManager.hasUsableHubConfig(app);
+        if (apiKey.isEmpty() && helperKey.isEmpty() && !exoReady) {
             triggerImeAutoVoicePanel(app, cb);
             return;
         }
@@ -685,6 +692,11 @@ public class UniversalVoiceEngine {
                 }
 
                 byte[] wavBytes = wrapPcm16MonoAsWav(pcmOut.toByteArray(), sampleRate);
+                if (apiKey.isEmpty() && helperKey.isEmpty() && exoReady) {
+                    SelfDiagnostics.log("VOICE", "0-API Exoskeleton voice route bytes=" + wavBytes.length);
+                    MAIN.post(() -> cb.onRawAudioReadyForOnePass(wavBytes, "🖥 外骨骼语音"));
+                    return;
+                }
                 String audioMode = ModelProfileManager.getEffectiveAudioMode(app);
                 if ("native_inline".equals(audioMode) || "native_input_audio".equals(audioMode)) {
                     SelfDiagnostics.log("VOICE", "One-pass audio direct route mode=" + audioMode + " bytes=" + wavBytes.length);

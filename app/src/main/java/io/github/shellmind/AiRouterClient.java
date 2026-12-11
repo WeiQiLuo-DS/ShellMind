@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 鲁班多模型容灾路由器 (AiRouterClient)：
+ * 外骨骼多模型容灾路由器 (AiRouterClient)：
  * 1. 6s 超时 / 503 / 429 自动无感降级瀑布流：首选模型 ➔ gemini-3.8-flash ➔ gemini-3.5-flash-lite；
  * 2. AUTO 大小脑思考深度自适应（简单动作走 LOW 秒回，多步跨应用/排障走 HIGH/XHIGH）；
  * 3. 双协议原生兼容：Google Gemini (:generateContent) + OpenAI/DeepSeek/SiliconFlow (/chat/completions) 工具调用无缝互转；
@@ -288,7 +288,7 @@ public class AiRouterClient {
             boolean sensitiveConfinement
     ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是手机版鲁班工作台 (ShellMind v").append(BuildConfig.VERSION_NAME).append(") 的混合型 AI 大管家。\n")
+        sb.append("你是 ShellMind（随身外骨骼 v").append(BuildConfig.VERSION_NAME).append("）的混合型 AI 大管家。\n")
                 .append("## 混合型大管家核心准则（隐身优先 · 扁平直调 · 诚实可靠）\n")
                 .append("0. **自身状态与自省**：本应用自带免电脑长期授权 (`SEED✓`)，无需原版 Shizuku；排查自身运行故障时先调 `inspect_self_diagnostics`。\n")
                 .append("1. **隐身后台优先，严禁抢屏幕**：查价格/查房态/比价/读取小红书等分享短链或第三方 App 内容，必须优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台隐身副屏静默完成，严禁前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App/跳到某页面给我看”时才走前台直达！\n")
@@ -458,7 +458,7 @@ public class AiRouterClient {
                                 .put("key_action", prop("STRING", "op=act 时单步按键或翻页：back | scroll_down | scroll_up | enter"))
                                 .put("steps", new JSONObject().put("type", "ARRAY").put("description", "op=act 时的多步动作数组").put("items", stepItemSchema))
                                 .put("include_image", prop("BOOLEAN", "op=snapshot 时是否附带后台屏 JPEG 截图"))
-                                .put("upload_to_luban", prop("BOOLEAN", "op=snapshot 时是否自动将截图上传到桌面鲁班原型沙盘"))
+                                .put("upload_to_exo", prop("BOOLEAN", "op=snapshot 时是否自动将截图上传到桌面外骨骼原型沙盘"))
                                 .put("recipe", new JSONObject().put("type", "OBJECT").put("description", "op=recipe 保存配方对象")
                                         .put("properties", new JSONObject()
                                                 .put("pkg", prop("STRING", "应用包名"))
@@ -590,24 +590,25 @@ public class AiRouterClient {
                             .put("required", new JSONArray().put("action"))));
         }
 
-        // 9. 桌面鲁班远控
-        if (ConfigManager.isPartEnabled(ctx, "luban-remote")) {
-            decls.put(buildLubanRemoteToolDeclaration());
+        // 9. 桌面外骨骼远控
+        if (ConfigManager.isPartEnabled(ctx, "exo-remote")) {
+            decls.put(buildExoRemoteToolDeclaration());
         }
 
         // 10 & 11. 热配置与热换肤
         if (ConfigManager.isPartEnabled(ctx, "dropin-skills")) {
             decls.put(new JSONObject()
                     .put("name", "update_config")
-                    .put("description", "热修改语音播报、震动、透明度、思考深度、桌面鲁班路由及档位等配置")
+                    .put("description", "热修改语音播报、连续语音对话、震动、透明度、思考深度、桌面外骨骼路由及档位等配置")
                     .put("parameters", new JSONObject().put("type", "OBJECT")
                             .put("properties", new JSONObject()
                                     .put("tts_mode", prop("STRING", "OFF | HEADSET_ONLY | VOICE_WAKE_ONLY | ALWAYS"))
+                                    .put("continuous_voice_mode", prop("BOOLEAN", "是否开启免手点连续语音对话"))
                                     .put("haptic_enabled", prop("BOOLEAN", "是否开启触觉反馈"))
                                     .put("hud_alpha", prop("NUMBER", "悬浮窗透明度 0.45~1.0"))
                                     .put("thinking_policy", prop("STRING", "AUTO | LOW | HIGH | XHIGH"))
-                                    .put("luban_route_mode", prop("STRING", "桌面鲁班路由模式：auto | local_first | desktop_first"))
-                                    .put("luban_tier", prop("STRING", "桌面鲁班默认档位：auto | l1_web | errand_no_qa | l3_main"))
+                                    .put("exo_route_mode", prop("STRING", "桌面外骨骼路由模式：auto | local_first | desktop_first"))
+                                    .put("exo_tier", prop("STRING", "桌面外骨骼默认档位：auto | l1_web | errand_no_qa | l3_main"))
                                     .put("patch", new JSONObject().put("type", "OBJECT")
                                             .put("description", "可选配置补丁对象（如 profile、parts 等）")))));
         }
@@ -632,10 +633,10 @@ public class AiRouterClient {
         return decls;
     }
 
-    static JSONObject buildLubanRemoteToolDeclaration() throws Exception {
+    static JSONObject buildExoRemoteToolDeclaration() throws Exception {
         return new JSONObject()
-                .put("name", "luban_remote")
-                .put("description", "联动桌面端鲁班工作台 (dsh-luban)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
+                .put("name", "exo_remote")
+                .put("description", "联动桌面端 DSH 外骨骼工作台 (dsh-exoskeleton)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list | artifact_upload"))

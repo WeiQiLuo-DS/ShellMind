@@ -1,5 +1,6 @@
 package io.github.shellmind;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -12,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -53,7 +55,7 @@ public class OnboardingWizard {
         scroll.addView(root);
 
         TextView header = new TextView(activity);
-        header.setText("欢迎使用 ShellMind · 2 分钟快速上手");
+        header.setText("欢迎使用 ShellMind（随身外骨骼）· 2 分钟快速上手");
         header.setTextColor(Color.parseColor("#F3F4F6"));
         header.setTextSize(16.5f);
         header.setTypeface(null, Typeface.BOLD);
@@ -77,7 +79,7 @@ public class OnboardingWizard {
         // --- 步骤 1：配置模型接口与 API Key（支持任意厂商/模型） ---
         root.addView(makeSectionTitle(activity, "第 1 步：配置模型接口与 API Key", theme.accent, p8));
         TextView keyHint = new TextView(activity);
-        keyHint.setText("如搭配电脑端「桌面鲁班 (DSH 鲁班工作台)」免费 ACP 使用，手机端可不填 API Key；如需手机独立对话，选下方模板填好地址与密钥（仅存本机）。");
+        keyHint.setText("如搭配电脑端「桌面外骨骼 (DSH 外骨骼工作台)」免费 ACP 使用，手机端可不填 API Key；如需手机独立对话，选下方模板填好地址与密钥（仅存本机）。");
         keyHint.setTextColor(Color.parseColor("#94A3B8"));
         keyHint.setTextSize(12f);
         root.addView(keyHint);
@@ -206,6 +208,19 @@ public class OnboardingWizard {
         Button btnShizukuAction = makeBtn(activity, "检测 Shizuku 状态...", "#1E293B", "#4ADE80", density);
         root.addView(btnShizukuAction);
 
+        Button btnPurePhonePair = makeBtn(activity, "📱 纯手机 6 位码配对无线调试（免电脑首次激活）", "#152936", "#38BDF8", density);
+        btnPurePhonePair.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 33
+                    && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(activity, "请先允许通知权限，以便在通知栏直接输入 6 位配对码", Toast.LENGTH_LONG).show();
+                activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2003);
+                return;
+            }
+            WirelessAdbPairer.startNotificationPairingFlow(activity);
+        });
+        root.addView(btnPurePhonePair);
+
         Button btnDevOpts = makeBtn(activity, "打开手机「开发者选项 / 无线调试」↗", "#1E293B", "#CBD5E1", density);
         btnDevOpts.setOnClickListener(v -> {
             try {
@@ -229,7 +244,7 @@ public class OnboardingWizard {
             boolean shiGranted = PrivilegeExecutor.isShizukuGranted();
 
             StringBuilder sb = new StringBuilder("【当前设备实时体检】\n");
-            sb.append(hasKey ? "✅ API Key：已填写\n" : "⭕ API Key：未填写（如用桌面鲁班联动可跳过）\n");
+            sb.append(hasKey ? "✅ API Key：已填写\n" : "⭕ API Key：未填写（如用桌面外骨骼联动可跳过）\n");
             sb.append(hasSeed ? "✅ 永久免连电脑权限已激活（无需安装原版 Shizuku）\n"
                     : "⭕ 永久免连电脑权限：待电脑 ADB 一次授权\n");
             if (shiGranted) {

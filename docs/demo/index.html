@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShellMind（随身鲁班）v3.1.1 · 在线交互架构演示</title>
+  <meta name="description" content="ShellMind · 随身外骨骼 v3.2.0 在线交互架构演示：免 Root 安卓随身 AI 管家、纯手机 6 位码 SPAKE2 无线激活、2×2 视频关键帧识图、0-API 语音与桌面外骨骼工作台 (dsh-exoskeleton) 协同" />
+  <title>ShellMind · 随身外骨骼 v3.2.0 · 在线交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -279,9 +280,9 @@
       justify-content: space-between;
       gap: 6px;
     }
-    .app-title-wrap { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13.5px; }
+    .app-title-wrap { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12.5px; }
     .app-title-wrap .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 8px var(--gold); }
-    .app-top-btns { display: flex; gap: 5px; }
+    .app-top-btns { display: flex; gap: 4px; flex-wrap: wrap; }
     .mini-btn {
       font-size: 11px;
       padding: 4px 8px;
@@ -292,6 +293,12 @@
       cursor: pointer;
     }
     .mini-btn:hover { border-color: var(--gold); }
+    .mini-btn.active-toggle {
+      border-color: var(--green);
+      background: rgba(34, 197, 94, 0.16);
+      color: var(--green);
+      font-weight: 700;
+    }
 
     /* App Tab Bar */
     .app-tabs {
@@ -433,24 +440,60 @@
 
     /* Input Bar */
     .app-inputbar {
-      padding: 8px 10px;
+      padding: 8px 8px;
       background: #0f1523;
       border-top: 1px solid #1e293b;
       display: flex;
-      gap: 6px;
+      gap: 5px;
       align-items: center;
     }
     .app-inputbar input {
       flex: 1;
+      min-width: 0;
       background: #090d16;
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 10px;
-      padding: 7px 10px;
-      font-size: 12px;
+      padding: 7px 9px;
+      font-size: 11.8px;
       outline: none;
     }
     .app-inputbar input:focus { border-color: var(--gold); }
+    .icon-pill {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .icon-pill:hover { border-color: var(--gold); }
+
+    /* Storyboard preview grid inside chat/modal */
+    .storyboard-2x2 {
+      margin-top: 7px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: #080b12;
+      padding: 5px;
+      border-radius: 8px;
+      border: 1px solid #24314a;
+    }
+    .storyboard-cell {
+      background: linear-gradient(135deg, #132033, #0d1422);
+      border: 1px solid #23324d;
+      border-radius: 6px;
+      padding: 6px;
+      font-size: 10px;
+      color: #cbd5e1;
+      text-align: center;
+    }
 
     /* Cards inside non-chat tabs */
     .ui-card {
@@ -627,17 +670,17 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-badge">🛠</div>
+      <div class="brand-badge">🦴</div>
       <div>
-        <h1>ShellMind（随身鲁班） <span>v3.1.1</span></h1>
-        <p id="subtitleText">免 Root 安卓原生 AI 管家 · 通用自描述 MCP 伴侣 &amp; 桌面鲁班工作台 (`dsh-luban`) 无线端 · 100% 离线单文件演示</p>
+        <h1>ShellMind · 随身外骨骼 <span>v3.2.0</span></h1>
+        <p id="subtitleText">免 Root 安卓随身外骨骼 AI 助手 · 通用自描述 MCP 伴侣 &amp; DSH 外骨骼工作台 (`dsh-exoskeleton`) 无线协同 · 100% 离线单文件演示</p>
       </div>
     </div>
     <div class="top-actions">
       <button class="pill-btn active" id="btnLangZh" onclick="setLang('zh')">中文界面</button>
       <button class="pill-btn" id="btnLangEn" onclick="setLang('en')">English Labels</button>
       <button class="pill-btn" id="btnRerollPorts" onclick="rerollDynamicPorts()" title="模拟换台电脑/手机时重新分配随机动态端口">🎲 模拟换台电脑/手机（随机动态端口）</button>
-      <a class="pill-link" href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener">🖥 桌面鲁班 (`dsh-luban`) ↗</a>
+      <a class="pill-link" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">🖥 DSH 外骨骼工作台 (`dsh-exoskeleton`) ↗</a>
       <a class="pill-link" href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener">📱 ShellMind 仓库 ↗</a>
     </div>
   </header>
@@ -646,14 +689,14 @@
     <!-- Left Column: Scenarios -->
     <section class="panel">
       <div class="panel-title">
-        <span id="lblScenarios">四大核心场景一键演练</span>
-        <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">4 Scenarios</span>
+        <span id="lblScenarios">五大核心场景一键演练</span>
+        <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">5 Scenarios</span>
       </div>
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.1.1 设计哲学：零硬编码动态端口 + 通用 MCP + 真红线</strong>
-        <span id="lblPhilosophyBody">100% 零商业包名与零固定端口硬编码：通过本机 PackageManager + AppRecipeVault + bg_catalog 动态解析任意应用。支持标准 Streamable-HTTP MCP (`/mcp`)、`/companion/manifest`、`/companion/skill.md`、`📋 复制 AI 接入引导卡`、每台设备独立随机动态端口协商、mDNS / UDP 自动发现与 `bg_snapshot` 默认 JPEG 截图；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结。</span>
+        <strong id="lblPhilosophyTitle">v3.2.0 随身外骨骼架构：纯手机激活 + 多模态 + 桌面外骨骼</strong>
+        <span id="lblPhilosophyBody">100% 零商业包名与零固定端口硬编码：支持 Android 11+ 纯手机 6 位码 SPAKE2 通知栏免电脑激活、主界面 🎙 语音直听 + 🗣 连续语音 + 0-API WAV 语音直传、🖼 附图与短视频 2×2 关键帧识图、0 节点副屏视觉兜底、标准 Streamable-HTTP MCP (`/mcp`) 与 DSH 外骨骼工作台 (`dsh-exoskeleton`) 双向协同。</span>
       </div>
     </section>
 
@@ -673,9 +716,10 @@
         <div class="app-topbar">
           <div class="app-title-wrap">
             <span class="dot"></span>
-            <span id="appTitle">ShellMind 随身鲁班</span>
+            <span id="appTitle">ShellMind · 随身外骨骼 v3.2.0</span>
           </div>
           <div class="app-top-btns">
+            <button class="mini-btn" id="btnContinuousVoice" onclick="toggleContinuousVoice()" title="开关连续语音对话模式">🗣 连续语音</button>
             <button class="mini-btn" onclick="toggleVoicePod()" title="悬浮语音小窗">🛸 悬浮球</button>
             <button class="mini-btn" onclick="openExportModal()" title="导出 Markdown">📤 导出</button>
           </div>
@@ -693,7 +737,9 @@
         <div class="app-body" id="appBody"></div>
 
         <div class="app-inputbar" id="appInputBar">
-          <input id="chatInput" type="text" placeholder="发消息、粘贴短链或输入 /compact /export..." onkeydown="if(event.key==='Enter')sendChatInput();" />
+          <button class="icon-pill" onclick="triggerChatImageToSandbox()" title="聊天发图 / 传桌面外骨骼沙盘" style="color:var(--cyan);">🖼</button>
+          <button class="icon-pill" onclick="triggerMainVoiceInput()" title="主界面直接说话（支持 0-API WAV 直传桌面外骨骼）" style="color:var(--green);">🎙</button>
+          <input id="chatInput" type="text" placeholder="输入指令、粘贴短链或点 🎙 说话..." onkeydown="if(event.key==='Enter')sendChatInput();" />
           <button class="btn-gold" onclick="sendChatInput()" id="btnSend">发送</button>
         </div>
 
@@ -706,7 +752,7 @@
           </div>
           <div style="font-size:11.5px;color:var(--text-dim);margin-bottom:8px;">
             当前同步会话：<span id="podSessionSync" style="color:var(--text);font-weight:600;"></span><br />
-            免抢焦点 (`FLAG_NOT_FOCUSABLE`) · 支持一步语音直听与快捷动作
+            免抢焦点 (`FLAG_NOT_FOCUSABLE`) · 支持一步语音直听与 🗣 连续语音对话
           </div>
           <div style="display:flex;gap:6px;">
             <button class="btn-gold" style="flex:1;" onclick="podQuickVoice()">🎙 模拟语音："查一下券后价并停在下单前"</button>
@@ -728,12 +774,12 @@
       </div>
       <div class="pipeline-log" id="pipelineLog"></div>
       <div class="arch-strip" id="archStrip">
-        <strong>核心模块映射 (`v3.1.1`)：</strong><br />
-        • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / 动态空闲端口分配 / UDP + `_shellmind._tcp.` mDNS 自动发现)<br />
-        • <code>BgVirtualDisplayManager</code> (零商业包名硬编码 / `PackageManager` + `bg_catalog` / `bg_snapshot` 默认 JPEG / 付款红线) &amp; <code>AppRecipeVault</code><br />
-        • <code>HarnessSessionStore</code> (`index.json` + `timeline.jsonl` + `/compact` + `/export`) &amp; <code>ShareLinkResolver</code><br />
-        • <code>SelfAdbReviver</code> (RSA + TLS 1.3) &amp; <code>ShellUserService</code> (`PUBLIC` VirtualDisplay)<br />
-        • <code>LubanRemoteClient</code> (`dsh-luban` `_dsh-luban._tcp.` mDNS / UDP 动态端口协商 / `lubanUrls` 多路径配对 / 四级路由 / `/remote/mobile/artifact`) &amp; <code>LubanBridgeReceiver</code> (`DUMP`)
+        <strong>核心模块映射 (`v3.2.0`)：</strong><br />
+        • <code>WirelessAdbPairer</code> (Android 11+ 纯本机 SPAKE2 + TLS 1.3 + 通知栏 6 位码免电脑激活) &amp; <code>SelfAdbReviver</code><br />
+        • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / `DSH_EXOSKELETON_DISCOVER` + `_shellmind._tcp.` mDNS)<br />
+        • <code>ShareLinkResolver</code> (图文/视频流字幕 + <code>MediaMetadataRetriever</code> 2×2 关键帧故事板) &amp; <code>UniversalVoiceEngine</code> (0-API WAV 语音直传)<br />
+        • <code>BgVirtualDisplayManager</code> (`PUBLIC` 副屏 / 0 节点自动截图视觉兜底 / 付款红线) &amp; <code>StockAssistantScaffold</code> (原厂助手闭环回读)<br />
+        • <code>ExoRemoteClient</code> (`dsh-exoskeleton` `_dsh-exoskeleton._tcp.` mDNS / `hubUrl`/`hubUrls`/`hubToken` / 四级路由 / `/remote/mobile/artifact`) &amp; <code>ExoBridgeReceiver</code> (`DUMP`)
       </div>
     </section>
   </main>
@@ -743,24 +789,33 @@
       {
         id: 's1',
         tag: '场景 1 · 零硬编码副屏与红线',
-        titleZh: '分享短链 + 本机动态解析应用后台比价',
-        titleEn: 'Share-Link Fast Read + Zero-Hardcode Offscreen Display Check',
-        descZh: '演示 read_share_link 秒解短链 → 本机 PackageManager 动态解析应用名 → 唤醒 uid=2000 公共副屏自动跳过弹窗 → 读取券后价 → 触发最终付款红线挂起为「▶ 我处理完了，继续执行」检查点。',
-        descEn: 'Resolves short links over HTTP, resolves installed apps via device PackageManager, wakes uid=2000 PUBLIC VirtualDisplay, dismisses splash ads, and pauses at payment confirmation checkpoint.',
+        titleZh: '分享短链 + 0 节点视觉兜底 + 付款红线检查点',
+        titleEn: 'Share-Link Fast Read + 0-Node Vision Fallback + Payment Checkpoint',
+        descZh: '演示 read_share_link 秒解短链 → 本机 PackageManager 动态解析应用 → 遇 0 节点自绘界面自动截图视觉兜底 → 触发最终付款红线挂起为「▶ 我处理完了，继续执行」。',
+        descEn: 'Resolves short links, resolves installed apps via PackageManager, triggers 0-node screenshot vision fallback on custom canvases, and pauses at payment confirmation.',
         tab: 'chat'
       },
       {
         id: 's2',
-        tag: '场景 2 · 通用 MCP & 桌面鲁班',
-        titleZh: '📋 复制 AI 接入引导卡 + /mcp 自描述 + 桌面鲁班协同',
-        titleEn: 'AI Onboarding Card + /mcp Self-Describing Companion & Desktop Luban',
-        descZh: '切入「🖥 桌面鲁班」演练 v3.1.1 标准 /mcp、/companion/manifest、/companion/skill.md 自描述协议与「📋 复制 AI 接入引导卡」，体验每台设备随机动态端口自动协商、零 API 直连桌面鲁班与升维交主脑。',
-        descEn: 'Explore v3.1.1 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, dynamic per-device port negotiation, and zero-API Desktop Luban pairing.',
-        tab: 'luban'
+        tag: '场景 2 · 通用 MCP & 桌面外骨骼',
+        titleZh: '📋 复制 AI 接入引导卡 + /mcp + DSH 外骨骼工作台协同',
+        titleEn: 'AI Onboarding Card + /mcp + DSH Exoskeleton Collaboration',
+        descZh: '切入「🖥 桌面外骨骼」演练 v3.2.0 标准 /mcp、/companion/manifest、/companion/skill.md 与「📋 复制 AI 接入引导卡」，体验随机动态端口协商、语音/附图直传沙盘与升维交主脑。',
+        descEn: 'Explore v3.2.0 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, dynamic port negotiation, and DSH Exoskeleton pairing.',
+        tab: 'exo'
       },
       {
         id: 's3',
-        tag: '场景 3 · Harness 与配方',
+        tag: '场景 3 · 多模态 & 6 位码免电脑激活',
+        titleZh: '📱 本机 6 位码免电脑激活 · 🎬 2×2 视频帧 · 🖼/🎙 直传沙盘',
+        titleEn: 'Pure-Phone 6-Digit Pairing · 2x2 Video Storyboard · Image/Voice to Sandbox',
+        descZh: '一站式演练 Android 11+ 通知栏 6 位无线调试配对、短视频链接 2×2 关键帧识图、以及主界面 🖼 发图 / 🎙 0-API 语音直传桌面外骨骼沙盘。',
+        descEn: 'Interactive simulation of pure-phone SPAKE2 6-digit pairing, 2x2 video keyframe extraction, and chat image/WAV voice forwarding to Desktop Exoskeleton.',
+        tab: 'chat'
+      },
+      {
+        id: 's4',
+        tag: '场景 4 · Harness 与配方',
         titleZh: '多会话切换、/compact 压缩与 🧩 应用配方管理',
         titleEn: 'Multi-Session Harness, /compact & AppRecipeVault Management',
         descZh: '切换 ☰ 会话抽屉、触发安全 /compact（不截断孤立 functionResponse）、导出 Markdown，并打开「🧩 应用配方」管理支持 aliases 别名的 App 技能卡片。',
@@ -768,8 +823,8 @@
         tab: 'assets'
       },
       {
-        id: 's4',
-        tag: '场景 4 · 隐身与恢复',
+        id: 's5',
+        tag: '场景 5 · 隐身与恢复',
         titleZh: '防检测隐私模式一键隐身 & 一键恢复',
         titleEn: 'One-Tap Anti-Detection Stealth Mode & One-Tap Restore',
         descZh: '玩游戏或进银行 App 前一键关闭无障碍、无线调试与伴侣端口并隐藏开发者选项；结束后点「🔓 退出隐身恢复调试」秒级恢复。',
@@ -796,10 +851,11 @@
       stealthMode: false,
       companionRunning: true,
       shizukuReady: true,
+      continuousVoice: false,
       pairCode: '482916',
-      lubanRoute: 'prefer_luban',
-      lubanTier: 'auto',
-      lubanRole: '@coordinator',
+      exoRoute: 'prefer_exo',
+      exoTier: 'auto',
+      exoRole: '@coordinator',
       assetFilter: 'recipes',
       sessions: [
         {
@@ -810,13 +866,20 @@
           messages: []
         },
         {
-          id: 'sess_luban',
-          title: '桌面鲁班协同 · 周报梳理',
+          id: 'sess_multimodal',
+          title: '视频 2×2 关键帧 & 沙盘直传',
+          status: 'idle',
+          turns: 3,
+          messages: []
+        },
+        {
+          id: 'sess_exo',
+          title: '桌面外骨骼协同 · 周报梳理',
           status: 'idle',
           turns: 4,
           messages: [
             { role: 'user', meta: '09:30', text: '把昨晚电脑端跑完的测试报告整理成 3 条要点发给 @coordinator' },
-            { role: 'assistant', meta: '09:30 · 桌面鲁班 · 免费草稿 (L1)', text: '初步草稿：1) 单测全部通过；2) 已构建 APK；3) 请确认发布时间。', canEscalate: true }
+            { role: 'assistant', meta: '09:30 · DSH 外骨骼 · 免费草稿 (L1)', text: '初步草稿：1) 单测全部通过；2) 已构建 APK；3) 请确认发布时间。', canEscalate: true }
           ]
         }
       ],
@@ -858,7 +921,7 @@
       { id: 'assets', zh: '🗂 功能清单', en: '🗂 Assets' },
       { id: 'console', zh: '🎛 快捷开关', en: '🎛 Console' },
       { id: 'memory', zh: '📒 备忘与习惯', en: '📒 Memory' },
-      { id: 'luban', zh: '🖥 桌面鲁班', en: '🖥 Desktop Luban' }
+      { id: 'exo', zh: '🖥 桌面外骨骼', en: '🖥 Desktop Exo' }
     ];
 
     function getActiveSession() {
@@ -879,6 +942,129 @@
       renderPipeline();
     }
 
+    function toggleContinuousVoice() {
+      state.continuousVoice = !state.continuousVoice;
+      addLog(
+        'OverlayHudManager + UniversalVoiceEngine',
+        state.continuousVoice
+          ? '已开启 🗣 连续语音对话：TTS 播报完毕自动恢复收音（含静音容错防误断）'
+          : '已关闭 🗣 连续语音对话，切回单次点击 🎙 触发模式',
+        state.continuousVoice ? 'green' : 'cyan'
+      );
+      renderAll();
+    }
+
+    function simulatePurePhone6DigitPairing() {
+      const modal = document.getElementById('phoneModal');
+      const randomPin = String(Math.floor(100000 + Math.random() * 900000));
+      document.getElementById('phoneModalContent').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13px;color:var(--gold-soft);">📱 纯手机 6 位码无线调试激活 (SPAKE2)</strong>
+          <button class="mini-btn" onclick="closePhoneModal()">关闭</button>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-dim);">
+          无需电脑与数据线（Android 11+）：系统正在监听 <code>_adb-tls-pairing._tcp.</code> mDNS 服务。请在设置「使用配对码配对设备」中查看 6 位码，并直接在本通知输入框填入：
+        </div>
+        <div class="mono-box" style="font-size:11px;color:#38bdf8;">[通知栏 RemoteInput] 检测到无线调试配对端口
+提示示例配对码：${randomPin}</div>
+        <input id="adbPairPinInput" value="${randomPin}" maxlength="6" placeholder="输入 6 位无线调试配对码..." style="padding:8px;border-radius:8px;border:1px solid var(--gold);background:#090d16;color:var(--text);font-size:14px;letter-spacing:3px;text-align:center;" />
+        <button class="btn-gold" onclick="confirmPurePhonePair()">✅ 通知栏发送 6 位码完成本机 SPAKE2 授信</button>
+      `;
+      modal.classList.add('open');
+      addLog('WirelessAdbPairer.startNotificationPairingFlow', '已注册 NsdManager 监听 _adb-tls-pairing._tcp. 并弹出通知栏 RemoteInput', 'cyan');
+    }
+
+    function confirmPurePhonePair() {
+      const pinEl = document.getElementById('adbPairPinInput');
+      const pin = pinEl ? pinEl.value.trim() : '123456';
+      closePhoneModal();
+      state.shizukuReady = true;
+      state.stealthMode = false;
+      addLog('WirelessAdbPairer (Ed25519 SPAKE2 + TLS 1.3)', '使用 6 位码 [' + pin + '] 完成 adb pair client/server 握手 & HKDF-SHA256 AES-128-GCM 公钥授信', 'green');
+      addLog('SelfAdbReviver.autoEnsureShizukuHub', '本机无电脑自唤醒 uid=2000 与 PUBLIC 离屏副屏就绪', 'gold');
+      const s = getActiveSession();
+      s.messages.push({
+        role: 'system',
+        meta: '刚刚 · 📱 纯手机 6 位码配对成功',
+        text: '✅ 已完成本机 SPAKE2 无线调试配对（6位码 ' + pin + '）并激活 uid=2000 后台副屏能力，无需电脑！'
+      });
+      renderAll();
+    }
+
+    function simulateVideo2x2Storyboard() {
+      state.activeTab = 'chat';
+      state.activeSessionId = 'sess_multimodal';
+      const s = getActiveSession();
+      s.messages.push({ role: 'user', meta: '刚刚', text: '帮我看下这条短视频分享说了什么：https://share.example.com/v/exoskeleton-tour' });
+      s.messages.push({
+        role: 'tool',
+        meta: 'ShareLinkResolver · read_share_link (2×2 关键帧)',
+        text: '提取内嵌字幕 18 条 + 视频流首段 -> MediaMetadataRetriever 抽取 4 个时间切片并拼接 2×2 关键帧故事板 (960px JPEG, 118KB)',
+        storyboard: ['00:02 桌面外骨骼启动页', '00:14 6位短码无线配对', '00:28 副屏0节点截图识图', '00:41 沙盘图文实时预览']
+      });
+      s.messages.push({
+        role: 'assistant',
+        meta: '刚刚 · 多模态视频理解',
+        text: '已通过 **2×2 关键帧故事板 + 内嵌字幕**看完这条短视频，核心内容：\n1. 展示了手机与 **DSH 外骨骼工作台 (`dsh-exoskeleton`)** 通过 6 位短码免配置互联；\n2. 演示了后台隐身副屏与沙盘实时传图能力。'
+      });
+      addLog('ShareLinkResolver.buildVideoStoryboard', '提取视频内嵌字幕并合成 2×2 关键帧故事板 JPEG', 'gold');
+      addLog('AiRouterClient', '以多模态 image/jpeg 载荷送入本地视觉或桌面外骨骼解析', 'green');
+      renderAll();
+    }
+
+    function triggerChatImageToSandbox() {
+      state.activeTab = 'chat';
+      const s = getActiveSession();
+      s.messages.push({
+        role: 'user',
+        meta: '刚刚 · 🖼 聊天附图',
+        text: '[已附加手机截图 / 相册图片] 请帮我看看这张图并顺便送到桌面外骨骼原型沙盘'
+      });
+      s.messages.push({
+        role: 'tool',
+        meta: 'ExoRemoteClient.uploadMobileArtifact',
+        text: 'POST http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2/remote/mobile/artifact (label="手机聊天附图", source="chat_picker") -> 200 OK'
+      });
+      s.messages.push({
+        role: 'assistant',
+        meta: '刚刚 · DSH 外骨骼沙盘已同步',
+        text: '已看懂图片内容并同步推送至 **DSH 外骨骼工作台** 原型沙盘，电脑端 `@coordinator` 可直接查看该附图！',
+        canEscalate: true
+      });
+      addLog('MainActivity (🖼 附图) -> ExoRemoteClient', '聊天附图直接送入 DSH 外骨骼工作台原型沙盘 (/remote/mobile/artifact)', 'green');
+      renderAll();
+    }
+
+    function triggerMainVoiceInput() {
+      state.activeTab = 'chat';
+      const s = getActiveSession();
+      const zeroApi = state.exoRoute === 'prefer_exo';
+      s.messages.push({
+        role: 'user',
+        meta: zeroApi ? '🎙 主界面语音 · 0-API WAV 直传' : '🎙 主界面语音',
+        text: zeroApi
+          ? '🎙 [WAV 录音 3.2s 已直传桌面外骨骼] "帮我把今天的待办整理发给主控"'
+          : '帮我打开静音并记一下晚上 8 点取快递'
+      });
+      if (zeroApi) {
+        s.messages.push({
+          role: 'assistant',
+          meta: '刚刚 · DSH 外骨骼 · 0-API 语音接力',
+          text: '桌面外骨骼已收到手机直传 WAV 语音并完成转写与派单，手机端 **0 API 密钥消耗**！',
+          canEscalate: true
+        });
+        addLog('UniversalVoiceEngine -> ExoRemoteClient', '0-API 模式录制 WAV 音频并经 LAN :' + state.desktopHubPort + ' 直传桌面外骨骼处理', 'gold');
+      } else {
+        s.messages.push({
+          role: 'assistant',
+          meta: 'FastNluEngine + DualMemoryVault',
+          text: '已将手机调至静音，并写入临时跑腿备忘「晚上 8 点取快递」。'
+        });
+        addLog('UniversalVoiceEngine -> FastNluEngine', '主界面 🎙 一步直听完成识别并本地秒执行', 'green');
+      }
+      renderAll();
+    }
+
     function selectScenario(id) {
       state.activeScenario = id;
       state.pipeline = [];
@@ -892,33 +1078,48 @@
         s.messages = [
           { role: 'user', meta: '09:40', text: '看下这条分享 https://share.example.com/a/demoHotel，再去本机装的本地生活和商旅出行 App 后台帮我对比今晚券后价，停在付款前就行' },
           { role: 'tool', meta: 'ShareLinkResolver · read_share_link', text: 'HTTP 302 重定向跟踪完成 -> 标题:《杭州西湖湖滨步行街精选酒店实测》\n提取 og:image 原图 4 张 · 地址关键词:「杭州西湖湖滨商圈」' },
-          { role: 'tool', meta: 'SelfAdbReviver + BgVirtualDisplayManager', text: 'autoEnsureShizukuHub(): RSA-2048 + TLS 1.3 本地握手唤醒 uid=2000\nresolvePackageOrAppName(): 零硬编码检索 AppRecipeVault + PackageManager -> com.example.local / com.example.travel\nensureBgDisplay(): 创建 PUBLIC 离屏副屏 (displayId=4, public=true, dispFlags=329) · bg_snapshot 默认附带 JPEG 截图' },
+          { role: 'tool', meta: 'SelfAdbReviver + BgVirtualDisplayManager', text: 'autoEnsureShizukuHub(): RSA-2048 + TLS 1.3 本地握手唤醒 uid=2000\nresolvePackageOrAppName(): 零硬编码检索 AppRecipeVault + PackageManager -> com.example.local / com.example.travel\nensureBgDisplay(): 创建 PUBLIC 离屏副屏 (displayId=4, public=true) · 遇到 0 节点自绘页自动触发 screenshot visionFallback' },
           { role: 'assistant', meta: '09:40 · 后台比价结果', text: '已完成不抢主屏的后台比价：\n1. 示例本地生活 App 高级大床房券后 **¥468/晚**（含双早）\n2. 示例商旅出行 App 同房型券后 **¥489/晚**\n\n已帮你打开确认订单页，正要点击「立即支付」前触发动作红线。' },
           { role: 'checkpoint', meta: '⛔ 动作层付款红线已拦截 · 等待机主确认', text: '检测到目标按钮为「立即支付 ¥468」（或系统安全输入界面），已物理冻结自动点击。请你在手机确认房型与价格后处理支付，或点下方按钮继续收尾归档。', checkpointDone: false }
         ];
         state.activeTab = 'chat';
         addLog('ShareLinkResolver.resolveAndSummarize', '纯 HTTP 秒解短链并抽取 4 张 og:image 原图，未唤醒第三方 App 主屏', 'cyan');
-        addLog('BgVirtualDisplayManager.resolvePackageOrAppName', '零商业包名硬编码：通过 AppRecipeVault + 本机 PackageManager 标签动态匹配目标包名', 'gold');
-        addLog('ShellUserService.ensureBgDisplay', '以 AOSP PUBLIC 标志梯队创建后台副屏 displayId=4 (public=true) + bg_snapshot 默认 JPEG 截图', 'green');
+        addLog('BgVirtualDisplayManager (0-Node Vision Fallback)', '遇到 0 节点自绘/画布页面时自动截图并附带 visionFallback 给多模态模型识图', 'gold');
+        addLog('ShellUserService.ensureBgDisplay', '以 AOSP PUBLIC 标志梯队创建后台副屏 displayId=4 (public=true)', 'green');
         addLog('BgVirtualDisplayManager (RedLine)', '放行比价与读屏；在点击「立即支付」时物理冻结并写入 paused_checkpoint', 'red');
       } else if (id === 's2') {
         state.stealthMode = false;
         state.companionRunning = true;
-        state.activeSessionId = 'sess_luban';
-        state.activeTab = 'luban';
-        addLog('MobileCompanionServer (v3.1.1)', '分配空闲动态端口 :' + state.companionPort + '，通过 UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
+        state.activeSessionId = 'sess_exo';
+        state.activeTab = 'exo';
+        addLog('MobileCompanionServer (v3.2.0)', '分配空闲动态端口 :' + state.companionPort + '，通过 DSH_EXOSKELETON_DISCOVER UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
         addLog('Self-Describing /mcp & /companion/*', '暴露 GET /companion/manifest、GET /companion/skill.md 与标准 JSON-RPC 2.0 POST /mcp (8 个扁平工具)', 'green');
         addLog('MainActivity.buildAiOnboardingCardText', '生成零硬编码「📋 复制 AI 接入引导卡」，指向动态端口 :' + state.companionPort, 'gold');
-        addLog('LubanRemoteClient', '自动发现桌面端动态端口 :' + state.desktopHubPort + '（_dsh-luban._tcp. mDNS + UDP + lubanUrls 多路径配对）', 'cyan');
+        addLog('ExoRemoteClient', '自动发现 DSH 外骨骼工作台动态端口 :' + state.desktopHubPort + '（_dsh-exoskeleton._tcp. mDNS + DSH_EXOSKELETON_FIND_HUB + hubUrls 多路径配对）', 'cyan');
       } else if (id === 's3') {
+        state.stealthMode = false;
+        state.companionRunning = true;
+        state.activeSessionId = 'sess_multimodal';
+        state.activeTab = 'chat';
+        const s = getActiveSession();
+        s.messages = [
+          {
+            role: 'system',
+            meta: 'v3.2.0 新特性互动演练',
+            text: '点击下方快捷按钮，直接体验 📱 本机 6 位码免电脑激活、🎬 视频链接 2×2 关键帧识图、🖼 聊天附图送沙盘 或 🎙 0-API 语音直传！',
+            v32Actions: true
+          }
+        ];
+        addLog('v3.2.0 Multimodal & Pure-Phone Showcase', '就绪：支持 WirelessAdbPairer (SPAKE2)、ShareLinkResolver (2×2 视频故事板)、0-API WAV 语音与沙盘附图', 'gold');
+      } else if (id === 's4') {
         state.stealthMode = false;
         state.activeSessionId = 'sess_hotel';
         state.activeTab = 'assets';
         state.assetFilter = 'recipes';
-        addLog('HarnessSessionStore', '加载 index.json (2 个持久会话) 与各自 timeline.jsonl / llm_history.json', 'cyan');
+        addLog('HarnessSessionStore', '加载 index.json (3 个持久会话) 与各自 timeline.jsonl / llm_history.json', 'cyan');
         addLog('HarnessSessionStore.compactLlmHistory', '压缩时严格对齐干净 user 文本轮次，绝不截断在孤立 functionResponse 上', 'green');
         addLog('AppRecipeVault', '加载 2 份带 aliases 别名的应用配方（com.example.local / com.example.travel），支持 UI 与 bg_catalog 检索', 'gold');
-      } else if (id === 's4') {
+      } else if (id === 's5') {
         state.activeTab = 'console';
         toggleStealthMode(true, true);
       }
@@ -958,15 +1159,15 @@
       s.messages.push({
         role: 'user',
         meta: '09:41 · 一键升维',
-        text: '🧠 [升维交主脑] 请桌面主脑基于真实工作台状态深度总结昨晚单测与发版清单'
+        text: '🧠 [升维交主脑] 请 DSH 外骨骼主脑基于真实外骨骼工作台状态深度总结昨晚单测与发版清单'
       });
       s.messages.push({
         role: 'assistant',
-        meta: '09:41 · 桌面鲁班 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.1.1` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        meta: '09:41 · DSH 外骨骼 · 主脑 (L3)',
+        text: '已剥离浅层 L1 草稿并由桌面外骨骼主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` + `ShellMindV32Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.2.0` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
-      addLog('LubanRemoteClient', '优先尝试非 VPN 物理局域网动态端口 :' + state.desktopHubPort + '，失败时自动经 :' + state.companionPort + ' /companion/outbox 中继', 'green');
+      addLog('ExoRemoteClient', '优先尝试非 VPN 物理局域网动态端口 :' + state.desktopHubPort + '，失败时自动经 :' + state.companionPort + ' /companion/outbox 中继', 'green');
       renderAll();
     }
 
@@ -1098,9 +1299,9 @@
       } else {
         s.messages.push({
           role: 'assistant',
-          meta: '刚刚 · ' + (state.lubanRoute === 'prefer_luban' ? '桌面鲁班 · 免费草稿 (L1)' : '本机路由'),
-          text: '已收到：「' + text + '」。在完整 APK 中将按当前策略由 FastNluEngine / AiRouterClient / 桌面鲁班接力执行。',
-          canEscalate: state.lubanRoute === 'prefer_luban'
+          meta: '刚刚 · ' + (state.exoRoute === 'prefer_exo' ? 'DSH 外骨骼 · 免费草稿 (L1)' : '本机路由'),
+          text: '已收到：「' + text + '」。在完整 APK 中将按当前策略由 FastNluEngine / AiRouterClient / DSH 外骨骼工作台接力执行。',
+          canEscalate: state.exoRoute === 'prefer_exo'
         });
       }
       addLog('CommandCoordinator', '处理用户输入并持久化至 ' + s.id + '/timeline.jsonl', 'cyan');
@@ -1121,7 +1322,7 @@
 
     function refreshPairCode() {
       state.pairCode = String(Math.floor(100000 + Math.random() * 900000));
-      addLog('ConfigManager.regenerateLubanPairCode', '已刷新 :' + state.companionPort + ' 六位随机配对码 -> ' + state.pairCode, 'gold');
+      addLog('ConfigManager.regenerateHubPairCode', '已刷新 :' + state.companionPort + ' 六位随机配对码 -> ' + state.pairCode, 'gold');
       renderAll();
     }
 
@@ -1130,9 +1331,9 @@
       const msg = inp ? inp.value.trim() : '';
       if (!msg) return;
       inp.value = '';
-      state.dialogueFeed.push('[刚刚] human:mobile -> ' + state.lubanRole + ': ' + msg);
-      state.dialogueFeed.push('[刚刚] ' + state.lubanRole + ' -> human:mobile: 已收到消息，正在桌面工作台上下文中协同推进。');
-      addLog('LubanRemoteClient.sendRoleDialogue', 'POST /dialogue target=' + state.lubanRole + ' (LAN :' + state.desktopHubPort + ' 优先 / :' + state.companionPort + ' 中继兜底)', 'green');
+      state.dialogueFeed.push('[刚刚] human:mobile -> ' + state.exoRole + ': ' + msg);
+      state.dialogueFeed.push('[刚刚] ' + state.exoRole + ' -> human:mobile: 已收到消息，正在 DSH 外骨骼工作台上下文中协同推进。');
+      addLog('ExoRemoteClient.sendRoleDialogue', 'POST /dialogue target=' + state.exoRole + ' (LAN :' + state.desktopHubPort + ' 优先 / :' + state.companionPort + ' 中继兜底)', 'green');
       renderAll();
     }
 
@@ -1197,6 +1398,12 @@
       document.getElementById('appInputBar').style.display = state.activeTab === 'chat' ? 'flex' : 'none';
       document.getElementById('activeSessionName').textContent = getActiveSession().title;
 
+      const contBtn = document.getElementById('btnContinuousVoice');
+      if (contBtn) {
+        contBtn.classList.toggle('active-toggle', state.continuousVoice);
+        contBtn.textContent = state.continuousVoice ? '🗣 连续中' : '🗣 连续语音';
+      }
+
       const bSeed = document.getElementById('badgeSeed');
       const bBg = document.getElementById('badgeBg');
       const bComp = document.getElementById('badgeCompanion');
@@ -1217,11 +1424,25 @@
             actions = `<div class="msg-actions"><button class="btn-gold" onclick="resumeCheckpoint(${idx})">▶ 我处理完了，继续执行</button></div>`;
           } else if (m.canEscalate && !m.escalated) {
             actions = `<div class="msg-actions"><button class="btn-purple" onclick="escalateToMainBrain(${idx})">🧠 升维交主脑</button></div>`;
+          } else if (m.v32Actions) {
+            actions = `
+              <div class="msg-actions">
+                <button class="btn-gold" onclick="simulatePurePhone6DigitPairing()">📱 本机 6 位码免电脑激活</button>
+                <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="simulateVideo2x2Storyboard()">🎬 视频链接 2×2 关键帧识图</button>
+                <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="triggerChatImageToSandbox()">🖼 聊天发图送桌面外骨骼沙盘</button>
+                <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="triggerMainVoiceInput()">🎙 0-API 语音直传桌面外骨骼</button>
+              </div>
+            `;
+          }
+          let sbHtml = '';
+          if (m.storyboard && Array.isArray(m.storyboard)) {
+            sbHtml = `<div class="storyboard-2x2">${m.storyboard.map(cell => `<div class="storyboard-cell">${escapeHtml(cell)}</div>`).join('')}</div>`;
           }
           return `
             <div class="msg ${m.role}">
               <div class="msg-meta"><span>${escapeHtml(m.meta)}</span></div>
               <div>${escapeHtml(m.text).replace(/\n/g, '<br>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</div>
+              ${sbHtml}
               ${actions}
             </div>
           `;
@@ -1246,11 +1467,22 @@
             <h4><span>📱 本机资产卡与动态能力</span></h4>
             <div class="mono-box">• 已授权权限: WRITE_SECURE_SETTINGS / DUMP / USAGE_STATS / OVERLAY
 • 本地秒执行引擎: FastNluEngine (&lt;1ms AC自动机)
-• 分享短链秒读: ShareLinkResolver (read_share_link + og:image)</div>
+• 分享短链与视频帧: ShareLinkResolver (read_share_link + 2×2 关键帧)
+• 原厂助手闭环监督: StockAssistantScaffold (单句原子编译 + 回复回读)</div>
           </div>
         `;
       } else if (state.activeTab === 'console') {
         body.innerHTML = `
+          <div class="ui-card">
+            <h4><span>🎙 语音与纯手机无线调试激活</span></h4>
+            <div class="toggle-row">
+              <span>🗣 连续语音对话模式（播报完自动继续听）</span>
+              <button class="mini-btn ${state.continuousVoice ? 'active-toggle' : ''}" onclick="toggleContinuousVoice()">${state.continuousVoice ? '已开启' : '未开启'}</button>
+            </div>
+            <div class="chip-row">
+              <button class="btn-gold" onclick="simulatePurePhone6DigitPairing()">📱 纯手机 6 位码配对无线调试（免电脑）</button>
+            </div>
+          </div>
           <div class="ui-card">
             <h4><span>🛡 防检测隐身模式</span><span style="font-size:11px;color:${state.stealthMode ? 'var(--cyan)' : 'var(--green)'};">${state.stealthMode ? '当前：已隐身' : '当前：正常待命'}</span></h4>
             <div style="font-size:11.5px;color:var(--text-dim);">玩游戏或打开银行 App 前开启，自动关闭无障碍、无线调试、开发者选项与 :${state.companionPort} 伴侣服务。</div>
@@ -1266,7 +1498,7 @@
               <span style="color:${state.shizukuReady ? 'var(--green)' : 'var(--text-muted)'};font-weight:700;">${state.shizukuReady ? '在线' : '已休眠'}</span>
             </div>
             <div class="toggle-row">
-              <span>PUBLIC 离屏后台副屏引擎</span>
+              <span>PUBLIC 离屏后台副屏引擎 (含 0 节点视觉兜底)</span>
               <span style="color:${state.stealthMode ? 'var(--text-muted)' : 'var(--green)'};font-weight:700;">${state.stealthMode ? '停用' : '就绪'}</span>
             </div>
             <button class="mini-btn" onclick="state.shizukuReady=true;state.stealthMode=false;addLog('SelfAdbReviver.autoEnsureShizukuHub','手动触发本地 TLS 1.3 自唤醒 uid=2000 成功','green');renderAll();">⚡ 测试本机无线调试唤醒</button>
@@ -1283,10 +1515,10 @@
             <h4><span>🧠 长期偏好记忆 (USER.md)</span></h4>
             <div class="mono-box">• 订酒店偏好安静高楼层、含双早
 • 遇到最终确认付款时必须交由机主本人拍板
-• 优先使用桌面鲁班四级路由节省手机付费 API</div>
+• 优先使用 DSH 外骨骼工作台四级路由节省手机付费 API</div>
           </div>
         `;
-      } else if (state.activeTab === 'luban') {
+      } else if (state.activeTab === 'exo') {
         const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
         const desktopBaseUrl = 'http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2';
         body.innerHTML = `
@@ -1298,8 +1530,8 @@
               </span>
             </h4>
             <div style="font-size:12px;">
-              手机伴侣：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (动态端口 :' + state.companionPort + ' · UDP / mDNS 自动发现)' : '隐身停用'}</strong><br>
-              电脑桌面：<strong style="color:var(--green);">已自动协商动态端口 :${state.desktopHubPort}</strong><br>
+              手机伴侣：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (动态端口 :' + state.companionPort + ' · DSH_EXOSKELETON_DISCOVER / mDNS)' : '隐身停用'}</strong><br>
+              桌面外骨骼：<strong style="color:var(--green);">已自动协商动态端口 :${state.desktopHubPort} (_dsh-exoskeleton._tcp.)</strong><br>
               6 位配对码：<code style="font-size:15px;color:var(--gold-soft);font-weight:700;letter-spacing:2px;">${state.pairCode}</code>
             </div>
             <div class="chip-row">
@@ -1307,43 +1539,43 @@
             </div>
             <div class="mono-box" style="font-size:10.5px;">MCP: ${baseUrl}/mcp
 Skill: ${baseUrl}/companion/skill.md
-Desktop Hub: ${desktopBaseUrl}</div>
+DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
             <div class="chip-row">
               <button class="btn-gold" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
               <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="openMcpInspector('manifest')">/companion/manifest</button>
               <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="openMcpInspector('skill')">/companion/skill.md</button>
               <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="openMcpInspector('mcp')">POST /mcp 演练</button>
             </div>
-            <a href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 鲁班工作台 (dsh-luban)」↗</a>
+            <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 外骨骼工作台 (dsh-exoskeleton)」↗</a>
           </div>
           <div class="ui-card">
             <h4><span>⚡ 零手机 API 四级算力路由</span></h4>
             <div class="chip-row">
-              ${[['auto','📱 优先本机'],['prefer_luban','🖥 优先桌面鲁班（免API）'],['local_only','🔒 仅本机']].map(([k,v]) =>
-                `<button class="choice-chip ${state.lubanRoute===k?'active':''}" onclick="state.lubanRoute='${k}';addLog('ConfigManager','切换算力路由 -> ${k}','gold');renderAll();">${v}</button>`
+              ${[['auto','📱 优先本机'],['prefer_exo','🖥 优先桌面外骨骼（免API）'],['local_only','🔒 仅本机']].map(([k,v]) =>
+                `<button class="choice-chip ${state.exoRoute===k?'active':''}" onclick="state.exoRoute='${k}';addLog('ConfigManager','切换算力路由 -> ${k}','gold');renderAll();">${v}</button>`
               ).join('')}
             </div>
             <div class="chip-row">
               ${[['auto','🤖 自动分级'],['l1_web','💬 L1 免费草稿'],['errand_no_qa','⚡ L2 外勤快查'],['l3_main','🧠 L3 主脑精思']].map(([k,v]) =>
-                `<button class="choice-chip ${state.lubanTier===k?'active':''}" onclick="state.lubanTier='${k}';addLog('ConfigManager','切换桌面鲁班档位 -> ${k}','cyan');renderAll();">${v}</button>`
+                `<button class="choice-chip ${state.exoTier===k?'active':''}" onclick="state.exoTier='${k}';addLog('ConfigManager','切换桌面外骨骼档位 -> ${k}','cyan');renderAll();">${v}</button>`
               ).join('')}
             </div>
             <div class="chip-row" style="margin-top:6px;">
-              <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="addLog('LubanRemoteClient.sendRemoteCommand','⚡ 发送急单：绕过错峰限流 (urgent=true)','gold');renderAll();">⚡ 发急单</button>
-              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="addLog('LubanRemoteClient.sendRemoteCommand','📝 记草稿：写入桌面蓝图草稿本','cyan');renderAll();">📝 记草稿</button>
-              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="addLog('LubanRemoteClient.uploadMobileArtifact','🖼 截屏送沙盘：POST /remote/mobile/artifact','green');renderAll();">🖼 截屏送沙盘</button>
+              <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','⚡ 发送急单：绕过错峰限流 (urgent=true)','gold');renderAll();">⚡ 发急单</button>
+              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','📝 记草稿：写入桌面外骨骼蓝图草稿本','cyan');renderAll();">📝 记草稿</button>
+              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="triggerChatImageToSandbox()">🖼 截屏送沙盘</button>
             </div>
           </div>
           <div class="ui-card">
-            <h4><span>🎭 工作台角色直聊 (/dialogue)</span></h4>
+            <h4><span>🎭 桌面外骨骼角色直聊 (/dialogue)</span></h4>
             <div class="chip-row">
               ${['@coordinator','@worker.errand','@qa.blackbox'].map(r =>
-                `<button class="choice-chip ${state.lubanRole===r?'active':''}" onclick="state.lubanRole='${r}';renderAll();">${r}</button>`
+                `<button class="choice-chip ${state.exoRole===r?'active':''}" onclick="state.exoRole='${r}';renderAll();">${r}</button>`
               ).join('')}
             </div>
             <div class="mono-box" style="max-height:110px;overflow-y:auto;">${escapeHtml(state.dialogueFeed.join('\n'))}</div>
             <div style="display:flex;gap:6px;">
-              <input id="dlgInput" type="text" placeholder="发给 ${state.lubanRole}..." style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:11.5px;" onkeydown="if(event.key==='Enter')sendDialogueMsg();">
+              <input id="dlgInput" type="text" placeholder="发给 ${state.exoRole}..." style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:11.5px;" onkeydown="if(event.key==='Enter')sendDialogueMsg();">
               <button class="btn-gold" onclick="sendDialogueMsg()">发送</button>
             </div>
           </div>
@@ -1360,8 +1592,8 @@ Desktop Hub: ${desktopBaseUrl}</div>
       state.companionHost = '192.168.' + (10 + Math.floor(Math.random() * 80)) + '.' + (20 + Math.floor(Math.random() * 180));
       state.desktopHubHost = state.companionHost.replace(/\.\d+$/, '.' + (2 + Math.floor(Math.random() * 15)));
       addLog(
-        'MobileCompanionServer + LubanRemoteClient',
-        '模拟换一台新电脑/手机：自动分配手机伴侣端口 :' + state.companionPort + '，mDNS/UDP 自动发现桌面端口 :' + state.desktopHubPort + ' 并完成零配置互连',
+        'MobileCompanionServer + ExoRemoteClient',
+        '模拟换一台新电脑/手机：分配伴侣端口 :' + state.companionPort + '，_dsh-exoskeleton._tcp. + DSH_EXOSKELETON_FIND_HUB 自动发现桌面端口 :' + state.desktopHubPort,
         'gold'
       );
       renderAll();
@@ -1369,11 +1601,12 @@ Desktop Hub: ${desktopBaseUrl}</div>
 
     function buildOnboardingCardPreview() {
       const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
+      const hubUrl = 'http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2';
       const demoToken = 'sm_demo_tok_' + state.pairCode;
       return '请连接我的手机 ShellMind：先读取动态说明 ' + baseUrl + '/companion/skill.md?token=' + demoToken
         + '（认证 Header: Authorization: Bearer ' + demoToken + ' 或 X-Companion-Token: ' + demoToken + '）了解手机后台副屏与全部操作能力；\n'
         + '请先征得我确认，再将标准 MCP 端点 ' + baseUrl + '/mcp 与该说明挂载到你自己的原生 Skill 或 MCP 配置中；\n'
-        + '挂载后直接用自然应用名和紧凑参数安全操作手机，并返回精简摘要或截图。';
+        + '挂载后直接用自然应用名和紧凑参数安全操作手机，并返回精简摘要或截图。 已配对 DSH 外骨骼工作台: ' + hubUrl;
     }
 
     function buildManifestPreview() {
@@ -1381,10 +1614,13 @@ Desktop Hub: ${desktopBaseUrl}</div>
       return JSON.stringify({
         ok: true,
         name: 'ShellMind',
-        version: '3.1.1',
+        version: '3.2.0',
         contractVersion: 2,
         port: state.companionPort,
         desktopHubPort: state.desktopHubPort,
+        discoveryService: 'dsh-exoskeleton',
+        mdnsType: '_dsh-exoskeleton._tcp.',
+        udpProbe: 'DSH_EXOSKELETON_FIND_HUB',
         mcpPath: '/mcp',
         skillPath: '/companion/skill.md',
         virtualDisplayReady: state.shizukuReady,
@@ -1416,11 +1652,11 @@ Desktop Hub: ${desktopBaseUrl}</div>
         'description: Operate the user\'s paired Android device in an isolated offscreen virtual display via ShellMind\'s universal MCP and companion HTTP endpoints.',
         '---',
         '',
-        '# ShellMind Mobile Companion (v3.1.1)',
+        '# ShellMind (Pocket Exoskeleton) Mobile Companion (v3.2.0)',
         '',
         '## Live Endpoints',
         '- Active HTTP Port: `' + state.companionPort + '`',
-        '- Discovered Desktop Hub Port: `' + state.desktopHubPort + '`',
+        '- Discovered DSH Exoskeleton Hub (`dsh-exoskeleton`) Port: `' + state.desktopHubPort + '` (`_dsh-exoskeleton._tcp.` / `DSH_EXOSKELETON_FIND_HUB`)',
         '- Streamable HTTP MCP: `' + baseUrl + '/mcp`',
         '- Dynamic Manifest: `' + baseUrl + '/companion/manifest`',
         '- Companion Exec RPC: `' + baseUrl + '/companion/exec`',
@@ -1429,7 +1665,7 @@ Desktop Hub: ${desktopBaseUrl}</div>
         '- `mobile_search(app, query, recipeId?, registerPreview?)`',
         '- `mobile_open(app?, packageName?, recipeId?, uri?)`',
         '- `mobile_act(steps, app?, packageName?)`',
-        '- `mobile_snapshot(includeImage?, registerPreview?, previewLabel?)` (JPEG default=true)',
+        '- `mobile_snapshot(includeImage?, registerPreview?, previewLabel?)` (JPEG default=true + 0-node vision fallback)',
         '- `mobile_recipe(action, app?, packageName?, recipeId?, recipe?)` (' + state.recipes.length + ' saved)',
         '- `mobile_handoff(app?, packageName?, reason?)`',
         '- `mobile_catalog(query?, limit?)`',
@@ -1445,10 +1681,10 @@ Desktop Hub: ${desktopBaseUrl}</div>
     function buildMcpFlowPreview() {
       const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
       return [
-        '// Target dynamic endpoint: ' + baseUrl + '/mcp',
+        '// Target dynamic endpoint: ' + baseUrl + '/mcp (service: dsh-exoskeleton)',
         '// 1) POST /mcp  -> initialize',
         '--> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
-        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.1.1"}}}',
+        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.2.0"}}}',
         '',
         '// 2) POST /mcp  -> notifications/initialized',
         '--> {"jsonrpc":"2.0","method":"notifications/initialized"}',
@@ -1458,9 +1694,9 @@ Desktop Hub: ${desktopBaseUrl}</div>
         '--> {"jsonrpc":"2.0","id":2,"method":"tools/list"}',
         '<-- {"jsonrpc":"2.0","id":2,"result":{"tools":["mobile_search","mobile_open","mobile_act","mobile_snapshot","mobile_recipe","mobile_handoff","mobile_catalog","mobile_close"]}}',
         '',
-        '// 4) POST /mcp  -> tools/call mobile_snapshot (JPEG separated from text JSON)',
+        '// 4) POST /mcp  -> tools/call mobile_snapshot (JPEG separated from text JSON + 0-node visionFallback)',
         '--> {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mobile_snapshot","arguments":{"includeImage":true}}}',
-        '<-- {"jsonrpc":"2.0","id":3,"result":{"isError":false,"content":[{"type":"text","text":"{\\"ok\\":true,\\"displayId\\":4,\\"packageName\\":\\"com.example.local\\",\\"pageDigest\\":[...]}"},{"type":"image","mimeType":"image/jpeg","data":"<base64-jpeg-omitted>"}]}}'
+        '<-- {"jsonrpc":"2.0","id":3,"result":{"isError":false,"content":[{"type":"text","text":"{\\"ok\\":true,\\"displayId\\":4,\\"packageName\\":\\"com.example.local\\",\\"visionFallback\\":false,\\"pageDigest\\":[...]}"},{"type":"image","mimeType":"image/jpeg","data":"<base64-jpeg-omitted>"}]}}'
       ].join('\n');
     }
 

@@ -43,7 +43,7 @@ import javax.net.ssl.SSLSocketFactory;
 public class ModelProfileManager {
 
     public static final String PROFILE_FILENAME = "model-profile.json";
-    public static final String SCHEMA = "luban-model-profile-v1";
+    public static final String SCHEMA = "shellmind-model-profile-v1";
     public static final String CUSTOM_SPINNER_ITEM = "+ 自定义 / 切换模型…";
 
     public static final String PROTO_GEMINI = "gemini_native";
@@ -443,7 +443,7 @@ public class ModelProfileManager {
         try {
             URL u = new URL(baseUrl);
             String host = u.getHost();
-            if (LubanRemoteClient.isLocalOrVirtualLanHost(host)) {
+            if (ExoRemoteClient.isLocalOrVirtualLanHost(host)) {
                 return Proxy.NO_PROXY;
             }
             String cached = HOST_ROUTE_CACHE.get(host);

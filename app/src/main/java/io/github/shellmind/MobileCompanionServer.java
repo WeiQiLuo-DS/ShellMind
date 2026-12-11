@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 反向免防火墙手机端伴侣服务端 (MobileCompanionServer v3.1.0 · 动态 HTTP 端口 + UDP + mDNS + MCP)：
+ * 反向免防火墙手机端伴侣服务端 (MobileCompanionServer v3.2.0 · 动态 HTTP 端口 + UDP + mDNS + MCP)：
  * 1. 默认优先绑定 8953，端口占用时自动回退系统可用动态端口 (port 0)，并通过 mDNS/UDP 广播真实端口；
  * 2. 提供 6 位一次性配对码交换 Token (/companion/pair)、自描述 Manifest (/companion/manifest)、
  *    动态 Skill 文档 (/companion/skill.md)、标准 Streamable-HTTP MCP (/mcp) 与后台执行 (/companion/exec)。
@@ -52,14 +52,14 @@ public class MobileCompanionServer {
     public static final int DEFAULT_HTTP_PORT = 8953;
     public static final int DEFAULT_DISCOVERY_PORT = 8954;
     private static final int MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
-    private static final String DISCOVERY_MAGIC = "DSH_LUBAN_DISCOVER";
-    private static final String DISCOVERY_FIND_HUB = "DSH_LUBAN_FIND_HUB";
-    private static final String DISCOVERY_SHELLMIND = "SHELLMIND_DISCOVER";
+    static final String DISCOVERY_MAGIC = "DSH_EXOSKELETON_DISCOVER";
+    static final String DISCOVERY_FIND_HUB = "DSH_EXOSKELETON_FIND_HUB";
+    static final String DISCOVERY_SHELLMIND = "SHELLMIND_DISCOVER";
 
     public interface ConfigBridge {
         String getPairCode();
-        String getLubanToken();
-        void savePairing(String lubanUrl, String lubanToken, String desktopName);
+        String getHubToken();
+        void savePairing(String hubUrl, String hubToken, String desktopName);
         String getDeviceId();
         String getDeviceName();
         JSONArray getCapabilities();
@@ -75,12 +75,12 @@ public class MobileCompanionServer {
         }
 
         default void savePairingWithCandidates(
-                String lubanUrl, JSONArray lubanUrls, int lanPort, String lubanToken, String desktopName) {
-            String primary = lubanUrl;
-            if ((primary == null || primary.trim().isEmpty()) && lubanUrls != null && lubanUrls.length() > 0) {
-                primary = lubanUrls.optString(0, "").trim();
+                String hubUrl, JSONArray hubUrls, int lanPort, String hubToken, String desktopName) {
+            String primary = hubUrl;
+            if ((primary == null || primary.trim().isEmpty()) && hubUrls != null && hubUrls.length() > 0) {
+                primary = hubUrls.optString(0, "").trim();
             }
-            savePairing(primary != null ? primary : "", lubanToken, desktopName);
+            savePairing(primary != null ? primary : "", hubToken, desktopName);
         }
     }
 
@@ -130,7 +130,7 @@ public class MobileCompanionServer {
     public static synchronized void ensureStarted(Context ctx) {
         if (ctx == null) return;
         Context app = ctx.getApplicationContext();
-        if (!ConfigManager.isPartEnabled(app, "luban-remote")) return;
+        if (!ConfigManager.isPartEnabled(app, "exo-remote")) return;
         if (sActiveInstance != null && sActiveInstance.isAlive()) return;
         MobileCompanionServer srv = new MobileCompanionServer(app, DEFAULT_HTTP_PORT, true);
         try {
@@ -175,7 +175,7 @@ public class MobileCompanionServer {
                     InetAddress addr = addrs.nextElement();
                     if (!(addr instanceof Inet4Address)) continue;
                     String ip = addr.getHostAddress();
-                    if (ip != null && !ip.startsWith("127.") && LubanRemoteClient.isLocalOrVirtualLanHost(ip)) {
+                    if (ip != null && !ip.startsWith("127.") && ExoRemoteClient.isLocalOrVirtualLanHost(ip)) {
                         urls.add("http://" + ip + ":" + port);
                     }
                 }
@@ -390,7 +390,7 @@ public class MobileCompanionServer {
         if ("GET".equals(method) && "/companion/ping".equals(path)) {
             JSONObject resp = new JSONObject();
             try {
-                String tok = safeTrim(bridge.getLubanToken());
+                String tok = safeTrim(bridge.getHubToken());
                 int port = getPort();
                 JSONArray urls = bridge.getCompanionUrls(port);
                 JSONObject manifest = bridge.getCompanionManifest(port, urls);
@@ -399,13 +399,13 @@ public class MobileCompanionServer {
 
                 resp.put("ok", true);
                 resp.put("service", "shellmind-mobile");
-                resp.put("version", "3.1.0");
+                resp.put("version", BuildConfig.VERSION_NAME);
                 resp.put("contractVersion", 2);
                 resp.put("port", port);
                 resp.put("mcpPath", "/mcp");
                 resp.put("skillPath", "/companion/skill.md");
                 resp.put("companionUrls", urls);
-                resp.put("manifestSummary", "ShellMind v3.1.0 offscreen Android virtual display & MCP companion");
+                resp.put("manifestSummary", "ShellMind (Pocket Exoskeleton) v" + BuildConfig.VERSION_NAME + " offscreen Android virtual display & MCP companion");
                 resp.put("savedRecipeCount", recipeCount);
                 resp.put("deviceId", safeTrim(bridge.getDeviceId()));
                 resp.put("deviceName", safeTrim(bridge.getDeviceName()));
@@ -434,7 +434,7 @@ public class MobileCompanionServer {
         }
 
         if ("GET".equals(method) && "/companion/skill.md".equals(path)) {
-            String savedToken = safeTrim(bridge.getLubanToken());
+            String savedToken = safeTrim(bridge.getHubToken());
             if (!savedToken.isEmpty() && !isAuthorized(authToken)) {
                 writeJsonResponse(out, 401, errorJson("unauthorized"));
                 return;
@@ -472,7 +472,7 @@ public class MobileCompanionServer {
                             .put("tools/call"));
                     meta.put("serverInfo", new JSONObject()
                             .put("name", "ShellMind")
-                            .put("version", "3.1.0"));
+                            .put("version", BuildConfig.VERSION_NAME));
                 } catch (Throwable ignored) {}
                 writeJsonResponse(out, 200, meta);
                 return;
@@ -494,7 +494,7 @@ public class MobileCompanionServer {
             }
             String pairingCode = safeTrim(req.optString("pairingCode", ""));
             String savedCode = safeTrim(bridge.getPairCode());
-            String savedToken = safeTrim(bridge.getLubanToken());
+            String savedToken = safeTrim(bridge.getHubToken());
             boolean codeMatch = !savedCode.isEmpty() && !pairingCode.isEmpty()
                     && constantTimeEquals(savedCode, pairingCode);
             boolean bearerMatch = !savedToken.isEmpty() && !authToken.isEmpty()
@@ -507,14 +507,16 @@ public class MobileCompanionServer {
                 return;
             }
 
-            String lubanUrl = safeTrim(req.optString("lubanUrl", ""));
-            JSONArray lubanUrls = req.optJSONArray("lubanUrls");
+            String hubUrl = safeTrim(req.optString("hubUrl",
+                    req.optString("apiBase", req.optString("url", ""))));
+            JSONArray hubUrls = req.optJSONArray("hubUrls");
+            if (hubUrls == null) hubUrls = req.optJSONArray("candidateUrls");
             int lanPort = req.optInt("lanPort", -1);
-            String lubanToken = safeTrim(req.optString("lubanToken", req.optString("token", "")));
-            bridge.savePairingWithCandidates(lubanUrl, lubanUrls, lanPort, lubanToken, desktopName);
+            String hubToken = safeTrim(req.optString("hubToken", req.optString("token", "")));
+            bridge.savePairingWithCandidates(hubUrl, hubUrls, lanPort, hubToken, desktopName);
             SelfDiagnostics.log("COMPANION", "pair ok: desktop="
                     + (desktopName.isEmpty() ? "-" : desktopName)
-                    + " url=" + (lubanUrl.isEmpty() ? "-" : lubanUrl));
+                    + " url=" + (hubUrl.isEmpty() ? "-" : hubUrl));
             CommandCoordinator.notifyConfigUpdated();
 
             JSONObject resp = new JSONObject();
@@ -645,7 +647,7 @@ public class MobileCompanionServer {
                         .put("tools", new JSONObject().put("listChanged", false)));
                 result.put("serverInfo", new JSONObject()
                         .put("name", "ShellMind")
-                        .put("version", "3.1.0"));
+                        .put("version", BuildConfig.VERSION_NAME));
                 result.put("instructions",
                         "Isolated offscreen Android virtual display MCP server. "
                                 + "Pass natural app display names directly to mobile_search or mobile_open. "
@@ -886,7 +888,7 @@ public class MobileCompanionServer {
                 + "name: shellmind-mobile\n"
                 + "description: Operate the user's paired Android device in an isolated offscreen virtual display via ShellMind's universal MCP and companion HTTP endpoints.\n"
                 + "---\n\n"
-                + "# ShellMind Mobile Companion (v3.1.0)\n\n"
+                + "# ShellMind (Pocket Exoskeleton) Mobile Companion (v" + BuildConfig.VERSION_NAME + ")\n\n"
                 + "## Live Endpoints\n"
                 + "- Active HTTP Port: `" + activePort + "`\n"
                 + "- Streamable HTTP MCP: `" + primaryUrl + "/mcp`\n"
@@ -916,7 +918,7 @@ public class MobileCompanionServer {
     }
 
     private boolean isAuthorized(String bearer) {
-        String savedToken = safeTrim(bridge.getLubanToken());
+        String savedToken = safeTrim(bridge.getHubToken());
         if (savedToken.isEmpty()) return false;
         return !bearer.isEmpty() && constantTimeEquals(savedToken, bearer);
     }
@@ -926,6 +928,23 @@ public class MobileCompanionServer {
         return MessageDigest.isEqual(
                 a.getBytes(StandardCharsets.UTF_8),
                 b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static boolean shouldRespondToUdpDiscovery(String msg) {
+        if (msg == null) return false;
+        String trimmed = msg.trim();
+        if (trimmed.contains(DISCOVERY_MAGIC)
+                || trimmed.contains(DISCOVERY_FIND_HUB)
+                || trimmed.contains(DISCOVERY_SHELLMIND)) {
+            return true;
+        }
+        if (trimmed.startsWith("{")) {
+            try {
+                JSONObject j = new JSONObject(trimmed);
+                return "discover_hub".equals(j.optString("op", ""));
+            } catch (Throwable ignored) {}
+        }
+        return trimmed.contains("\"discover_hub\"");
     }
 
     private void startUdpDiscovery() {
@@ -941,13 +960,11 @@ public class MobileCompanionServer {
                         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                         ds.receive(pkt);
                         String msg = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8).trim();
-                        if (msg.contains(DISCOVERY_MAGIC)
-                                || msg.contains(DISCOVERY_FIND_HUB)
-                                || msg.contains(DISCOVERY_SHELLMIND)) {
+                        if (shouldRespondToUdpDiscovery(msg)) {
                             int port = getPort();
                             JSONObject reply = new JSONObject();
-                            reply.put("service", "shellmind-mobile");
-                            reply.put("version", "3.1.0");
+                            reply.put("service", "dsh-exoskeleton");
+                            reply.put("version", BuildConfig.VERSION_NAME);
                             reply.put("contractVersion", 2);
                             reply.put("port", port);
                             reply.put("mcpPath", "/mcp");
@@ -1179,35 +1196,35 @@ public class MobileCompanionServer {
 
         @Override
         public String getPairCode() {
-            return appCtx != null ? ConfigManager.getOrCreateLubanPairCode(appCtx) : "";
+            return appCtx != null ? ConfigManager.getOrCreateHubPairCode(appCtx) : "";
         }
 
         @Override
-        public String getLubanToken() {
-            return appCtx != null ? ConfigManager.getLubanToken(appCtx) : "";
+        public String getHubToken() {
+            return appCtx != null ? ConfigManager.getHubToken(appCtx) : "";
         }
 
         @Override
-        public void savePairing(String lubanUrl, String lubanToken, String desktopName) {
-            savePairingWithCandidates(lubanUrl, null, -1, lubanToken, desktopName);
+        public void savePairing(String hubUrl, String hubToken, String desktopName) {
+            savePairingWithCandidates(hubUrl, null, -1, hubToken, desktopName);
         }
 
         @Override
         public void savePairingWithCandidates(
-                String lubanUrl, JSONArray lubanUrls, int lanPort, String lubanToken, String desktopName) {
+                String hubUrl, JSONArray hubUrls, int lanPort, String hubToken, String desktopName) {
             if (appCtx == null) return;
             List<String> candidates = new ArrayList<>();
-            String cleanPrimary = (lubanUrl != null && !lubanUrl.trim().isEmpty())
-                    ? LubanRemoteClient.normalizeLubanBaseUrl(lubanUrl)
+            String cleanPrimary = (hubUrl != null && !hubUrl.trim().isEmpty())
+                    ? ExoRemoteClient.normalizeExoBaseUrl(hubUrl)
                     : "";
             if (!cleanPrimary.isEmpty()) {
                 candidates.add(cleanPrimary);
             }
-            if (lubanUrls != null) {
-                for (int i = 0; i < lubanUrls.length(); i++) {
-                    String raw = lubanUrls.optString(i, "").trim();
+            if (hubUrls != null) {
+                for (int i = 0; i < hubUrls.length(); i++) {
+                    String raw = hubUrls.optString(i, "").trim();
                     if (!raw.isEmpty()) {
-                        String norm = LubanRemoteClient.normalizeLubanBaseUrl(raw);
+                        String norm = ExoRemoteClient.normalizeExoBaseUrl(raw);
                         if (!norm.isEmpty()) candidates.add(norm);
                     }
                 }
@@ -1216,14 +1233,14 @@ public class MobileCompanionServer {
                 cleanPrimary = candidates.get(0);
             }
             if (!candidates.isEmpty()) {
-                LubanRemoteClient.mergeAndSaveCandidateUrls(appCtx, candidates);
+                ExoRemoteClient.mergeAndSaveCandidateUrls(appCtx, candidates);
             }
-            ConfigManager.saveLubanPairing(appCtx, cleanPrimary, lubanToken, null);
+            ConfigManager.saveExoPairing(appCtx, cleanPrimary, hubToken, null);
             if (desktopName != null && !desktopName.isEmpty()) {
-                ConfigManager.prefs(appCtx).edit().putString("luban_desktop_name", desktopName).apply();
+                ConfigManager.prefs(appCtx).edit().putString("hub_desktop_name", desktopName).apply();
             }
-            if (lubanToken != null && !lubanToken.isEmpty()) {
-                LubanRemoteClient.startOrEnsureMobileWorkerLoop(appCtx);
+            if (hubToken != null && !hubToken.isEmpty()) {
+                ExoRemoteClient.startOrEnsureMobileWorkerLoop(appCtx);
             }
         }
 

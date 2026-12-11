@@ -32,7 +32,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 无抢焦三态灵动悬浮交互中枢 (ShellMind v2.1)：
+ * 无抢焦三态灵动悬浮交互中枢 (ShellMind 随身外骨骼 v3.2.0)：
  * 1. L0 极简微悬浮球 (38dp × 38dp)：平时静置 2.5s 自动半隐贴边 (52% 透明度)，单击瞬间唤起底部灵动收音舱直接听你说话，双击 0.1s 撤回上步；
  * 2. L1 底部灵动语音收音舱：底部居中悬浮、9 柱实时动态声波、0 弹键盘流式出字并自动执行，同时完整保留 [⌨ 键盘] 文字输入切换；
  * 3. 目标高亮光环与扩散涟漪：仅在跨应用真实点击控件时绘制 750ms，绝不挂假光标。
@@ -53,7 +53,8 @@ public class OverlayHudManager {
     private static LinearLayout boxKeyboardRow;
     private static EditText etL1Input;
     private static TextView btnToggleKeyboard;
-    private static LinearLayout boxLubanQuestion;
+    private static TextView btnContinuousToggle;
+    private static LinearLayout boxExoQuestion;
     private static Button btnL1Listen;
     private static Button btnL1Undo;
     private static WindowManager.LayoutParams l1Params;
@@ -66,12 +67,31 @@ public class OverlayHudManager {
     private static volatile boolean showingL1 = false;
     private static volatile boolean keyboardModeActive = false;
     private static volatile boolean imeAutoVoiceArmed = false;
+    private static volatile int consecutiveSilentErrors = 0;
+    private static volatile boolean manualVoiceStop = false;
     private static int savedRestingY = -1;
     private static volatile String currentStatusBadge = "⚡ AI 助手待命";
     private static volatile String currentDetailText = "请直接说话，或点右上 [⌨ 键盘] 文字输入";
 
     public static boolean isShowingAny() {
         return showingL0 || showingL1;
+    }
+
+    public static boolean isShowingL1() {
+        return showingL1;
+    }
+
+    public static void resumeContinuousVoiceIfPodActive(Context ctx) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        MAIN.post(() -> {
+            if (!showingL1 || keyboardModeActive || !ConfigManager.isContinuousVoiceMode(app) || manualVoiceStop) {
+                return;
+            }
+            if (!UniversalVoiceEngine.isListening() && !CommandCoordinator.isAgentLoopRunning()) {
+                beginVoiceCaptureInPod(app);
+            }
+        });
     }
 
     public static void showCapsule(Context ctx) {
@@ -148,6 +168,7 @@ public class OverlayHudManager {
     private static void beginVoiceCaptureInPod(Context app) {
         if (!showingL1) return;
         imeAutoVoiceArmed = false;
+        manualVoiceStop = false;
         if (waveView != null) waveView.setActive(true);
         updateStatus(app, "🎙 正在准备收音…", "请直接开口说话…");
 
@@ -175,6 +196,7 @@ public class OverlayHudManager {
 
             @Override
             public void onFinalTranscript(String finalText, String engineBadge) {
+                consecutiveSilentErrors = 0;
                 if (waveView != null) waveView.setActive(false);
                 if (btnL1Listen != null) btnL1Listen.setText("🎙 继续说");
                 if (tvL1Transcript != null) {
@@ -187,6 +209,7 @@ public class OverlayHudManager {
 
             @Override
             public void onRawAudioReadyForOnePass(byte[] wavBytes, String engineBadge) {
+                consecutiveSilentErrors = 0;
                 if (waveView != null) waveView.setActive(false);
                 if (btnL1Listen != null) btnL1Listen.setText("🎙 继续说");
                 if (tvL1Transcript != null) {
@@ -214,6 +237,27 @@ public class OverlayHudManager {
             public void onVoiceError(String errorMsg) {
                 if (waveView != null) waveView.setActive(false);
                 if (btnL1Listen != null) btnL1Listen.setText("🎙 重说");
+                boolean isSilence = errorMsg != null && (errorMsg.contains("未检测到") || errorMsg.contains("未听清"));
+                if (isSilence && showingL1 && !keyboardModeActive && !manualVoiceStop
+                        && ConfigManager.isContinuousVoiceMode(app)) {
+                    consecutiveSilentErrors++;
+                    if (consecutiveSilentErrors < 2) {
+                        updateStatus(app, "🎙 连续对话待命…", "未听到说话，即将继续下一轮聆听（再静默1次自动停止）");
+                        MAIN.postDelayed(() -> {
+                            if (showingL1 && !keyboardModeActive && !manualVoiceStop
+                                    && ConfigManager.isContinuousVoiceMode(app)
+                                    && !UniversalVoiceEngine.isListening()
+                                    && !CommandCoordinator.isAgentLoopRunning()) {
+                                beginVoiceCaptureInPod(app);
+                            }
+                        }, 350L);
+                        return;
+                    }
+                    consecutiveSilentErrors = 0;
+                    updateStatus(app, "🔇 连续语音已静默收起", "连续 2 次未检测到说话，点击声波可随时重启");
+                    return;
+                }
+                consecutiveSilentErrors = 0;
                 updateStatus(app, "🎙 待命", errorMsg);
             }
         });
@@ -499,17 +543,41 @@ public class OverlayHudManager {
         });
         l1Root.addView(tvL1Transcript);
 
-        // 桌面端鲁班 question.opened 决策卡槽位
-        boxLubanQuestion = new LinearLayout(app);
-        boxLubanQuestion.setOrientation(LinearLayout.VERTICAL);
-        boxLubanQuestion.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 6));
+        // 桌面端外骨骼 question.opened 决策卡槽位
+        boxExoQuestion = new LinearLayout(app);
+        boxExoQuestion.setOrientation(LinearLayout.VERTICAL);
+        boxExoQuestion.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 6));
         GradientDrawable qBg = new GradientDrawable();
         qBg.setColor(Color.parseColor("#181D2B"));
         qBg.setStroke(1, Color.parseColor("#F59E0B"));
         qBg.setCornerRadius(dp(app, 12));
-        boxLubanQuestion.setBackground(qBg);
-        boxLubanQuestion.setVisibility(View.GONE);
-        l1Root.addView(boxLubanQuestion);
+        boxExoQuestion.setBackground(qBg);
+        boxExoQuestion.setVisibility(View.GONE);
+        l1Root.addView(boxExoQuestion);
+
+        // 连续语音对话开关条
+        btnContinuousToggle = new TextView(app);
+        refreshContinuousChipStyle(app);
+        btnContinuousToggle.setTextSize(11.5f);
+        btnContinuousToggle.setTypeface(null, Typeface.BOLD);
+        btnContinuousToggle.setPadding(dp(app, 10), dp(app, 5), dp(app, 10), dp(app, 5));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, 0, 0, dp(app, 7));
+        btnContinuousToggle.setLayoutParams(clp);
+        btnContinuousToggle.setOnClickListener(v -> {
+            boolean next = !ConfigManager.isContinuousVoiceMode(app);
+            ConfigManager.setContinuousVoiceMode(app, next);
+            consecutiveSilentErrors = 0;
+            manualVoiceStop = !next;
+            if (!next) {
+                CommandCoordinator.cancelPendingContinuousVoiceTurn();
+            }
+            refreshContinuousChipStyle(app);
+            updateStatus(app, next ? "🗣 已开启连续语音对话" : "🔇 已关闭连续语音对话",
+                    next ? "播报回复后将自动等待 350ms 进入下一轮聆听" : "已切回单轮按键说话模式");
+        });
+        l1Root.addView(btnContinuousToggle);
 
         // 可选保留的文字输入栏（默认在纯语音直听态隐藏，点 [⌨键盘] 丝滑展开）
         boxKeyboardRow = new LinearLayout(app);
@@ -610,6 +678,9 @@ public class OverlayHudManager {
         });
 
         btnStop.setOnClickListener(v -> {
+            manualVoiceStop = true;
+            consecutiveSilentErrors = 0;
+            CommandCoordinator.cancelPendingContinuousVoiceTurn();
             UniversalVoiceEngine.stopListening(app);
             if (waveView != null) waveView.setActive(false);
             switchKeyboardMode(app, false);
@@ -751,6 +822,9 @@ public class OverlayHudManager {
     }
 
     private static void hideL1Internal() {
+        manualVoiceStop = true;
+        consecutiveSilentErrors = 0;
+        CommandCoordinator.cancelPendingContinuousVoiceTurn();
         if (waveView != null) {
             waveView.setActive(false);
         }
@@ -766,12 +840,25 @@ public class OverlayHudManager {
         boxKeyboardRow = null;
         etL1Input = null;
         btnToggleKeyboard = null;
-        boxLubanQuestion = null;
+        btnContinuousToggle = null;
+        boxExoQuestion = null;
         btnL1Listen = null;
         btnL1Undo = null;
     }
 
-    public static void renderLubanQuestion(Context ctx, JSONObject questionObj) {
+    private static void refreshContinuousChipStyle(Context app) {
+        if (btnContinuousToggle == null || app == null) return;
+        boolean on = ConfigManager.isContinuousVoiceMode(app);
+        btnContinuousToggle.setText(on ? "🗣 连续语音对话：已开启（点击关闭）" : "🗣 连续语音对话：已关闭（点击开启）");
+        btnContinuousToggle.setTextColor(Color.parseColor(on ? "#4ADE80" : "#94A3B8"));
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(on ? "#132A20" : "#151926"));
+        gd.setStroke(1, Color.parseColor(on ? "#22C55E" : "#2E3446"));
+        gd.setCornerRadius(dp(app, 10));
+        btnContinuousToggle.setBackground(gd);
+    }
+
+    public static void renderExoQuestion(Context ctx, JSONObject questionObj) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
         MAIN.post(() -> {
@@ -781,30 +868,30 @@ public class OverlayHudManager {
                 ensureL1PodMounted(app);
                 refreshViews(app);
             }
-            if (boxLubanQuestion == null) return;
-            boxLubanQuestion.removeAllViews();
+            if (boxExoQuestion == null) return;
+            boxExoQuestion.removeAllViews();
             if (questionObj == null) {
-                boxLubanQuestion.setVisibility(View.GONE);
+                boxExoQuestion.setVisibility(View.GONE);
                 return;
             }
             String qid = questionObj.optString("questionId", questionObj.optString("id", ""));
-            String prompt = questionObj.optString("question", questionObj.optString("title", "桌面鲁班请求拍板"));
+            String prompt = questionObj.optString("question", questionObj.optString("title", "桌面外骨骼请求拍板"));
             JSONArray opts = questionObj.optJSONArray("options");
             if (qid.isEmpty() || opts == null || opts.length() == 0) {
-                boxLubanQuestion.setVisibility(View.GONE);
+                boxExoQuestion.setVisibility(View.GONE);
                 return;
             }
 
             ThemeManager theme = ThemeManager.load(app);
-            boxLubanQuestion.setVisibility(View.VISIBLE);
+            boxExoQuestion.setVisibility(View.VISIBLE);
 
             TextView tvQ = new TextView(app);
-            tvQ.setText("🖥 桌面鲁班待拍板：" + prompt);
+            tvQ.setText("🖥 桌面外骨骼待拍板：" + prompt);
             tvQ.setTextColor(Color.parseColor("#FBBF24"));
             tvQ.setTextSize(12f);
             tvQ.setTypeface(null, Typeface.BOLD);
             tvQ.setPadding(0, 0, 0, dp(app, 5));
-            boxLubanQuestion.addView(tvQ);
+            boxExoQuestion.addView(tvQ);
 
             for (int i = 0; i < opts.length(); i++) {
                 final int oneBased = i + 1;
@@ -822,14 +909,14 @@ public class OverlayHudManager {
                     b.setEnabled(false);
                     b.setText("⏳ 正在回传拍板...");
                     new Thread(() -> {
-                        String res = LubanRemoteClient.decideQuestion(app, qid, oneBased);
+                        String res = ExoRemoteClient.decideQuestion(app, qid, oneBased);
                         updateStatus(app, "🖥 已拍板 #" + oneBased, res);
                         MAIN.post(() -> {
-                            if (boxLubanQuestion != null) boxLubanQuestion.setVisibility(View.GONE);
+                            if (boxExoQuestion != null) boxExoQuestion.setVisibility(View.GONE);
                         });
                     }).start();
                 });
-                boxLubanQuestion.addView(b);
+                boxExoQuestion.addView(b);
             }
         });
     }
@@ -910,6 +997,7 @@ public class OverlayHudManager {
             if (btnL1Undo != null) {
                 btnL1Undo.setAlpha(undoable ? 1.0f : 0.45f);
             }
+            refreshContinuousChipStyle(app);
         }
     }
 

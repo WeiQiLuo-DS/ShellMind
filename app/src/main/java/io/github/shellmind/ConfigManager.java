@@ -10,10 +10,10 @@ import java.security.SecureRandom;
 import java.util.Iterator;
 
 /**
- * 鲁班移动工作台 (ShellMind v2.0) 全局模块化配置中心：
+ * ShellMind（随身外骨骼 v3.2）全局模块化配置中心：
  * 1. 12 个零耦合独立零件开关（随时可关停任一零件而不影响其他链路）
  * 2. 3 套一键预设档位（默认：静默无感档 —— L0 微胶囊 + 禁 TTS 播报 + 分段微震）
- * 3. 7 维用户自定义配置 + AI update_config 热补丁 + 脱敏 JSON 导入导出（强制剥离 api_key 与 luban_token）
+ * 3. 多维用户自定义配置 + AI update_config 热补丁 + 脱敏 JSON 导入导出（强制剥离 api_key 与 hub_token）
  */
 public class ConfigManager {
 
@@ -31,7 +31,7 @@ public class ConfigManager {
             {"parallel-runner", "分步协同与剪贴板安全写入", "按步骤控制界面操作与安全填写文字"},
             {"notif-responder", "通知读取与锁屏快捷回复", "自动记下取件码并支持在通知里直接回复消息"},
             {"dual-memory", "临时备忘与长期偏好记忆", "自动清理临时待办，分开记录个人长期偏好"},
-            {"luban-remote", "桌面鲁班远程联动", "连接电脑端 DSH 鲁班工作台，支持免手机 API 协同与远程拍板（自动发现动态端口）"},
+            {"exo-remote", "桌面外骨骼远程联动", "连接电脑端 DSH 外骨骼工作台，支持免手机 API 协同与远程拍板（自动发现动态端口）"},
             {"dropin-skills", "动态配置与脱敏导入导出", "支持随时修改设置/外观，并在导入导出时自动剥离密钥"}
     };
 
@@ -75,7 +75,7 @@ public class ConfigManager {
                     .putString("tts_mode", TTS_OFF)
                     .putBoolean("haptic_enabled", true)
                     .putBoolean("target_halo_enabled", true)
-                    .putBoolean("luban_auto_poll", true);
+                    .putBoolean("exo_auto_poll", true);
         } else {
             ed.putString("active_profile", PROFILE_SILENT)
                     .putString("hud_default_level", "L0")
@@ -92,6 +92,16 @@ public class ConfigManager {
 
     public static void setTtsMode(Context ctx, String mode) {
         prefs(ctx).edit().putString("tts_mode", mode).apply();
+    }
+
+    public static boolean isContinuousVoiceMode(Context ctx) {
+        if (ctx == null) return false;
+        return prefs(ctx).getBoolean("continuous_voice_mode", false);
+    }
+
+    public static void setContinuousVoiceMode(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putBoolean("continuous_voice_mode", enabled).apply();
     }
 
     public static boolean isHapticEnabled(Context ctx) {
@@ -114,67 +124,67 @@ public class ConfigManager {
         return prefs(ctx).getString("thinking_policy", "AUTO");
     }
 
-    static String normalizeLubanRouteMode(String mode) {
+    static String normalizeExoRouteMode(String mode) {
         if (mode == null) return "auto";
         String m = mode.trim().toLowerCase(java.util.Locale.ROOT);
-        if ("prefer_luban".equals(m) || "desktop_first".equals(m)) return "prefer_luban";
+        if ("prefer_exo".equals(m) || "desktop_first".equals(m)) return "prefer_exo";
         if ("local_only".equals(m)) return "local_only";
         return "auto";
     }
 
-    public static String getLubanRouteMode(Context ctx) {
+    public static String getExoRouteMode(Context ctx) {
         if (ctx == null) return "auto";
-        return normalizeLubanRouteMode(prefs(ctx).getString("luban_route_mode", "auto"));
+        return normalizeExoRouteMode(prefs(ctx).getString("exo_route_mode", "auto"));
     }
 
-    public static void setLubanRouteMode(Context ctx, String mode) {
+    public static void setExoRouteMode(Context ctx, String mode) {
         if (ctx == null) return;
-        prefs(ctx).edit().putString("luban_route_mode", normalizeLubanRouteMode(mode)).apply();
+        prefs(ctx).edit().putString("exo_route_mode", normalizeExoRouteMode(mode)).apply();
     }
 
-    static String normalizeLubanPreferredTier(String tier) {
+    static String normalizeExoPreferredTier(String tier) {
         if (tier == null) return "auto";
         String t = tier.trim().toLowerCase(java.util.Locale.ROOT);
         if ("l1_web".equals(t) || "errand_no_qa".equals(t) || "l3_main".equals(t)) return t;
         return "auto";
     }
 
-    public static String getLubanPreferredTier(Context ctx) {
+    public static String getExoPreferredTier(Context ctx) {
         if (ctx == null) return "auto";
         SharedPreferences sp = prefs(ctx);
-        String raw = sp.contains("luban_preferred_tier")
-                ? sp.getString("luban_preferred_tier", "auto")
-                : sp.getString("luban_tier", "auto");
-        return normalizeLubanPreferredTier(raw);
+        String raw = sp.contains("exo_preferred_tier")
+                ? sp.getString("exo_preferred_tier", "auto")
+                : sp.getString("exo_tier", "auto");
+        return normalizeExoPreferredTier(raw);
     }
 
-    public static void setLubanPreferredTier(Context ctx, String tier) {
+    public static void setExoPreferredTier(Context ctx, String tier) {
         if (ctx == null) return;
-        String clean = normalizeLubanPreferredTier(tier);
+        String clean = normalizeExoPreferredTier(tier);
         prefs(ctx).edit()
-                .putString("luban_preferred_tier", clean)
-                .putString("luban_tier", clean)
+                .putString("exo_preferred_tier", clean)
+                .putString("exo_tier", clean)
                 .apply();
     }
 
-    public static String getLubanTier(Context ctx) {
-        return getLubanPreferredTier(ctx);
+    public static String getExoTier(Context ctx) {
+        return getExoPreferredTier(ctx);
     }
 
-    static String normalizeLubanContextMode(String mode) {
+    static String normalizeExoContextMode(String mode) {
         if (mode == null) return "life";
         String m = mode.trim().toLowerCase(java.util.Locale.ROOT);
         return "engineering".equals(m) ? "engineering" : "life";
     }
 
-    public static String getLubanContextMode(Context ctx) {
+    public static String getExoContextMode(Context ctx) {
         if (ctx == null) return "life";
-        return normalizeLubanContextMode(prefs(ctx).getString("luban_context_mode", "life"));
+        return normalizeExoContextMode(prefs(ctx).getString("exo_context_mode", "life"));
     }
 
-    public static void setLubanContextMode(Context ctx, String mode) {
+    public static void setExoContextMode(Context ctx, String mode) {
         if (ctx == null) return;
-        prefs(ctx).edit().putString("luban_context_mode", normalizeLubanContextMode(mode)).apply();
+        prefs(ctx).edit().putString("exo_context_mode", normalizeExoContextMode(mode)).apply();
     }
 
     public static String getApiProtocol(Context ctx) {
@@ -196,36 +206,45 @@ public class ConfigManager {
         return false;
     }
 
-    public static String getLubanUrl(Context ctx) {
+    public static String getHubUrl(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString("luban_url", "").trim();
+        return prefs(ctx).getString("hub_url", "").trim();
     }
 
-    public static String getLubanToken(Context ctx) {
+    public static String getHubToken(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString("luban_token", "").trim();
+        return prefs(ctx).getString("hub_token", "").trim();
     }
 
-    public static String getLubanWorkspace(Context ctx) {
+    public static String getHubWorkspace(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString("luban_workspace", "").trim();
+        return prefs(ctx).getString("hub_workspace", "").trim();
     }
 
-    public static void saveLubanPairing(Context ctx, String url, String token, String workspace) {
+    public static boolean isExoPaired(Context ctx) {
+        return ctx != null && isPartEnabled(ctx, "exo-remote") && !getHubToken(ctx).isEmpty();
+    }
+
+    public static boolean hasUsableHubConfig(Context ctx) {
+        if (ctx == null || !isPartEnabled(ctx, "exo-remote")) return false;
+        return !getHubToken(ctx).isEmpty() || !getHubUrl(ctx).isEmpty() || MobileCompanionServer.isRunning();
+    }
+
+    public static void saveExoPairing(Context ctx, String url, String token, String workspace) {
         if (ctx == null) return;
         SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (url != null && !url.trim().isEmpty()) ed.putString("luban_url", url.trim());
-        if (token != null) ed.putString("luban_token", token.trim());
-        if (workspace != null) ed.putString("luban_workspace", workspace.trim());
+        if (url != null && !url.trim().isEmpty()) ed.putString("hub_url", url.trim());
+        if (token != null) ed.putString("hub_token", token.trim());
+        if (workspace != null) ed.putString("hub_workspace", workspace.trim());
         ed.apply();
     }
 
-    public static String getLubanCandidates(Context ctx) {
+    public static String getHubCandidates(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString("luban_candidates", "").trim();
+        return prefs(ctx).getString("hub_candidates", "").trim();
     }
 
-    static String describeLubanUrlLabel(String rawUrl, boolean hasDiscoveryHints) {
+    static String describeHubUrlLabel(String rawUrl, boolean hasDiscoveryHints) {
         String clean = rawUrl != null ? rawUrl.trim() : "";
         if (clean.isEmpty()) {
             return hasDiscoveryHints ? "桌面端（自动协商动态端口）" : "尚未配对桌面端";
@@ -245,23 +264,23 @@ public class ConfigManager {
                 : "📡 手机伴侣服务（启动中）";
     }
 
-    public static void saveLubanCandidates(Context ctx, String csvUrls) {
-        prefs(ctx).edit().putString("luban_candidates", csvUrls != null ? csvUrls.trim() : "").apply();
+    public static void saveHubCandidates(Context ctx, String csvUrls) {
+        prefs(ctx).edit().putString("hub_candidates", csvUrls != null ? csvUrls.trim() : "").apply();
     }
 
-    public static synchronized String getOrCreateLubanPairCode(Context ctx) {
+    public static synchronized String getOrCreateHubPairCode(Context ctx) {
         if (ctx == null) return "000000";
-        String cur = prefs(ctx).getString("luban_pair_code", "").trim();
+        String cur = prefs(ctx).getString("hub_pair_code", "").trim();
         if (cur.matches("^[1-9]\\d{5}$")) {
             return cur;
         }
-        return regenerateLubanPairCode(ctx);
+        return regenerateHubPairCode(ctx);
     }
 
-    public static synchronized String regenerateLubanPairCode(Context ctx) {
+    public static synchronized String regenerateHubPairCode(Context ctx) {
         if (ctx == null) return "000000";
         String code = String.valueOf(100000 + PAIR_RNG.nextInt(900000));
-        prefs(ctx).edit().putString("luban_pair_code", code).apply();
+        prefs(ctx).edit().putString("hub_pair_code", code).apply();
         return code;
     }
 
@@ -272,29 +291,32 @@ public class ConfigManager {
         }
         SharedPreferences.Editor ed = prefs(ctx).edit();
         if (patch.has("tts_mode")) ed.putString("tts_mode", patch.optString("tts_mode", TTS_OFF).toUpperCase());
+        if (patch.has("continuous_voice_mode")) {
+            ed.putBoolean("continuous_voice_mode", patch.optBoolean("continuous_voice_mode", false));
+        }
         if (patch.has("haptic_enabled")) ed.putBoolean("haptic_enabled", patch.optBoolean("haptic_enabled", true));
         if (patch.has("target_halo_enabled")) ed.putBoolean("target_halo_enabled", patch.optBoolean("target_halo_enabled", true));
         if (patch.has("hud_default_level")) ed.putString("hud_default_level", patch.optString("hud_default_level", "L0").toUpperCase());
         if (patch.has("hud_alpha")) ed.putFloat("hud_alpha", (float) patch.optDouble("hud_alpha", 0.92));
         if (patch.has("thinking_policy")) ed.putString("thinking_policy", patch.optString("thinking_policy", "AUTO").toUpperCase());
-        if (patch.has("luban_route_mode")) {
-            ed.putString("luban_route_mode", normalizeLubanRouteMode(patch.optString("luban_route_mode", "auto")));
+        if (patch.has("exo_route_mode")) {
+            ed.putString("exo_route_mode", normalizeExoRouteMode(patch.optString("exo_route_mode", "auto")));
         }
-        if (patch.has("luban_preferred_tier") || patch.has("luban_tier")) {
-            String rawTier = patch.has("luban_preferred_tier")
-                    ? patch.optString("luban_preferred_tier", "auto")
-                    : patch.optString("luban_tier", "auto");
-            String cleanTier = normalizeLubanPreferredTier(rawTier);
-            ed.putString("luban_preferred_tier", cleanTier);
-            ed.putString("luban_tier", cleanTier);
+        if (patch.has("exo_preferred_tier") || patch.has("exo_tier")) {
+            String rawTier = patch.has("exo_preferred_tier")
+                    ? patch.optString("exo_preferred_tier", "auto")
+                    : patch.optString("exo_tier", "auto");
+            String cleanTier = normalizeExoPreferredTier(rawTier);
+            ed.putString("exo_preferred_tier", cleanTier);
+            ed.putString("exo_tier", cleanTier);
         }
-        if (patch.has("luban_context_mode")) {
-            ed.putString("luban_context_mode", normalizeLubanContextMode(patch.optString("luban_context_mode", "life")));
+        if (patch.has("exo_context_mode")) {
+            ed.putString("exo_context_mode", normalizeExoContextMode(patch.optString("exo_context_mode", "life")));
         }
         if (patch.has("api_protocol")) ed.putString("api_protocol", patch.optString("api_protocol", "AUTO").toUpperCase());
         if (patch.has("privacy_blacklist")) ed.putString("privacy_blacklist", patch.optString("privacy_blacklist"));
-        if (patch.has("luban_url")) ed.putString("luban_url", patch.optString("luban_url"));
-        if (patch.has("luban_workspace")) ed.putString("luban_workspace", patch.optString("luban_workspace"));
+        if (patch.has("hub_url")) ed.putString("hub_url", patch.optString("hub_url"));
+        if (patch.has("hub_workspace")) ed.putString("hub_workspace", patch.optString("hub_workspace"));
 
         JSONObject partsObj = patch.optJSONObject("parts");
         if (partsObj != null) {
@@ -309,7 +331,7 @@ public class ConfigManager {
     }
 
     /**
-     * 导出脱敏配置（严禁导出 api_key 与 luban_token 等凭证）
+     * 导出脱敏配置（严禁导出 api_key 与 hub_token 等凭证）
      */
     public static JSONObject exportSanitizedJson(Context ctx) {
         SharedPreferences sp = prefs(ctx);
@@ -318,20 +340,21 @@ public class ConfigManager {
             out.put("schema", "shellmind-config-v2");
             out.put("active_profile", getProfile(ctx));
             out.put("tts_mode", getTtsMode(ctx));
+            out.put("continuous_voice_mode", isContinuousVoiceMode(ctx));
             out.put("haptic_enabled", isHapticEnabled(ctx));
             out.put("target_halo_enabled", isTargetHaloEnabled(ctx));
             out.put("hud_default_level", getHudDefaultLevel(ctx));
             out.put("hud_alpha", Math.round(getHudAlpha(ctx) * 100.0) / 100.0);
             out.put("thinking_policy", getThinkingPolicy(ctx));
-            out.put("luban_route_mode", getLubanRouteMode(ctx));
-            out.put("luban_preferred_tier", getLubanPreferredTier(ctx));
-            out.put("luban_tier", getLubanPreferredTier(ctx));
-            out.put("luban_context_mode", getLubanContextMode(ctx));
+            out.put("exo_route_mode", getExoRouteMode(ctx));
+            out.put("exo_preferred_tier", getExoPreferredTier(ctx));
+            out.put("exo_tier", getExoPreferredTier(ctx));
+            out.put("exo_context_mode", getExoContextMode(ctx));
             out.put("api_protocol", getApiProtocol(ctx));
             out.put("base_url", sp.getString("base_url", "https://generativelanguage.googleapis.com/v1beta"));
             out.put("privacy_blacklist", getPrivacyBlacklist(ctx));
-            out.put("luban_url", getLubanUrl(ctx));
-            out.put("luban_workspace", getLubanWorkspace(ctx));
+            out.put("hub_url", getHubUrl(ctx));
+            out.put("hub_workspace", getHubWorkspace(ctx));
             out.put("theme", ThemeManager.load(ctx).toJson());
 
             JSONObject parts = new JSONObject();
@@ -339,7 +362,7 @@ public class ConfigManager {
                 parts.put(p[0], isPartEnabled(ctx, p[0]));
             }
             out.put("parts", parts);
-            out.put("redacted_secrets", new JSONArray().put("api_key").put("luban_token"));
+            out.put("redacted_secrets", new JSONArray().put("api_key").put("hub_token"));
         } catch (Exception ignored) {}
         return out;
     }

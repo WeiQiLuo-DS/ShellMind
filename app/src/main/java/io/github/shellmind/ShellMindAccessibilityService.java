@@ -17,7 +17,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -26,7 +29,7 @@ import java.util.concurrent.TimeUnit;
  * 1. 平时保持关闭（0 驻留），仅在 PrivilegeSeedManager.withAccessibilityPulse 期间瞬时挂载；
  * 2. 10ms 抽取精简语义控件树（坐标/文本/ID/可点击态），并识别收银台/密码键盘触发物理工具收束；
  * 3. 支持节点点击、文本注入、剪贴板粘贴、手势点击/滑动（联动 OverlayHudManager 目标光环）；
- * 4. 监听物理「音量下键」作为自动化执行期硬件急停断路器，并支持 L3 原厂助手字幕捕获。
+ * 4. 监听物理「音量下键」作为自动化执行期硬件急停断路器，并支持 L3 原厂助手闭环监督与回复回读。
  */
 public class ShellMindAccessibilityService extends AccessibilityService {
 
@@ -35,6 +38,18 @@ public class ShellMindAccessibilityService extends AccessibilityService {
     private static volatile String lastForegroundPackage = "";
     private static volatile boolean lastScreenSensitive = false;
     private static volatile String latestAssistantSubtitle = "";
+
+    private static final Object ASSISTANT_SUPERVISION_LOCK = new Object();
+    private static volatile String supervisionTargetPackage = "";
+    private static volatile String supervisionSentQuery = "";
+    private static volatile String observedAssistantReply = "";
+    private static volatile String observedAssistantPackage = "";
+    private static volatile long assistantObservationSeq = 0L;
+
+    private static final String[] TRANSIENT_ASSISTANT_PROMPTS = {
+            "正在听", "请说话", "聆听中", "思考中", "正在思考", "点击说话", "按住说话",
+            "正在聆听", "长按说话"
+    };
 
     // Only true PIN/password/biometric payment modals block reading UI nodes
     private static final String[] PIN_ENTRY_KEYWORDS = {
@@ -157,6 +172,184 @@ public class ShellMindAccessibilityService extends AccessibilityService {
         latestAssistantSubtitle = "";
     }
 
+    public static void resetAssistantSupervision(String targetPackage, String sentQuery) {
+        synchronized (ASSISTANT_SUPERVISION_LOCK) {
+            supervisionTargetPackage = targetPackage != null ? targetPackage.trim() : "";
+            supervisionSentQuery = sentQuery != null ? sentQuery.trim() : "";
+            observedAssistantReply = "";
+            observedAssistantPackage = "";
+            assistantObservationSeq = 0L;
+            latestAssistantSubtitle = "";
+        }
+    }
+
+    public static long getAssistantObservationSeq() {
+        synchronized (ASSISTANT_SUPERVISION_LOCK) {
+            return assistantObservationSeq;
+        }
+    }
+
+    public static String getObservedAssistantReply() {
+        synchronized (ASSISTANT_SUPERVISION_LOCK) {
+            return observedAssistantReply;
+        }
+    }
+
+    public static String getObservedAssistantPackage() {
+        synchronized (ASSISTANT_SUPERVISION_LOCK) {
+            return observedAssistantPackage;
+        }
+    }
+
+    static boolean isTransientAssistantPrompt(String text) {
+        if (text == null) return true;
+        String clean = text.replaceAll("[\\s\\u00A0]+", " ").trim();
+        if (clean.length() < 2) return true;
+        String stripped = clean.replaceAll("[。.!！?？~…·•\\s]+$", "").trim();
+        if (stripped.length() < 2) return true;
+        for (String prompt : TRANSIENT_ASSISTANT_PROMPTS) {
+            if (stripped.equals(prompt)) {
+                return true;
+            }
+            if (stripped.length() <= 10 && stripped.contains(prompt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isEchoOfQuery(String candidate, String sentQuery) {
+        if (candidate == null || sentQuery == null) return false;
+        String normC = normalizeForEchoCheck(candidate);
+        String normQ = normalizeForEchoCheck(sentQuery);
+        if (normC.isEmpty() || normQ.isEmpty()) return false;
+        if (normC.equals(normQ)) return true;
+        if (normC.equals("你说" + normQ) || normC.equals("我" + normQ) || normC.equals("问" + normQ)) {
+            return true;
+        }
+        if (normC.length() <= normQ.length() + 6 && (normC.contains(normQ) || normQ.contains(normC))) {
+            int minLen = Math.min(normC.length(), normQ.length());
+            int maxLen = Math.max(normC.length(), normQ.length());
+            return maxLen > 0 && ((double) minLen / maxLen) >= 0.65d;
+        }
+        return false;
+    }
+
+    private static String normalizeForEchoCheck(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\u00A0\"'“”‘’「」『』:：,，。.!！?？~…]+", "")
+                .trim();
+    }
+
+    static String filterAssistantReplyTexts(List<String> rawCandidates, String sentQuery) {
+        if (rawCandidates == null || rawCandidates.isEmpty()) return "";
+        Set<String> kept = new LinkedHashSet<>();
+        for (String raw : rawCandidates) {
+            if (raw == null || raw.isEmpty()) continue;
+            for (String piece : raw.split("\\r?\\n")) {
+                String clean = piece.replaceAll("[\\s\\u00A0]+", " ").trim();
+                if (clean.length() < 2) continue;
+                if (clean.matches("^[\\p{Punct}\\s·•×✕…]+$")) continue;
+                if (isTransientAssistantPrompt(clean)) continue;
+                if (isEchoOfQuery(clean, sentQuery)) continue;
+                kept.add(clean);
+            }
+        }
+        if (kept.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String line : kept) {
+            if (sb.length() + line.length() + 1 > 1200) break;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    static String observeAssistantCandidates(String pkg, List<String> rawCandidates) {
+        if (rawCandidates == null || rawCandidates.isEmpty()) {
+            return getObservedAssistantReply();
+        }
+        synchronized (ASSISTANT_SUPERVISION_LOCK) {
+            String filtered = filterAssistantReplyTexts(rawCandidates, supervisionSentQuery);
+            if (!filtered.isEmpty() && !filtered.equals(observedAssistantReply)) {
+                observedAssistantReply = filtered;
+                observedAssistantPackage = pkg != null ? pkg : "";
+                latestAssistantSubtitle = filtered;
+                assistantObservationSeq++;
+            }
+            return observedAssistantReply;
+        }
+    }
+
+    private boolean isTrackedAssistantPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty() || "io.github.shellmind".equals(pkg)) {
+            return false;
+        }
+        String target = supervisionTargetPackage;
+        if (!target.isEmpty() && target.equals(pkg)) {
+            return true;
+        }
+        return StockAssistantScaffold.isKnownAssistantPackage(this, pkg);
+    }
+
+    private static void collectVisibleNodeTexts(AccessibilityNodeInfo node, List<String> out, int[] budget) {
+        if (node == null || budget[0] <= 0) return;
+        budget[0]--;
+        if (!node.isVisibleToUser()) return;
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) {
+            out.add(t.toString());
+        }
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.length() > 0) {
+            out.add(d.toString());
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            collectVisibleNodeTexts(node.getChild(i), out, budget);
+        }
+    }
+
+    public String sampleKnownAssistantWindowReply(String targetPkg) {
+        String cleanTarget = targetPkg != null ? targetPkg.trim() : "";
+        boolean matchedAny = false;
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root == null) continue;
+                    try { root.refresh(); } catch (Throwable ignored) {}
+                    String wPkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+                    if (wPkg.isEmpty() || "io.github.shellmind".equals(wPkg)) continue;
+                    boolean matchesTarget = (!cleanTarget.isEmpty() && cleanTarget.equals(wPkg))
+                            || isTrackedAssistantPackage(wPkg);
+                    if (!matchesTarget) continue;
+                    matchedAny = true;
+                    List<String> candidates = new ArrayList<>();
+                    collectVisibleNodeTexts(root, candidates, new int[]{400});
+                    observeAssistantCandidates(wPkg, candidates);
+                }
+            }
+            if (!matchedAny) {
+                AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+                if (activeRoot != null) {
+                    try { activeRoot.refresh(); } catch (Throwable ignored) {}
+                    String aPkg = activeRoot.getPackageName() != null ? activeRoot.getPackageName().toString() : "";
+                    if (!aPkg.isEmpty() && !"io.github.shellmind".equals(aPkg)
+                            && ((!cleanTarget.isEmpty() && cleanTarget.equals(aPkg)) || isTrackedAssistantPackage(aPkg))) {
+                        List<String> candidates = new ArrayList<>();
+                        collectVisibleNodeTexts(activeRoot, candidates, new int[]{400});
+                        observeAssistantCandidates(aPkg, candidates);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return getObservedAssistantReply();
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -174,19 +367,31 @@ public class ShellMindAccessibilityService extends AccessibilityService {
             if (!"io.github.shellmind".equals(pkg)) {
                 lastForegroundPackage = pkg;
             }
-            if (StockAssistantScaffold.isKnownAssistantPackage(this, pkg)) {
+            if (isTrackedAssistantPackage(pkg)) {
+                List<String> candidates = new ArrayList<>();
                 List<CharSequence> texts = event.getText();
-                if (texts != null && !texts.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
+                if (texts != null) {
                     for (CharSequence c : texts) {
                         if (c != null && c.length() > 0) {
-                            if (sb.length() > 0) sb.append(' ');
-                            sb.append(c);
+                            candidates.add(c.toString());
                         }
                     }
-                    if (sb.length() > 0) {
-                        latestAssistantSubtitle = sb.toString().trim();
+                }
+                CharSequence desc = event.getContentDescription();
+                if (desc != null && desc.length() > 0) {
+                    candidates.add(desc.toString());
+                }
+                AccessibilityNodeInfo source = null;
+                try {
+                    source = event.getSource();
+                    if (source != null) {
+                        collectVisibleNodeTexts(source, candidates, new int[]{120});
                     }
+                } catch (Throwable ignored) {}
+                if (candidates.isEmpty()) {
+                    sampleKnownAssistantWindowReply(pkg);
+                } else {
+                    observeAssistantCandidates(pkg, candidates);
                 }
             }
         }

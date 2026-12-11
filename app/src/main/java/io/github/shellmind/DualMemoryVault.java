@@ -19,7 +19,7 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * 鲁班双账本记忆体系 (Dual-Ledger Memory Vault)：
+ * ShellMind（随身外骨骼）双账本记忆体系 (Dual-Ledger Memory Vault)：
  * 1. 瞬态跑腿账本 PocketLedger (pocket_ledger.json)：专存快递取件码、临时房间号、一次性待办（active/done/expired + TTL），绝不污染长期记忆；
  * 2. 长期做梦知识库 (USER.md + journal.jsonl + Android 原生 SQLite FTS5 全文检索引擎)：
  *    - 会话首轮冻结 USER.md 快照（<= 2000 字符），保证 96%+ KV Cache 命中率；

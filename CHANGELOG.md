@@ -1,6 +1,27 @@
 # 更新日志 (CHANGELOG)
 
-本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.1.1` 的完整演进历程。
+本文件记录 **ShellMind（随身外骨骼）** 从 `v2.5.0` 到 `v3.2.0` 的完整演进历程。
+
+---
+
+## [v3.2.0] - 2026-12-11
+
+### 新增与全面统一
+- **品牌、协议与交互全链路统一至「ShellMind（随身外骨骼）」与「DSH 外骨骼工作台（`dsh-exoskeleton`）」**：
+  - 移动端客户端、唤醒接收器与所有交互标签页全面切换为 `ExoRemoteClient` / `ExoBridgeReceiver` / **`🖥 桌面外骨骼`**，协议发现标识统一为 `_dsh-exoskeleton._tcp.`、`DSH_EXOSKELETON_DISCOVER`、`DSH_EXOSKELETON_FIND_HUB`，配对字段全面对齐 `hubUrl` / `hubUrls` / `hubToken`。
+  - 统一 App UI、`/companion/manifest`、`/companion/skill.md`、`/mcp` `serverInfo.version`、`README.md`、`README_EN.md`、`docs/BEGINNER_GUIDE_ZH.md`、`AI_SETUP.md`、`DESIGN_BLUEPRINT.md`、CI 发布模板及离线演示页面，零历史旧名残留、零固定端口硬编码。
+- **主界面 `🎙` 语音直听 + `🗣 连续语音对话` + 0-API 语音直传桌面外骨骼**：
+  - `MainActivity` 输入栏左侧新增 `🎙` 语音直听按钮；`OverlayHudManager` 与快捷开关新增 **`🗣 连续语音对话`** 开关，TTS 播报结束后自动继续收音。
+  - `UniversalVoiceEngine` 支持在无本地付费 API Key 且优先桌面外骨骼路由时，直接录制 WAV 音频通过 `ExoRemoteClient` 0-API 直传 `dsh-exoskeleton` 处理。
+- **聊天 `🖼` 附图、视频链接 `2×2` 关键帧故事板与沙盘直传**：
+  - `MainActivity` 新增 `🖼` 附图按钮，支持聊天附图或直接将手机截图/相册图片送入桌面外骨骼原型沙盘。
+  - `ShareLinkResolver` 新增视频流探测、内嵌字幕抽取与 `MediaMetadataRetriever` **`2×2` 关键帧故事板**拼接，让图文与短视频分享链接都能在本地视觉或桌面外骨骼沙盘中一次看懂。
+- **后台副屏 0 节点自动截图视觉兜底 & 原厂助手闭环监督**：
+  - `BgVirtualDisplayManager` 在后台虚拟副屏返回 0 个无障碍节点时自动附带真实 JPEG 截图触发视觉兜底识别。
+  - `StockAssistantScaffold` 与 `ShellMindAccessibilityService` 补全跨品牌原厂语音助手单句原子指令编译与闭环回读监督，自动过滤回显与瞬态提示。
+- **纯手机 6 位码无线调试免电脑配对 (`WirelessAdbPairer` + `WirelessAdbPairReceiver`)**：
+  - 纯 Java 实现 Twisted Edwards Ed25519 SPAKE2 + TLS 1.3 Keying Material Exporter + HKDF-SHA256 AES-128-GCM 对齐 AOSP `adbd` 配对协议，支持 Android 11+ 通过 `_adb-tls-pairing._tcp.` mDNS 与通知栏 `RemoteInput` 免电脑输入 6 位配对码完成本机首次授信。
+  - 新增 `ShellMindV32Test` 覆盖 SPAKE2/HKDF 密码原语、线协议、`dsh-exoskeleton` 发现与 `/companion/pair`、`BgVirtualDisplayManager` 0 节点视觉兜底、回显过滤与 `ShellMindDoctor` 体检。
 
 ---
 
@@ -8,14 +29,13 @@
 
 ### 优化与修复
 - **消除固定端口硬编码假定与动态配对体验升级**：
-  - `ConfigManager.getLubanUrl` 首次安装默认留空，不再预设假固定地址；新增 `describeLubanUrlLabel` 与 `formatCompanionServiceBanner` 实时展示当前自动分配的伴侣端口与桌面端动态地址状态。
-  - `LubanRemoteClient` 与 `ShellMindDoctor` 优化未配对状态下的检测提示与空配置自适应发现 (`buildLubanBridgeSeam` / `formatLubanSeamTitle`)，新增 `ShellMindV31Test` 对应回归单测；`SelfDiagnostics` 动态读取 `BuildConfig.VERSION_NAME`。
+  - `ConfigManager` 首次安装默认留空桌面端地址，不再预设假固定地址；新增 `describeHubUrlLabel` 与 `formatCompanionServiceBanner` 实时展示当前自动分配的伴侣端口与桌面端动态地址状态。
+  - 远控客户端与 `ShellMindDoctor` 优化未配对状态下的检测提示与空配置自适应发现，新增 `ShellMindV31Test` 对应回归单测；`SelfDiagnostics` 动态读取 `BuildConfig.VERSION_NAME`。
 - **零门槛小白体检与授权直达按钮**：
   - `MainActivity`「🩺 体检与开关」页新增 4 颗权限直达按钮（`👉 去开启悬浮窗权限（侧边悬浮球）`、`👉 去允许麦克风权限（语音对话）`、`👉 去开启通知读取`、`👉 去打开开发者选项`），并在 `ShellMindDoctor` 中把硬编码命令行提示改为清晰的大白话操作提示。
 - **GitHub Pages 在线交互演示上线 & 全文零硬编码重构**：
   - 新增 `.github/workflows/pages.yml` 自动部署交互演示页至 GitHub Pages（`https://weiqiluo-hias.github.io/ShellMind/`）。
-  - 升级 `docs/demo/index.html` 至 `v3.1.1`：彻底移除所有硬编码端口，开屏随机生成手机/桌面动态端口，并新增 **「🎲 模拟换台电脑/手机（随机动态端口）」** 演示按钮。
-  - 彻底重写面向纯小白的 `docs/BEGINNER_GUIDE_ZH.md`、`README.md`、`README_EN.md`、`AI_SETUP.md` 与 `DESIGN_BLUEPRINT.md`，消除首屏开发黑话与固定端口假定。
+  - 升级 `docs/demo/index.html`：彻底移除所有硬编码端口，开屏随机生成手机/桌面动态端口，并新增 **「🎲 模拟换台电脑/手机（随机动态端口）」** 演示按钮。
 
 ---
 
@@ -27,17 +47,16 @@
   - 暴露 8 个扁平 Schema MCP 工具：`mobile_search`、`mobile_open`、`mobile_act`、`mobile_snapshot`、`mobile_recipe`、`mobile_handoff`、`mobile_catalog` 与 `mobile_close`；`tools/call` 自动从 JSON `text` 块中剥离原始 JPEG base64，并附加标准 MCP `image/jpeg` 图片内容块。
   - 新增 **`GET /companion/manifest`** 与 **`GET /companion/skill.md`**（输出 `shellmind-mobile` 动态 Skill 文档），并支持 `Authorization: Bearer <token>`、`X-Companion-Token: <token>` 与 `?token=<token>` 三通道鉴权。
 - **`📋 复制 AI 接入引导卡`：零硬编码跨客户端接入**：
-  - `MainActivity` 在「🖥 桌面鲁班」面板新增 **`📋 复制 AI 接入引导卡`**（`buildAiOnboardingCardText`）并实时显示 `MCP:` 与 `Skill:` 地址；任意兼容 MCP 的桌面 AI 读取 `/companion/skill.md` 后会先征得用户确认，再把 `/mcp` 与该说明挂载到自己的原生配置中，不绑定任何特定 IDE 目录。
+  - `MainActivity` 在「🖥 桌面外骨骼」面板新增 **`📋 复制 AI 接入引导卡`**（`buildAiOnboardingCardText`）并实时显示 `MCP:` 与 `Skill:` 地址；任意兼容 MCP 的桌面 AI 读取 `/companion/skill.md` 后会先征得用户确认，再把 `/mcp` 与该说明挂载到自己的原生配置中，不绑定任何特定外部目录。
 - **100% 零商业包名硬编码：本机应用名动态解析 + `AppRecipeVault` 有机沉淀 + `bg_catalog`**：
-  - 彻底删除 `BgVirtualDisplayManager` 中的硬编码商业应用别名表（`CHINESE_APP_ALIASES` / `resolveAliasCandidate`）；`resolvePackageOrAppName` 改为完全基于本机 `PackageManager` 已安装应用标签（含 `normalizeAppLabel` 归一化匹配）、`DeviceAssetCard` 与用户自己沉淀的 `AppRecipeVault` 配方动态解析。
+  - 彻底删除 `BgVirtualDisplayManager` 中的硬编码商业应用别名表；`resolvePackageOrAppName` 改为完全基于本机 `PackageManager` 已安装应用标签、`DeviceAssetCard` 与用户自己沉淀的 `AppRecipeVault` 配方动态解析。
   - `AppRecipeVault` 新增 `id` / `recipeId`、`displayName`、`aliases` 别名数组支持，并在 `bg_recipe` 中补齐 `delete` 动作；新增 `recentTouchedApps` 最近触达应用记忆（写入 `manifest.recentApps`）。
   - 新增按需目录查询 **`bg_catalog`**（MCP 工具名 `mobile_catalog`），按关键词检索已保存配方（`savedRecipes`）与本机可启动应用（`installedApps`），避免首轮上下文膨胀。
 - **`bg_snapshot` 默认返回 JPEG 截图**：
-  - `BgVirtualDisplayManager.shouldIncludeBgScreenshot` 默认返回 `true`（仅当显式传入 `screenshot=false` / `includeImage=false` / `includeScreenshot=false` / `include_image=false` 时才跳过图片），确保 MCP 客户端与桌面工作台无需隐藏参数即可拿到实时副屏图像。
-- **动态空闲端口兜底 + mDNS/UDP `:8954` 双向发现 + `lubanUrls` 多候选配对**：
-  - `MobileCompanionServer` 优先监听 `:8953`，被占用时自动回退系统分配空闲端口（`port 0`），并通过 `:8954` UDP（`DSH_LUBAN_DISCOVER` / `DSH_LUBAN_FIND_HUB` / `SHELLMIND_DISCOVER`）与 `_shellmind._tcp.` NSD/mDNS 广播真实端口与 `companionUrls`（`AndroidManifest.xml` 新增 `CHANGE_WIFI_MULTICAST_STATE` 权限）。
-  - `POST /companion/pair` 新增接收 `lubanUrls` 多候选地址数组与动态 `lanPort`（`savePairingWithCandidates`）；`LubanRemoteClient` 新增 `_dsh-luban._tcp.` mDNS 与 `:8954` UDP 桌面发现（`parseHubDiscoveryReply`、`bindDatagramSocketToPhysicalLan`、`mergeAndSaveCandidateUrls`），并保持自定义动态端口不被覆盖。
-  - 新增 `ShellMindV31Test` 全套纯 JVM 单测覆盖动态端口回退、三通道鉴权、MCP 生命周期与图文分离、动态 Skill/Manifest 零硬编码与零泄漏校验、`lubanUrls` 多路径配对与 `AppRecipeVault` 别名检索。
+  - `BgVirtualDisplayManager.shouldIncludeBgScreenshot` 默认返回 `true`（仅当显式传入 `screenshot=false` / `includeImage=false` / `includeScreenshot=false` / `include_image=false` 时才跳过图片），确保 MCP 客户端与桌面端无需隐藏参数即可拿到实时副屏图像。
+- **动态空闲端口兜底 + mDNS/UDP 双向发现 + 多候选地址配对**：
+  - `MobileCompanionServer` 优先监听默认伴侣端口并在被占用时自动回退系统分配空闲端口（`port 0`），并通过 UDP 发现广播与 `_shellmind._tcp.` NSD/mDNS 广播真实端口与 `companionUrls`（`AndroidManifest.xml` 新增 `CHANGE_WIFI_MULTICAST_STATE` 权限）。
+  - `POST /companion/pair` 支持多候选地址数组与动态 `lanPort`（`savePairingWithCandidates`）；支持 mDNS、UDP 桌面发现与物理局域网网卡绑定，保持自定义动态端口不被覆盖。
 
 ---
 
@@ -45,13 +64,13 @@
 
 ### 新增与优化
 - **桌面原型沙盘直传 (`POST /api/workbench-v2/remote/mobile/artifact`)**：
-  - `LubanRemoteClient.uploadMobileArtifact` 支持将后台虚拟副屏截图或相册附图附带 `label`/`ticketId`/`note`/`html` 直传桌面端原型沙盘，若当前桌面端地址 `IOException` 失联则自动重搜桌面端并重试一次。
-  - `BgVirtualDisplayManager`（`bg_snapshot` 支持 `upload_to_luban=true`）、`AiRouterClient` 与 `CommandCoordinator`（`luban_remote` 新增 `artifact_upload` 动作）全链路打通，在无活跃后台副屏且未传 `image_b64` 时返回明确错误提示。
+  - 支持将后台虚拟副屏截图或相册附图附带 `label`/`ticketId`/`note`/`html` 直传桌面端原型沙盘，若当前桌面端地址 `IOException` 失联则自动重搜桌面端并重试一次。
+  - `BgVirtualDisplayManager`、`AiRouterClient` 与 `CommandCoordinator` 全链路打通，在无活跃后台副屏且未传 `image_b64` 时返回明确错误提示。
 - **急单直通 / 草稿快捷按钮与 Worker 自动重发现**：
-  - `LubanRemoteClient` 新增 `isUrgentCommandText`（识别 `急单：`、`急单:`、`加急：`、`加急:` 或 `⚡` 前缀）并在 `buildContractV2CommandPayload` 自动注入 `"urgent": true`；后台 Worker 轮询连续遇到 `>= 2` 次网络或非 401 HTTP 异常时自动触发 `discoverDesktopLubanUrl`，无缝在局域网直连与 `127.0.0.1:8952` (`adb reverse`) 间切换。
-  - `MainActivity`「🖥 桌面鲁班」面板新增 **`⚡ 发急单`**、**`📝 记草稿`** 与 **`🖼 截屏送沙盘`** 快捷操作按钮。
-- **受 `DUMP` 权限保护的无界面伴侣唤醒器 (`LubanBridgeReceiver`)**：
-  - 新增 `LubanBridgeReceiver`（注册于 `AndroidManifest.xml`，`android:exported="true"` 且强制要求 `android:permission="android.permission.DUMP"`，仅限 `system(1000)` / `shell(2000)` / ADB 调用），仅接受空指令、`ensure_companion` 或 `probe_state`，纯后台拉起 `:8953` 伴侣网关与远控 Worker，不亮屏、不震动、不发声、不拉起任何 Activity。
+  - 新增 `isUrgentCommandText`（识别 `急单：`、`急单:`、`加急：`、`加急:` 或 `⚡` 前缀）并在 `buildContractV2CommandPayload` 自动注入 `"urgent": true`；后台 Worker 轮询连续遇到网络或非 401 HTTP 异常时自动重搜桌面端。
+  - `MainActivity`「🖥 桌面外骨骼」面板新增 **`⚡ 发急单`**、**`📝 记草稿`** 与 **`🖼 截屏送沙盘`** 快捷操作按钮。
+- **受 `DUMP` 权限保护的无界面伴侣唤醒器**：
+  - 新增受 `android.permission.DUMP` 保护的静态广播接收器（仅限 `system(1000)` / `shell(2000)` / ADB 调用），纯后台拉起伴侣网关与远控 Worker，不亮屏、不震动、不发声、不拉起任何 Activity。
 
 ---
 
@@ -66,12 +85,12 @@
   - 优先按 AOSP `PUBLIC` 标志梯队创建后台副屏，消除过早跌落 `PRIVATE` 导致部分应用黑屏或拒绝渲染的问题。
   - 补全 `normalizeActionStep` 动作参数规范化（兼容 `tap`/`click`/`click_xy` 与 `x`/`cx`、`y`/`cy`）、专属 `displayId` 无障碍手势与剪贴板粘贴兜底。
   - 在「🗂 功能清单 → 🧩 应用配方」上线可视化应用配方增删改查 UI。
-- **零防火墙无线伴侣网关 (`MobileCompanionServer :8953` & `:8954`) & 脱机自唤醒 (`SelfAdbReviver`)**：
-  - 支持手机端主动监听 `:8953` HTTP + `:8954` UDP + `_shellmind._tcp.` mDNS 广播与 **6 位随机配对码**，方便电脑端 `[dsh-luban](https://github.com/WeiQiLuo-HIAS/dsh-luban)` 主动反连并绕过入站防火墙。
+- **零防火墙无线伴侣网关 (`MobileCompanionServer`) & 脱机自唤醒 (`SelfAdbReviver`)**：
+  - 支持手机端主动监听动态端口 HTTP + UDP + `_shellmind._tcp.` mDNS 广播与 **6 位随机配对码**，方便电脑端 **[DSH 外骨骼工作台（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)** 主动反连并绕过入站防火墙。
   - `SelfAdbReviver` 支持 RSA-2048 + TLS 1.3 本地无线 ADB 握手按需自唤醒 `uid=2000` 权限共享服务。
-- **桌面鲁班 (`dsh-luban`) 四级算力联动、`🧠 升维交主脑` 与 `/dialogue` 角色直聊**：
-  - 支持手机零本地 API Key 切换算力路由（`auto` / `prefer_luban` / `local_only`）与四级档位（`自动分级` / `L1 免费草稿` / `L2 外勤快查` / `L3 主脑精思`）。
-  - 对话气泡内置 **`🧠 升维交主脑`** 按钮，工作台面板内置 **`/dialogue`** 多角色直聊（`@coordinator` / `@worker.errand` / `@qa.blackbox`）。
+- **DSH 外骨骼工作台四级算力联动、`🧠 升维交主脑` 与 `/dialogue` 角色直聊**：
+  - 支持手机零本地 API Key 切换算力路由（`auto` / `prefer_exo` / `local_only`）与四级档位（`自动分级` / `L1 免费草稿` / `L2 外勤快查` / `L3 主脑精思`）。
+  - 对话气泡内置 **`🧠 升维交主脑`** 按钮，桌面外骨骼面板内置 **`/dialogue`** 多角色直聊（`@coordinator` / `@worker.errand` / `@qa.blackbox`）。
 - **文档、交互演示与单测体系升级**：
   - 新增英文文档 [`README_EN.md`](./README_EN.md)、独立离线可交互演示 [`docs/demo/index.html`](./docs/demo/index.html) 与 `ShellMindCoreTest` 全套核心单测。
 
@@ -79,15 +98,15 @@
 
 ## [v2.9.0]
 
-- 新增 `SelfAdbReviver` Android 标准 524 字节小端序 `RSAPublicKey` 编码与 SHA-1 DigestInfo PKCS#1 签名，新增 `autoEnsureShizukuHub` 双栈唤醒（兼容经典 `127.0.0.1:5555` 与无线调试 `A_STLS` TLS 1.3）。
-- 新增 `MobileCompanionServer`（`:8953` HTTP / `:8954` UDP / mDNS）反向免防火墙伴侣通道与 6 位随机配对码（`/companion/ping`、`/companion/pair`、`/companion/exec`、`/companion/outbox`、`/companion/inbox`）。
-- 防检测隐身模式开启时同步静默停掉 `:8953` 伴侣端口与后台副屏。
+- 新增 `SelfAdbReviver` Android 标准 524 字节小端序 `RSAPublicKey` 编码与 SHA-1 DigestInfo PKCS#1 签名，新增 `autoEnsureShizukuHub` 双栈唤醒（兼容经典本地端口与无线调试 `A_STLS` TLS 1.3）。
+- 新增 `MobileCompanionServer`（动态 HTTP / UDP / mDNS）反向免防火墙伴侣通道与 6 位随机配对码（`/companion/ping`、`/companion/pair`、`/companion/exec`、`/companion/outbox`、`/companion/inbox`）。
+- 防检测隐身模式开启时同步静默停掉伴侣端口与后台副屏。
 
 ---
 
 ## [v2.8.2]
 
-- `LubanRemoteClient` 新增纯 Java IPv4 CIDR 匹配（`ipv4InCidr`）与 `ConnectivityManager` 非 VPN 物理局域网绑定（`openLanAwareConnection`），解决手机开全局 TUN VPN 时无法直连同 Wi-Fi 桌面端的问题。
+- 远控客户端新增纯 Java IPv4 CIDR 匹配（`ipv4InCidr`）与 `ConnectivityManager` 非 VPN 物理局域网绑定（`openLanAwareConnection`），解决手机开全局 TUN VPN 时无法直连同 Wi-Fi 桌面端的问题。
 - 新增 `sendRoleDialogue` / `fetchRoleDialogue`（`POST/GET /dialogue`）支持按 `target` 与 `ticketId` 角色直聊。
 - `ShellUserService` 新增 `getContextInitStatus()` 预热诊断状态输出。
 
@@ -112,7 +131,7 @@
 
 ## [v2.7.0]
 
-- 新增 `ShareLinkResolver`（`read_share_link`）纯 HTTP 秒解小红书、抖音、淘宝、大众点评等分享短链。
+- 新增 `ShareLinkResolver`（`read_share_link`）纯 HTTP 秒解社交/电商分享短链。
 - `BgVirtualDisplayManager` 新增 `bg_app_session` 一步直搜与自动跳过开屏广告/历史配方弹窗，每轮返回紧凑 `pageDigest`。
 - 工具参数全面扁平化，取消 `args_json`/`steps_json`/`patch_json` 嵌套转义，前置冻结静态资产卡与 `USER.md`。
 - 动作层精准付款红线（放行阅读与返回，仅拦截真正支付确认与密码键盘）。
@@ -127,15 +146,15 @@
 
 ## [v2.6.1]
 
-- 对齐桌面端 `dsh-luban` Joint Contract v2：补全 `x-workbench-remote: 1` 请求头、`deviceId`/`capabilities`/`ticketId`/`currentApp` 字段，自动剥离候选地址末尾 `/remote`，支持外勤任务直通 `errand_no_qa`。
+- 对齐桌面端 Joint Contract v2：补全 `x-workbench-remote: 1` 请求头、`deviceId`/`capabilities`/`ticketId`/`currentApp` 字段，自动剥离候选地址末尾 `/remote`，支持外勤任务直通 `errand_no_qa`。
 
 ---
 
 ## [v2.6.0]
 
 - 上线隐身后台副屏引擎（`uid=2000` 在线创建不可见离屏副屏）与 `app-recipes` 经验沉淀。
-- 升级无障碍扫描开关以支持微信小程序与内嵌 Web 树深层识别。
-- 上线同 Wi-Fi / 热点无线联动 `dsh-luban` 与 **`🧠 升维交主脑`** 机制。
+- 升级无障碍扫描开关以支持内嵌页面与 Web 树深层识别。
+- 上线同 Wi-Fi / 热点无线联动桌面外骨骼与 **`🧠 升维交主脑`** 机制。
 
 ---
 

@@ -57,20 +57,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import rikka.shizuku.Shizuku;
 
 /**
- * ShellMind v2.0 (手机版鲁班全景工作台面 - L2 Panorama Harness Workbench)：
- * 包含 5 大模块化工作台标签页：
- * 1. 💬 执行台面（<1ms 快反射 + 多模型容灾 Agent 时间轴 + [↩ 撤回] + [✋ 插话]）
- * 2. 🗂 本机资产卡（通用硬件与系统直控面板 + 深链传送门 + 原厂助手 3 秒自学习）
- * 3. 📒 双账本记忆（一本多相瞬态跑腿账本 PocketLedger + SQLite FTS5 秒搜 + USER.md 编辑）
- * 4. 🖥 桌面鲁班（直连电脑 dsh-luban 动态端口实时状态、剪贴板一键配对与拍板决策）
- * 5. 🧩 12零件&体检（ShellMind Doctor 6 缝体检 + 脉冲无障碍实测 + 三档预设 + 12零件独立开关 + 脱敏导出）
+ * ShellMind（随身外骨骼）全景界面 - L2 Panorama Exoskeleton UI：
+ * 包含 6 大模块化标签页：
+ * 1. 💬 AI 助手（<1ms 快反射 + 多模型容灾 Agent 时间轴 + [↩ 撤回] + [✋ 插话] + 🎙 语音直听 + 🖼 附图）
+ * 2. 🗂 功能清单（通用硬件与系统直控面板 + 深链传送门 + 原厂助手 3 秒自学习）
+ * 3. 🎛 快捷开关（常用开关 + 🗣 连续语音对话 + OEM 能力 + 内置权限共享 + 📱 纯手机 6 位码配对）
+ * 4. 📒 备忘与习惯（一本多相瞬态跑腿账本 PocketLedger + SQLite FTS5 秒搜 + USER.md 编辑）
+ * 5. 🖥 桌面外骨骼（直连电脑 dsh-exoskeleton 动态端口实时状态、剪贴板一键配对与拍板决策）
+ * 6. 🩺 体检与开关（ShellMind Doctor 6 缝体检 + 脉冲无障碍实测 + 三档预设 + 12零件独立开关 + 脱敏导出）
  */
 public class MainActivity extends Activity implements CommandCoordinator.UiSink {
 
     private static final String DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-    private static final String LUBAN_SPINNER_ITEM = "🖥 桌面鲁班接力";
+    private static final String EXO_SPINNER_ITEM = "🖥 桌面外骨骼接力";
     private static final int REQ_PICK_IMAGE = 2001;
     private static final int REQ_RECORD_AUDIO = 2002;
+    private static final int REQ_POST_NOTIFICATIONS = 2003;
     private static final String[] THINK_LEVELS = {"LOW", "HIGH", "XHIGH"};
     private static final String[] TTS_MODES = {
             ConfigManager.TTS_OFF,
@@ -83,7 +85,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             {"assets", "🗂 功能清单"},
             {"console", "🎛 快捷开关"},
             {"memory", "📒 备忘与习惯"},
-            {"luban", "🖥 桌面鲁班"},
+            {"exo", "🖥 桌面外骨骼"},
             {"doctor", "🩺 体检与开关"}
     };
 
@@ -100,7 +102,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private HorizontalScrollView tabScroll;
     private View accentBar, accentDivider;
     private Spinner spinnerModel;
-    private Button btnMode, btnHudToggle, btnLogs, btnSettings, btnSessionList, btnNewSession, btnUndoQuick, btnAttachImage, btnSend;
+    private Button btnMode, btnHudToggle, btnLogs, btnSettings, btnSessionList, btnNewSession, btnUndoQuick, btnAttachImage, btnVoiceInput, btnSend;
     private TextView tvSessionTitle;
     private ScrollView scrollView;
     private EditText etInput;
@@ -114,6 +116,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private final List<String> spinnerModelItems = new ArrayList<>();
     private volatile String pendingImageJpegB64 = null;
     private volatile boolean pendingSandboxUploadAfterPick = false;
+    private volatile boolean startVoiceAfterRecordPerm = false;
+    private volatile boolean activityVisible = false;
+    private volatile int consecutiveSilentVoiceTimeouts = 0;
+    private volatile boolean manualVoiceStop = false;
     private boolean suppressModelSpinnerEvent = false;
     private volatile boolean busy = false;
     private String lastRenderedSessionId = null;
@@ -121,7 +127,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private int lastRenderedMsgCount = -1;
     private String lastRenderedStatus = null;
     private String lastTrackedUserPrompt = "";
-    private String lubanDialogueFeedCache = "点击「🔄 刷新对话流」拉取桌面工作台角色协作消息…";
+    private String exoDialogueFeedCache = "点击「🔄 刷新对话流」拉取 DSH 外骨骼工作台角色协作消息…";
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
         PrivilegeExecutor.ensureUserServiceAsync();
@@ -178,6 +184,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnSettings = findViewById(R.id.btnSettings);
         btnUndoQuick = findViewById(R.id.btnUndoQuick);
         btnAttachImage = findViewById(R.id.btnAttachImage);
+        btnVoiceInput = findViewById(R.id.btnVoiceInput);
         btnSend = findViewById(R.id.btnSend);
         scrollView = findViewById(R.id.scrollView);
         layoutMessages = findViewById(R.id.layoutMessages);
@@ -196,28 +203,31 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (suppressModelSpinnerEvent) return;
                 if (position < 0 || position >= spinnerModelItems.size()) return;
                 String chosen = spinnerModelItems.get(position);
-                if (LUBAN_SPINNER_ITEM.equals(chosen)) {
-                    ConfigManager.setLubanRouteMode(MainActivity.this, "prefer_luban");
-                    Toast.makeText(MainActivity.this, "已切换为 🖥 桌面鲁班接力（优先电脑端协同）", Toast.LENGTH_SHORT).show();
-                    if ("luban".equals(activeTab)) renderActiveTabPanel();
+                if (EXO_SPINNER_ITEM.equals(chosen)) {
+                    ConfigManager.setExoRouteMode(MainActivity.this, "prefer_exo");
+                    Toast.makeText(MainActivity.this, "已切换为 🖥 桌面外骨骼接力（优先电脑端协同）", Toast.LENGTH_SHORT).show();
+                    if ("exo".equals(activeTab)) renderActiveTabPanel();
                 } else if (ModelProfileManager.CUSTOM_SPINNER_ITEM.equals(chosen)) {
                     refreshModelSpinner();
                     showCustomModelSwitcherDialog();
                 } else {
                     ModelProfileManager.selectPrimaryModel(MainActivity.this, chosen);
-                    ConfigManager.setLubanRouteMode(MainActivity.this, "auto");
+                    ConfigManager.setExoRouteMode(MainActivity.this, "auto");
                     if (ModelProfileManager.getApiKeyForSlot(MainActivity.this, "primary").isEmpty()) {
                         Toast.makeText(MainActivity.this,
-                                "提示：本机未配置 API Key，可点右上角 ⚙ 填写，或选「🖥 桌面鲁班接力」免 Key 对话",
+                                "提示：本机未配置 API Key，可点右上角 ⚙ 填写，或选「🖥 桌面外骨骼接力」免 Key 对话",
                                 Toast.LENGTH_LONG).show();
                     }
-                    if ("luban".equals(activeTab)) renderActiveTabPanel();
+                    if ("exo".equals(activeTab)) renderActiveTabPanel();
                 }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
 
         btnAttachImage.setOnClickListener(v -> openAttachmentMenu());
+        if (btnVoiceInput != null) {
+            btnVoiceInput.setOnClickListener(v -> handleVoiceButtonClick());
+        }
 
         currentMode = PrivilegeExecutor.detectBestMode();
         applyTheme();
@@ -281,10 +291,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     protected void onResume() {
         super.onResume();
+        activityVisible = true;
         UiLayoutInspector.registerForeground(this);
         CommandCoordinator.attachSink(this);
         PrivilegeExecutor.ensureUserServiceAsync();
-        LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+        ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
         updateModeButton();
         HarnessSessionStore.SessionMeta latest = HarnessSessionStore.ensureActiveSession(this);
         if (!latest.id.equals(lastRenderedSessionId)
@@ -297,6 +308,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         if (!"chat".equals(activeTab)) {
             renderActiveTabPanel();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        activityVisible = false;
+        super.onPause();
     }
 
     @Override
@@ -315,7 +332,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         super.onDestroy();
     }
 
-    // ==================== Tab 导航与 5 大鲁班工作台视图 ====================
+    // ==================== Tab 导航与 6 大随身外骨骼视图 ====================
 
     private void rebuildTabStrip() {
         tabBar.removeAllViews();
@@ -339,7 +356,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private void switchTab(String tabId) {
         activeTab = tabId;
         rebuildTabStrip();
-        if ("chat".equals(tabId)) {
+        if ("chat".equals(activeTab)) {
             if (harnessSessionBar != null) harnessSessionBar.setVisibility(View.VISIBLE);
             layoutTabPanel.setVisibility(View.GONE);
             layoutMessages.setVisibility(View.VISIBLE);
@@ -358,7 +375,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         if (getCurrentFocus() != null) {
             getCurrentFocus().clearFocus();
         }
-        boolean allowEditFocus = "memory".equals(activeTab) || "luban".equals(activeTab);
+        boolean allowEditFocus = "memory".equals(activeTab) || "exo".equals(activeTab);
         layoutTabPanel.setDescendantFocusability(
                 allowEditFocus ? ViewGroup.FOCUS_BEFORE_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
 
@@ -368,8 +385,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             renderConsoleTab();
         } else if ("memory".equals(activeTab)) {
             renderMemoryTab();
-        } else if ("luban".equals(activeTab)) {
-            renderLubanTab();
+        } else if ("exo".equals(activeTab)) {
+            renderExoTab();
         } else if ("doctor".equals(activeTab)) {
             renderDoctorAndPartsTab();
         }
@@ -685,6 +702,44 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         });
         ctrlCard.addView(row4);
 
+        LinearLayout contRow = new LinearLayout(this);
+        contRow.setOrientation(LinearLayout.HORIZONTAL);
+        contRow.setGravity(Gravity.CENTER_VERTICAL);
+        contRow.setPadding(0, dp(10), 0, dp(2));
+
+        LinearLayout contTextCol = new LinearLayout(this);
+        contTextCol.setOrientation(LinearLayout.VERTICAL);
+        contTextCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvContTitle = new TextView(this);
+        tvContTitle.setText("🗣 连续语音对话");
+        tvContTitle.setTextColor(Color.parseColor("#F1F5F9"));
+        tvContTitle.setTextSize(12.5f);
+        tvContTitle.setTypeface(null, Typeface.BOLD);
+
+        TextView tvContDesc = new TextView(this);
+        tvContDesc.setText("播报精简回复并在 350ms 回声保护后自动进入下一轮聆听（连续 2 次静默自动停止）");
+        tvContDesc.setTextColor(Color.parseColor("#94A3B8"));
+        tvContDesc.setTextSize(11f);
+        contTextCol.addView(tvContTitle);
+        contTextCol.addView(tvContDesc);
+
+        Switch swContVoice = new Switch(this);
+        swContVoice.setChecked(ConfigManager.isContinuousVoiceMode(this));
+        swContVoice.setOnCheckedChangeListener((btn, checked) -> {
+            ConfigManager.setContinuousVoiceMode(this, checked);
+            if (!checked) {
+                manualVoiceStop = true;
+                CommandCoordinator.cancelPendingContinuousVoiceTurn();
+            }
+            Toast.makeText(this,
+                    checked ? "🗣 已开启连续语音对话" : "🔇 已关闭连续语音对话",
+                    Toast.LENGTH_SHORT).show();
+        });
+        contRow.addView(contTextCol);
+        contRow.addView(swContVoice);
+        ctrlCard.addView(contRow);
+
         TextView tvHwTip = new TextView(this);
         tvHwTip.setText("提示：机型专属硬件开关无需硬编码，直接让 AI 助手实测并写入「已学会的快捷操作」或放入 oem-recipes/*.json 即可本地秒执行。");
         tvHwTip.setTextColor(Color.parseColor("#64748B"));
@@ -780,6 +835,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             Toast.makeText(this, "已复制内置权限共享启动命令到剪贴板", Toast.LENGTH_SHORT).show();
         });
         shzCard.addView(reviveRow);
+
+        Button btnPurePhonePairConsole = makeActionBtn("📱 纯手机 6 位码配对无线调试（免电脑首次激活）", "#162A22", "#4ADE80");
+        LinearLayout.LayoutParams pplp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        pplp.setMargins(0, 0, 0, dp(8));
+        btnPurePhonePairConsole.setLayoutParams(pplp);
+        btnPurePhonePairConsole.setOnClickListener(v -> startWirelessAdbPairingWithPermissionCheck());
+        shzCard.addView(btnPurePhonePairConsole);
 
         List<ShizukuCompatHub.ClientAppInfo> shzClients = ShizukuCompatHub.scanShizukuClientApps(this);
         for (ShizukuCompatHub.ClientAppInfo client : shzClients) {
@@ -926,43 +989,43 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     /**
-     * Tab 4: 🖥 桌面鲁班 (dsh-luban 动态端口) 双向远控面板
+     * Tab 4: 🖥 桌面外骨骼 (dsh-exoskeleton 动态端口) 双向远控面板
      */
-    private void renderLubanTab() {
+    private void renderExoTab() {
         LinearLayout card = makeCard(theme.card, theme.accent, theme.cornerRadiusDp);
-        card.addView(makeSectionHeader("🖥 桌面鲁班 · DSH 鲁班工作台远程联动"));
+        card.addView(makeSectionHeader("🖥 桌面外骨骼 · DSH 外骨骼工作台远程联动"));
 
         TextView tvIntro = new TextView(this);
-        tvIntro.setText("配套开源项目「DSH 鲁班工作台 (dsh-luban)」是装在电脑端的多智能体协同工作台。连上后无需手机付费 API，既可远程看进度、拍板审批，也可由电脑端主控+氢协同调度手机后台干活。");
+        tvIntro.setText("配套开源项目「DSH 外骨骼工作台 (dsh-exoskeleton)」是装在电脑端的多智能体协同外骨骼中枢。连上后无需手机付费 API，既可远程看进度、拍板审批，也可由电脑端主控协同调度手机后台干活。");
         tvIntro.setTextColor(Color.parseColor("#CBD5E1"));
         tvIntro.setTextSize(12f);
         tvIntro.setPadding(0, dp(6), 0, dp(6));
         card.addView(tvIntro);
 
-        Button btnGetLuban = makeActionBtn("🌐 获取电脑端「DSH 鲁班工作台」(GitHub) ↗", "#182234", "#38BDF8");
+        Button btnGetExo = makeActionBtn("🌐 获取电脑端「DSH 外骨骼工作台」(GitHub) ↗", "#182234", "#38BDF8");
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
         glp.setMargins(0, 0, 0, dp(8));
-        btnGetLuban.setLayoutParams(glp);
-        btnGetLuban.setOnClickListener(v -> {
-            String url = "https://github.com/WeiQiLuo-HIAS/dsh-luban";
+        btnGetExo.setLayoutParams(glp);
+        btnGetExo.setOnClickListener(v -> {
+            String url = "https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton";
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Throwable t) {
                 Toast.makeText(this, "请用浏览器打开: " + url, Toast.LENGTH_LONG).show();
             }
         });
-        card.addView(btnGetLuban);
+        card.addView(btnGetExo);
 
         final TextView tvStatus = new TextView(this);
-        tvStatus.setText("⏳ 正在探测桌面端工作台...");
+        tvStatus.setText("⏳ 正在探测 DSH 外骨骼工作台...");
         tvStatus.setTextColor(Color.parseColor("#FBBF24"));
         tvStatus.setTextSize(12.5f);
         tvStatus.setPadding(0, dp(6), 0, dp(4));
         card.addView(tvStatus);
 
         final TextView tvLiveSummary = new TextView(this);
-        tvLiveSummary.setText(formatLubanLiveStateSummary(null));
+        tvLiveSummary.setText(formatExoLiveStateSummary(null));
         tvLiveSummary.setTextColor(Color.parseColor("#CBD5E1"));
         tvLiveSummary.setTextSize(11.5f);
         tvLiveSummary.setTypeface(Typeface.MONOSPACE);
@@ -974,7 +1037,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         tvLiveSummary.setLayoutParams(lslp);
         card.addView(tvLiveSummary);
 
-        if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+        if (ConfigManager.isPartEnabled(this, "exo-remote")) {
             MobileCompanionServer.ensureStarted(getApplicationContext());
         }
         LinearLayout companionRow = new LinearLayout(this);
@@ -984,7 +1047,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
         final TextView tvCompanion = new TextView(this);
         int activeCompanionPort = MobileCompanionServer.getActivePort();
-        String pairCode = ConfigManager.getOrCreateLubanPairCode(this);
+        String pairCode = ConfigManager.getOrCreateHubPairCode(this);
         tvCompanion.setText(formatCompanionBanner(activeCompanionPort, pairCode));
         tvCompanion.setTextColor(Color.parseColor(MobileCompanionServer.isRunning() ? "#38BDF8" : "#94A3B8"));
         tvCompanion.setTextSize(12f);
@@ -997,7 +1060,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         rlp.setMarginStart(dp(6));
         btnRefreshCode.setLayoutParams(rlp);
         btnRefreshCode.setOnClickListener(v -> {
-            String nextCode = ConfigManager.regenerateLubanPairCode(MainActivity.this);
+            String nextCode = ConfigManager.regenerateHubPairCode(MainActivity.this);
             int curPort = MobileCompanionServer.getActivePort();
             tvCompanion.setText(formatCompanionBanner(curPort, nextCode));
             Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
@@ -1012,7 +1075,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         aclp.setMargins(0, 0, 0, dp(8));
         btnCopyAiCard.setLayoutParams(aclp);
         btnCopyAiCard.setOnClickListener(v -> {
-            if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+            if (ConfigManager.isPartEnabled(this, "exo-remote")) {
                 MobileCompanionServer.ensureStarted(getApplicationContext());
             }
             String cardText = buildAiOnboardingCardText(this);
@@ -1027,26 +1090,26 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         card.addView(btnCopyAiCard);
 
         card.addView(makeFieldLabel("桌面端 API Base URL（留空点下方「自动搜寻」或剪贴板导入，自动协商动态端口）"));
-        EditText etUrl = makeStyledEdit(ConfigManager.getLubanUrl(this), "尚未配对桌面端（点下方自动搜寻或粘贴配对 JSON）", false);
+        EditText etUrl = makeStyledEdit(ConfigManager.getHubUrl(this), "尚未配对桌面端（点下方自动搜寻或粘贴配对 JSON）", false);
         card.addView(etUrl);
 
         card.addView(makeFieldLabel("Bearer Token（保存在本地沙箱，脱敏导出时自动剥离）"));
-        EditText etToken = makeStyledEdit(ConfigManager.getLubanToken(this), "填入桌面端 remote-commander Token", true);
+        EditText etToken = makeStyledEdit(ConfigManager.getHubToken(this), "填入桌面端 remote-commander Token", true);
         card.addView(etToken);
 
         card.addView(makeFieldLabel("目标 Workspace 路径（可选）"));
-        EditText etWs = makeStyledEdit(ConfigManager.getLubanWorkspace(this), "留空默认当前活跃工作区", false);
+        EditText etWs = makeStyledEdit(ConfigManager.getHubWorkspace(this), "留空默认当前活跃工作区", false);
         card.addView(etWs);
 
         LinearLayout pairRow = new LinearLayout(this);
         pairRow.setOrientation(LinearLayout.HORIZONTAL);
         pairRow.setPadding(0, dp(8), 0, 0);
         addFlexBtn(pairRow, "💾 保存连接参数", theme.accent, "#FFFFFF", v -> {
-            ConfigManager.saveLubanPairing(this,
+            ConfigManager.saveExoPairing(this,
                     etUrl.getText().toString(), etToken.getText().toString(), etWs.getText().toString());
-            LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+            ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
             refreshModelSpinner();
-            Toast.makeText(this, "桌面鲁班连接参数已保存", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "桌面外骨骼连接参数已保存", Toast.LENGTH_SHORT).show();
             renderActiveTabPanel();
         });
         addFlexBtn(pairRow, "📋 剪贴板导入配对", "#1E293B", "#38BDF8", v -> {
@@ -1056,11 +1119,15 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (cs != null) {
                     try {
                         JSONObject j = new JSONObject(cs.toString().trim());
-                        ConfigManager.saveLubanPairing(this,
-                                j.optString("apiBase", j.optString("url", ConfigManager.getLubanUrl(this))),
-                                j.optString("token", ""),
+                        String parsedUrl = j.optString("hubUrl",
+                                j.optString("apiBase", j.optString("url", ConfigManager.getHubUrl(this))));
+                        String parsedToken = j.optString("hubToken", j.optString("token", ""));
+                        ConfigManager.saveExoPairing(this,
+                                parsedUrl,
+                                parsedToken,
                                 j.optString("workspaceDir", ""));
-                        org.json.JSONArray cands = j.optJSONArray("candidateUrls");
+                        org.json.JSONArray cands = j.optJSONArray("hubUrls");
+                        if (cands == null) cands = j.optJSONArray("candidateUrls");
                         if (cands != null && cands.length() > 0) {
                             StringBuilder csv = new StringBuilder();
                             for (int i = 0; i < cands.length(); i++) {
@@ -1070,17 +1137,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                     csv.append(u);
                                 }
                             }
-                            ConfigManager.saveLubanCandidates(this, csv.toString());
+                            ConfigManager.saveHubCandidates(this, csv.toString());
                         }
-                        LubanRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+                        ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
                         refreshModelSpinner();
-                        Toast.makeText(this, "已从剪贴板导入桌面鲁班配对信息", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "已从剪贴板导入桌面外骨骼配对信息", Toast.LENGTH_SHORT).show();
                         renderActiveTabPanel();
                         return;
                     } catch (Exception ignored) {}
                 }
             }
-            Toast.makeText(this, "剪贴板未检测到配对 JSON ({\"apiBase\":...,\"token\":...})", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "剪贴板未检测到配对 JSON ({\"hubUrl\":...,\"hubToken\":...})", Toast.LENGTH_LONG).show();
         });
         card.addView(pairRow);
 
@@ -1090,14 +1157,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         aflp.setMargins(0, dp(8), 0, dp(4));
         btnAutoFind.setLayoutParams(aflp);
         btnAutoFind.setOnClickListener(v -> {
-            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的电脑端工作台...");
+            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的 DSH 外骨骼工作台...");
             new Thread(() -> {
-                String res = LubanRemoteClient.discoverDesktopLubanUrl(getApplicationContext());
-                LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(getApplicationContext(), false);
+                String res = ExoRemoteClient.discoverDesktopExoUrl(getApplicationContext());
+                ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
                 runOnUiThread(() -> {
-                    etUrl.setText(ConfigManager.getLubanUrl(MainActivity.this));
+                    etUrl.setText(ConfigManager.getHubUrl(MainActivity.this));
                     tvStatus.setText(res);
-                    tvLiveSummary.setText(formatLubanLiveStateSummary(ps));
+                    tvLiveSummary.setText(formatExoLiveStateSummary(ps));
                     Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
                 });
             }).start();
@@ -1113,9 +1180,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             addFlexBtn(cmdRow, "▶ " + qc, "#182030", "#4ADE80", v -> {
                 tvStatus.setText("⏳ 正在发送 " + qc + "...");
                 new Thread(() -> {
-                    String ctxMode = ConfigManager.getLubanContextMode(getApplicationContext());
-                    String tier = ConfigManager.getLubanPreferredTier(getApplicationContext());
-                    String res = LubanRemoteClient.sendRemoteCommand(
+                    String ctxMode = ConfigManager.getExoContextMode(getApplicationContext());
+                    String tier = ConfigManager.getExoPreferredTier(getApplicationContext());
+                    String res = ExoRemoteClient.sendRemoteCommand(
                             getApplicationContext(), qc, ctxMode, tier, null);
                     String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
                     boolean ok = !res.startsWith("❌") && !res.startsWith("⚠");
@@ -1123,7 +1190,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                             getApplicationContext(),
                             sid,
                             HarnessSessionStore.TYPE_SYSTEM,
-                            "🖥 桌面鲁班 · " + qc,
+                            "🖥 桌面外骨骼 · " + qc,
                             res,
                             ok,
                             null);
@@ -1145,13 +1212,13 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         shortcutRow.setOrientation(LinearLayout.HORIZONTAL);
         shortcutRow.setPadding(0, dp(6), 0, 0);
         addFlexBtn(shortcutRow, "⚡ 发急单", "#2B1D0E", "#FBBF24", v ->
-                dispatchLubanQuickPrefixedCommand(
+                dispatchExoQuickPrefixedCommand(
                         "急单：",
-                        "⚡ 发送桌面鲁班急单（绕过错峰限流）",
+                        "⚡ 发送桌面外骨骼急单（绕过错峰限流）",
                         "输入急单指令，或先在顶部输入框写好再点此按钮",
                         tvStatus));
         addFlexBtn(shortcutRow, "📝 记草稿", "#13232C", "#38BDF8", v ->
-                dispatchLubanQuickPrefixedCommand(
+                dispatchExoQuickPrefixedCommand(
                         "草稿：",
                         "📝 写入桌面蓝图草稿本",
                         "输入草稿想法或待办条目，直达桌面端草稿本",
@@ -1162,8 +1229,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 pendingImageJpegB64 = null;
                 if (btnAttachImage != null) btnAttachImage.setText("🖼");
                 tvStatus.setText("⏳ 正在上传附图到桌面原型沙盘...");
-                new Thread(() -> uploadArtifactToLubanSandbox(
-                        attached, "手机附图", "from_luban_tab", tvStatus)).start();
+                new Thread(() -> uploadArtifactToExoSandbox(
+                        attached, "手机附图", "from_exo_tab", tvStatus)).start();
                 return;
             }
             tvStatus.setText("⏳ 正在抓取后台副屏画面并送入桌面原型沙盘...");
@@ -1173,7 +1240,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         ? PrivilegeExecutor.captureBgDisplayJpegBase64(1080, 78)
                         : "";
                 if (b64 != null && !b64.trim().isEmpty()) {
-                    uploadArtifactToLubanSandbox(b64, "后台副屏截图", "bg_virtual_display", tvStatus);
+                    uploadArtifactToExoSandbox(b64, "后台副屏截图", "bg_virtual_display", tvStatus);
                 } else {
                     runOnUiThread(() -> {
                         tvStatus.setText("ℹ 当前没有活跃的后台虚拟副屏画面，可从相册选图送入桌面沙盘。");
@@ -1201,20 +1268,20 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         tierCard.addView(makeSectionHeader("⚡ 算力通道与四级分层选择"));
 
         tierCard.addView(makeFieldLabel("算力路由通道"));
-        String curRoute = ConfigManager.getLubanRouteMode(this);
+        String curRoute = ConfigManager.getExoRouteMode(this);
         String[][] routeOptions = {
                 {"auto", "📱 优先本机模型"},
-                {"prefer_luban", "🖥 优先桌面鲁班（免手机 API）"},
+                {"prefer_exo", "🖥 优先桌面外骨骼（免手机 API）"},
                 {"local_only", "🔒 仅本机执行"}
         };
         addSelectableChipRow(tierCard, routeOptions, curRoute, val -> {
-            ConfigManager.setLubanRouteMode(MainActivity.this, val);
+            ConfigManager.setExoRouteMode(MainActivity.this, val);
             refreshModelSpinner();
             renderActiveTabPanel();
         });
 
-        tierCard.addView(makeFieldLabel("桌面鲁班四级算力档位"));
-        String curTier = ConfigManager.getLubanPreferredTier(this);
+        tierCard.addView(makeFieldLabel("桌面外骨骼四级算力档位"));
+        String curTier = ConfigManager.getExoPreferredTier(this);
         String[][] tierOptions = {
                 {"auto", "🤖 自动分级"},
                 {"l1_web", "💬 L1 免费草稿"},
@@ -1222,29 +1289,29 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 {"l3_main", "🧠 L3 主脑精思"}
         };
         addSelectableChipRow(tierCard, tierOptions, curTier, val -> {
-            ConfigManager.setLubanPreferredTier(MainActivity.this, val);
+            ConfigManager.setExoPreferredTier(MainActivity.this, val);
             renderActiveTabPanel();
         });
 
         tierCard.addView(makeFieldLabel("工作上下文模式"));
-        String curCtxMode = ConfigManager.getLubanContextMode(this);
+        String curCtxMode = ConfigManager.getExoContextMode(this);
         String[][] ctxOptions = {
                 {"life", "🏠 日常生活"},
                 {"engineering", "🛠 代码工程"}
         };
         addSelectableChipRow(tierCard, ctxOptions, curCtxMode, val -> {
-            ConfigManager.setLubanContextMode(MainActivity.this, val);
+            ConfigManager.setExoContextMode(MainActivity.this, val);
             renderActiveTabPanel();
         });
         layoutTabPanel.addView(tierCard);
 
-        // 🎭 工作台角色直聊 (/dialogue) 卡
+        // 🎭 DSH 外骨骼工作台角色直聊 (/dialogue) 卡
         LinearLayout dlgCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
-        dlgCard.addView(makeSectionHeader("🎭 工作台角色直聊 (/dialogue)"));
+        dlgCard.addView(makeSectionHeader("🎭 桌面外骨骼角色直聊 (/dialogue)"));
 
         final EditText etTarget = makeStyledEdit("@coordinator", "目标角色或工单（如 @coordinator / @worker.errand）", false);
         final EditText etTicketId = makeStyledEdit("", "可选工单 ID（如 T-101，可留空）", false);
-        final EditText etDialogueMsg = makeStyledEdit("", "输入发给桌面工作台角色的消息...", false);
+        final EditText etDialogueMsg = makeStyledEdit("", "输入发给 DSH 外骨骼工作台角色的消息...", false);
         etDialogueMsg.setSingleLine(false);
         etDialogueMsg.setMinLines(2);
         etDialogueMsg.setMaxLines(4);
@@ -1268,7 +1335,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         dlgCard.addView(etDialogueMsg);
 
         final TextView tvDialogueFeed = new TextView(this);
-        tvDialogueFeed.setText(lubanDialogueFeedCache);
+        tvDialogueFeed.setText(exoDialogueFeedCache);
         tvDialogueFeed.setTextColor(Color.parseColor("#CBD5E1"));
         tvDialogueFeed.setTextSize(11.5f);
         tvDialogueFeed.setTypeface(Typeface.MONOSPACE);
@@ -1289,16 +1356,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             }
             tvDialogueFeed.setText("⏳ 正在投递至 " + (target.isEmpty() ? "@coordinator" : target) + "...");
             new Thread(() -> {
-                JSONObject sendRes = LubanRemoteClient.sendRoleDialogue(
+                JSONObject sendRes = ExoRemoteClient.sendRoleDialogue(
                         getApplicationContext(), target, msg, ticket, false);
                 JSONObject listRes = sendRes.optBoolean("ok", false)
-                        ? LubanRemoteClient.fetchRoleDialogue(getApplicationContext(), target, ticket, 30)
+                        ? ExoRemoteClient.fetchRoleDialogue(getApplicationContext(), target, ticket, 30)
                         : null;
                 String formatted = (listRes != null && listRes.optBoolean("ok", false))
                         ? formatDialogueFeed(listRes)
                         : formatDialogueFeed(sendRes);
                 runOnUiThread(() -> {
-                    lubanDialogueFeedCache = formatted;
+                    exoDialogueFeedCache = formatted;
                     tvDialogueFeed.setText(formatted);
                     if (sendRes.optBoolean("ok", false)) {
                         etDialogueMsg.setText("");
@@ -1310,13 +1377,13 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         addFlexBtn(dlgBtnRow, "🔄 刷新对话流", "#1E293B", "#38BDF8", v -> {
             String target = etTarget.getText().toString().trim();
             String ticket = etTicketId.getText().toString().trim();
-            tvDialogueFeed.setText("⏳ 正在拉取工作台对话流...");
+            tvDialogueFeed.setText("⏳ 正在拉取 DSH 外骨骼工作台对话流...");
             new Thread(() -> {
-                JSONObject listRes = LubanRemoteClient.fetchRoleDialogue(
+                JSONObject listRes = ExoRemoteClient.fetchRoleDialogue(
                         getApplicationContext(), target, ticket, 30);
                 String formatted = formatDialogueFeed(listRes);
                 runOnUiThread(() -> {
-                    lubanDialogueFeedCache = formatted;
+                    exoDialogueFeedCache = formatted;
                     tvDialogueFeed.setText(formatted);
                 });
             }).start();
@@ -1326,16 +1393,16 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         layoutTabPanel.addView(dlgCard);
 
         new Thread(() -> {
-            LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(getApplicationContext(), false);
+            ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
             runOnUiThread(() -> {
                 tvStatus.setText((ps.reachable ? "🟢 " : "⚪ ") + ps.message);
                 tvStatus.setTextColor(Color.parseColor(ps.authorized ? "#4ADE80" : (ps.reachable ? "#38BDF8" : "#94A3B8")));
-                tvLiveSummary.setText(formatLubanLiveStateSummary(ps));
+                tvLiveSummary.setText(formatExoLiveStateSummary(ps));
             });
         }).start();
     }
 
-    private void dispatchLubanQuickPrefixedCommand(
+    private void dispatchExoQuickPrefixedCommand(
             String prefix,
             String dialogTitle,
             String hint,
@@ -1344,7 +1411,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         String existing = etInput != null ? etInput.getText().toString().trim() : "";
         if (!existing.isEmpty()) {
             etInput.setText("");
-            sendPrefixedLubanCommandAsync(prefix, existing, tvStatus);
+            sendPrefixedExoCommandAsync(prefix, existing, tvStatus);
             return;
         }
         EditText et = makeStyledEdit("", hint, false);
@@ -1359,13 +1426,13 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         Toast.makeText(MainActivity.this, "内容为空，已取消", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    sendPrefixedLubanCommandAsync(prefix, raw, tvStatus);
+                    sendPrefixedExoCommandAsync(prefix, raw, tvStatus);
                 })
                 .setNegativeButton("取消", null)
                 .show();
     }
 
-    private void sendPrefixedLubanCommandAsync(String prefix, String rawText, TextView tvStatus) {
+    private void sendPrefixedExoCommandAsync(String prefix, String rawText, TextView tvStatus) {
         String clean = rawText != null ? rawText.trim() : "";
         if (clean.isEmpty()) return;
         String altPrefix = prefix.replace("：", ":");
@@ -1376,9 +1443,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             tvStatus.setText("⏳ 正在发送 " + fullCmd + "...");
         }
         new Thread(() -> {
-            String ctxMode = ConfigManager.getLubanContextMode(getApplicationContext());
-            String tier = ConfigManager.getLubanPreferredTier(getApplicationContext());
-            String res = LubanRemoteClient.sendRemoteCommand(
+            String ctxMode = ConfigManager.getExoContextMode(getApplicationContext());
+            String tier = ConfigManager.getExoPreferredTier(getApplicationContext());
+            String res = ExoRemoteClient.sendRemoteCommand(
                     getApplicationContext(), fullCmd, ctxMode, tier, null);
             String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
             boolean ok = !res.startsWith("❌") && !res.startsWith("⚠");
@@ -1386,7 +1453,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     getApplicationContext(),
                     sid,
                     HarnessSessionStore.TYPE_SYSTEM,
-                    "🖥 桌面鲁班 · " + prefix.replace("：", ""),
+                    "🖥 桌面外骨骼 · " + prefix.replace("：", ""),
                     res,
                     ok,
                     null);
@@ -1394,19 +1461,19 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 if (tvStatus != null) tvStatus.setText(res);
                 syncSessionBarFromDiskQuietly();
                 Toast.makeText(MainActivity.this,
-                        ok ? "✅ 已投递至桌面鲁班" : "⚠ 投递异常，请检查状态",
+                        ok ? "✅ 已投递至桌面外骨骼" : "⚠ 投递异常，请检查状态",
                         Toast.LENGTH_SHORT).show();
             });
         }).start();
     }
 
-    private void uploadArtifactToLubanSandbox(
+    private void uploadArtifactToExoSandbox(
             String imageJpegB64,
             String label,
             String note,
             TextView tvStatus
     ) {
-        JSONObject res = LubanRemoteClient.uploadMobileArtifact(
+        JSONObject res = ExoRemoteClient.uploadMobileArtifact(
                 getApplicationContext(), imageJpegB64, label, "", note, null);
         boolean ok = res.optBoolean("ok", false);
         String msg = ok
@@ -1457,8 +1524,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         String baseUrl = (urls != null && urls.length() > 0)
                 ? urls.optString(0, "http://127.0.0.1:" + port)
                 : ("http://127.0.0.1:" + port);
-        String token = ConfigManager.getLubanToken(ctx);
-        String pairCode = ConfigManager.getOrCreateLubanPairCode(ctx);
+        String token = ConfigManager.getHubToken(ctx);
+        String pairCode = ConfigManager.getOrCreateHubPairCode(ctx);
         String skillUrl = token.isEmpty()
                 ? (baseUrl + "/companion/skill.md")
                 : (baseUrl + "/companion/skill.md?token=" + Uri.encode(token));
@@ -1466,9 +1533,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         String authHint = token.isEmpty()
                 ? ("请先用 6 位配对码 " + pairCode + " 调 POST " + baseUrl + "/companion/pair 换取或填入访问 Token")
                 : ("认证 Header: Authorization: Bearer " + token + " 或 X-Companion-Token: " + token + "（也可在 URL 附带 ?token=" + token + "）");
-        String lubanUrl = ConfigManager.getLubanUrl(ctx);
-        String workbenchNote = (!token.isEmpty() && !lubanUrl.isEmpty())
-                ? (" 已配对桌面工作台: " + lubanUrl)
+        String hubUrl = ConfigManager.getHubUrl(ctx);
+        String workbenchNote = (!token.isEmpty() && !hubUrl.isEmpty())
+                ? (" 已配对 DSH 外骨骼工作台: " + hubUrl)
                 : "";
 
         return "请连接我的手机 ShellMind：先读取动态说明 " + skillUrl + "（" + authHint + "）了解手机后台副屏与全部操作能力；\n"
@@ -1480,12 +1547,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         return ConfigManager.formatCompanionServiceBanner(activePort) + " · 🔑 6位配对码: " + pairCode;
     }
 
-    private String formatLubanLiveStateSummary(LubanRemoteClient.ProbeStatus ps) {
-        String url = ConfigManager.getLubanUrl(this);
-        boolean hasDiscoveryHints = !ConfigManager.getLubanToken(this).isEmpty()
-                || !ConfigManager.getLubanCandidates(this).isEmpty();
-        String hostLabel = ConfigManager.describeLubanUrlLabel(url, hasDiscoveryHints);
-        String desktopName = ConfigManager.prefs(this).getString("luban_desktop_name", "").trim();
+    private String formatExoLiveStateSummary(ExoRemoteClient.ProbeStatus ps) {
+        String url = ConfigManager.getHubUrl(this);
+        boolean hasDiscoveryHints = !ConfigManager.getHubToken(this).isEmpty()
+                || !ConfigManager.getHubCandidates(this).isEmpty();
+        String hostLabel = ConfigManager.describeHubUrlLabel(url, hasDiscoveryHints);
+        String desktopName = ConfigManager.prefs(this).getString("hub_desktop_name", "").trim();
         int activePort = MobileCompanionServer.getActivePort();
         String bridgeState = (MobileCompanionServer.isRunning() && activePort > 0)
                 ? ("当前端口 " + activePort + " · 自动分配")
@@ -1500,9 +1567,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         if (!desktopName.isEmpty()) sb.append(" · 主机: ").append(desktopName);
         sb.append('\n');
         sb.append("伴侣桥接: ").append(bridgeState);
-        sb.append(" · 路由: ").append(ConfigManager.getLubanRouteMode(this))
-                .append(" / ").append(ConfigManager.getLubanPreferredTier(this))
-                .append(" / ").append(ConfigManager.getLubanContextMode(this));
+        sb.append(" · 路由: ").append(ConfigManager.getExoRouteMode(this))
+                .append(" / ").append(ConfigManager.getExoPreferredTier(this))
+                .append(" / ").append(ConfigManager.getExoContextMode(this));
         if (!primaryCompanion.isEmpty()) {
             sb.append('\n').append("MCP: ").append(primaryCompanion).append("/mcp");
             sb.append('\n').append("Skill: ").append(primaryCompanion).append("/companion/skill.md");
@@ -1520,7 +1587,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             if (tasks == null) tasks = st.optJSONArray("tickets");
             int workerCount = workers != null ? workers.length() : -1;
             int taskCount = tasks != null ? tasks.length() : -1;
-            sb.append("\n工作台序列: seq=").append(seq);
+            sb.append("\n外骨骼序列: seq=").append(seq);
             if (workerCount >= 0) sb.append(" · 成员=").append(workerCount);
             if (taskCount >= 0) sb.append(" · 任务=").append(taskCount);
             JSONObject openQ = st.optJSONObject("openQuestion");
@@ -1598,6 +1665,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         addPermHelperBtn(permRow2, "👉 去打开开发者选项（进阶可选）",
                 v -> launchSettingsIntentWithFallback(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
         permGuideBox.addView(permRow2);
+
+        Button btnPurePhonePairDoc = makeActionBtn("📱 纯手机 6 位码配对无线调试（免电脑首次激活）", "#162A22", "#4ADE80");
+        LinearLayout.LayoutParams ppDocLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        ppDocLp.setMargins(0, dp(6), 0, 0);
+        btnPurePhonePairDoc.setLayoutParams(ppDocLp);
+        btnPurePhonePairDoc.setOnClickListener(v -> startWirelessAdbPairingWithPermissionCheck());
+        permGuideBox.addView(btnPurePhonePairDoc);
         docCard.addView(permGuideBox);
 
         final LinearLayout reportBox = new LinearLayout(this);
@@ -1876,14 +1951,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
         card.setTag("welcome_card");
         TextView title = new TextView(this);
-        title.setText("ShellMind v" + BuildConfig.VERSION_NAME + " · 你的免 Root 安卓随身 AI 助手");
+        title.setText("ShellMind（随身外骨骼）v" + BuildConfig.VERSION_NAME + " · 你的免 Root 安卓随身 AI 助手");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(14f * theme.fontScale);
         title.setTypeface(null, Typeface.BOLD);
         card.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("悬浮球随时唤起 · 常用指令本地秒执行 · 支持无 API 联动电脑端「桌面鲁班」");
+        sub.setText("悬浮球随时唤起 · 常用指令本地秒执行 · 支持无 API 联动电脑端「桌面外骨骼」");
         sub.setTextColor(Color.parseColor("#94A3B8"));
         sub.setTextSize(11.5f);
         sub.setPadding(0, dp(3), 0, dp(4));
@@ -1894,7 +1969,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 {"🔦 试试本地秒执行：打开手电筒（支持一键撤回）", "打开手电筒"},
                 {"🤖 看看我这台手机自带哪些可调用的系统 AI", "查一下本机有哪些厂商内置高权限 AI 组件，随时待命调起"},
                 {"🛸 开启侧边悬浮球（点一下说话 · 长按关闭）", "__TOGGLE_HUD__"},
-                {"🧭 打开新手引导（配置桌面鲁班或模型 API）", "__OPEN_WIZARD__"}
+                {"🧭 打开新手引导（配置桌面外骨骼或模型 API）", "__OPEN_WIZARD__"}
         };
 
         for (String[] item : starters) {
@@ -1938,27 +2013,27 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     private void refreshModelSpinner() {
         List<String> rawItems = ModelProfileManager.getSpinnerItems(this);
-        boolean lubanEnabled = ConfigManager.isPartEnabled(this, "luban-remote");
-        String routeMode = ConfigManager.getLubanRouteMode(this);
+        boolean exoEnabled = ConfigManager.isPartEnabled(this, "exo-remote");
+        String routeMode = ConfigManager.getExoRouteMode(this);
         boolean emptyLocalKey = ModelProfileManager.getApiKeyForSlot(this, "primary").isEmpty();
-        boolean preferLubanFirst = lubanEnabled && (emptyLocalKey || "prefer_luban".equals(routeMode));
+        boolean preferExoFirst = exoEnabled && (emptyLocalKey || "prefer_exo".equals(routeMode));
 
         spinnerModelItems.clear();
-        if (preferLubanFirst) {
-            spinnerModelItems.add(LUBAN_SPINNER_ITEM);
+        if (preferExoFirst) {
+            spinnerModelItems.add(EXO_SPINNER_ITEM);
         }
         for (String m : rawItems) {
-            if (lubanEnabled && emptyLocalKey && "gemini-4-hydrogen".equals(m)) {
+            if (exoEnabled && emptyLocalKey && "gemini-4-hydrogen".equals(m)) {
                 continue;
             }
             spinnerModelItems.add(m);
         }
-        if (lubanEnabled && !preferLubanFirst) {
+        if (exoEnabled && !preferExoFirst) {
             int customIdx = spinnerModelItems.indexOf(ModelProfileManager.CUSTOM_SPINNER_ITEM);
             if (customIdx >= 0) {
-                spinnerModelItems.add(customIdx, LUBAN_SPINNER_ITEM);
+                spinnerModelItems.add(customIdx, EXO_SPINNER_ITEM);
             } else {
-                spinnerModelItems.add(LUBAN_SPINNER_ITEM);
+                spinnerModelItems.add(EXO_SPINNER_ITEM);
             }
         }
 
@@ -1968,7 +2043,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         spinnerModel.setAdapter(adapter);
 
         int selIdx = 0;
-        if (preferLubanFirst) {
+        if (preferExoFirst) {
             selIdx = 0;
         } else {
             String curModel = ModelProfileManager.getSlot(this, "primary").optString("model", "");
@@ -1983,6 +2058,150 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             spinnerModel.setSelection(selIdx, false);
         }
         spinnerModel.post(() -> suppressModelSpinnerEvent = false);
+    }
+
+    private void handleVoiceButtonClick() {
+        if (UniversalVoiceEngine.isListening()) {
+            manualVoiceStop = true;
+            CommandCoordinator.cancelPendingContinuousVoiceTurn();
+            UniversalVoiceEngine.finishAndCommitNow(this);
+            resetVoiceInputButtonUi();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            startVoiceAfterRecordPerm = true;
+            requestMicrophonePermission();
+            return;
+        }
+        startChatVoiceCapture(false);
+    }
+
+    private void resetVoiceInputButtonUi() {
+        runOnUiThread(() -> {
+            if (btnVoiceInput != null) {
+                btnVoiceInput.setText("🎙");
+                btnVoiceInput.setTextColor(Color.parseColor("#4ADE80"));
+            }
+            if (etInput != null) {
+                etInput.setHint("输入指令或说话（常用操作本地秒执行，复杂任务交给 AI）...");
+            }
+        });
+    }
+
+    private void startChatVoiceCapture(boolean isContinuousContinuation) {
+        if (isFinishing() || isDestroyed()) return;
+        manualVoiceStop = false;
+        if (!isContinuousContinuation) {
+            consecutiveSilentVoiceTimeouts = 0;
+        }
+        UniversalVoiceEngine.startDirectListening(getApplicationContext(), new UniversalVoiceEngine.VoiceCallback() {
+            @Override
+            public void onListeningStarted(String engineBadge) {
+                runOnUiThread(() -> {
+                    if (btnVoiceInput != null) {
+                        btnVoiceInput.setText("⏹");
+                        btnVoiceInput.setTextColor(Color.parseColor("#F87171"));
+                    }
+                    if (etInput != null) {
+                        etInput.setHint("🎙 正在聆听（" + engineBadge + "），说完自动执行…");
+                    }
+                });
+            }
+
+            @Override
+            public void onVolumeLevel(int level0To100) {}
+
+            @Override
+            public void onPartialTranscript(String partialText) {
+                runOnUiThread(() -> {
+                    if (etInput != null && partialText != null && !partialText.trim().isEmpty()) {
+                        etInput.setHint("“" + partialText.trim() + "…”");
+                    }
+                });
+            }
+
+            @Override
+            public void onFinalTranscript(String finalText, String engineBadge) {
+                consecutiveSilentVoiceTimeouts = 0;
+                resetVoiceInputButtonUi();
+                runOnUiThread(() -> CommandCoordinator.dispatchAsync(MainActivity.this, finalText, true));
+            }
+
+            @Override
+            public void onRawAudioReadyForOnePass(byte[] wavBytes, String engineBadge) {
+                consecutiveSilentVoiceTimeouts = 0;
+                resetVoiceInputButtonUi();
+                runOnUiThread(() -> CommandCoordinator.dispatchMultimodalAsync(
+                        MainActivity.this,
+                        "请结合本机资产卡听取这段语音指令，简短回显原话并直接执行与回复。",
+                        null,
+                        wavBytes,
+                        true));
+            }
+
+            @Override
+            public void onSwitchToImeAutoVoice() {
+                resetVoiceInputButtonUi();
+                runOnUiThread(() -> {
+                    if (etInput != null) {
+                        etInput.requestFocus();
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.showSoftInput(etInput, 0);
+                    }
+                    Toast.makeText(MainActivity.this, "已呼出输入法语音面板，说完直接发送即可", Toast.LENGTH_SHORT).show();
+                });
+            }
+
+            @Override
+            public void onVoiceError(String errorMsg) {
+                resetVoiceInputButtonUi();
+                boolean isSilence = errorMsg != null && (errorMsg.contains("未检测到") || errorMsg.contains("未听清"));
+                if (isSilence && activityVisible && !manualVoiceStop
+                        && ConfigManager.isContinuousVoiceMode(MainActivity.this)) {
+                    consecutiveSilentVoiceTimeouts++;
+                    if (consecutiveSilentVoiceTimeouts < 2) {
+                        runOnUiThread(() -> {
+                            if (etInput != null) {
+                                etInput.setHint("🎙 连续对话等待中，即将重新聆听…");
+                            }
+                            if (etInput != null) {
+                                etInput.postDelayed(() -> {
+                                    if (activityVisible && !manualVoiceStop
+                                            && ConfigManager.isContinuousVoiceMode(MainActivity.this)
+                                            && !UniversalVoiceEngine.isListening()
+                                            && !CommandCoordinator.isAgentLoopRunning()) {
+                                        startChatVoiceCapture(true);
+                                    }
+                                }, 350L);
+                            }
+                        });
+                        return;
+                    }
+                    consecutiveSilentVoiceTimeouts = 0;
+                    runOnUiThread(() -> Toast.makeText(
+                            MainActivity.this,
+                            "🔇 连续语音已静默收起（连续 2 次未检测到说话）",
+                            Toast.LENGTH_SHORT).show());
+                    return;
+                }
+                consecutiveSilentVoiceTimeouts = 0;
+                if (!manualVoiceStop && errorMsg != null && !errorMsg.trim().isEmpty()) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, errorMsg, Toast.LENGTH_SHORT).show());
+                }
+            }
+        });
+    }
+
+    private void startWirelessAdbPairingWithPermissionCheck() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "请先授予通知权限，以便在通知栏输入 6 位无线调试配对码", Toast.LENGTH_LONG).show();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
+            return;
+        }
+        WirelessAdbPairer.startNotificationPairingFlow(this);
     }
 
     private void openAttachmentMenu() {
@@ -2052,7 +2271,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         getApplicationContext(), uri, null);
                 if (uploadToSandbox) {
                     if (payload != null) {
-                        uploadArtifactToLubanSandbox(payload.base64, "手机相册附图", "from_gallery", null);
+                        uploadArtifactToExoSandbox(payload.base64, "手机相册附图", "from_gallery", null);
                     } else {
                         runOnUiThread(() -> Toast.makeText(MainActivity.this, "图片读取失败", Toast.LENGTH_SHORT).show());
                     }
@@ -2082,15 +2301,40 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted) {
                 Toast.makeText(this, "✅ 已允许麦克风权限，现在可以语音对话了", Toast.LENGTH_SHORT).show();
-                if ("doctor".equals(activeTab)) {
+                if (startVoiceAfterRecordPerm) {
+                    startVoiceAfterRecordPerm = false;
+                    startChatVoiceCapture(false);
+                } else if ("doctor".equals(activeTab)) {
                     renderActiveTabPanel();
                 }
-            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-                Toast.makeText(this, "麦克风权限未开启，可再次点击按钮前往系统权限页开启", Toast.LENGTH_LONG).show();
             } else {
-                Toast.makeText(this, "未允许麦克风权限，语音对话暂不可用", Toast.LENGTH_SHORT).show();
+                startVoiceAfterRecordPerm = false;
+                if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    Toast.makeText(this, "麦克风权限未开启，可再次点击按钮前往系统权限页开启", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "未允许麦克风权限，语音对话暂不可用", Toast.LENGTH_SHORT).show();
+                }
+            }
+        } else if (requestCode == REQ_POST_NOTIFICATIONS) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                WirelessAdbPairer.startNotificationPairingFlow(this);
+            } else {
+                Toast.makeText(this, "需要通知权限才能在通知栏输入 6 位无线配对码", Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    @Override
+    public void onContinuousVoiceNextTurnRequested() {
+        runOnUiThread(() -> {
+            if (!activityVisible || isFinishing() || isDestroyed()) return;
+            if (!ConfigManager.isContinuousVoiceMode(this) || manualVoiceStop) return;
+            if (!UniversalVoiceEngine.isListening() && !CommandCoordinator.isAgentLoopRunning()) {
+                startChatVoiceCapture(true);
+            }
+        });
     }
 
     private void showCustomModelSwitcherDialog() {
@@ -2580,7 +2824,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         scroll.addView(box);
 
         TextView title = new TextView(this);
-        title.setText("⚙ ShellMind v" + BuildConfig.VERSION_NAME + " 模型与外观设置");
+        title.setText("⚙ ShellMind（随身外骨骼）v" + BuildConfig.VERSION_NAME + " 模型与外观设置");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(15.5f);
         title.setTypeface(null, Typeface.BOLD);
@@ -3175,7 +3419,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             });
             actionRow.addView(btnCopy);
 
-            if (ConfigManager.isPartEnabled(this, "luban-remote")) {
+            if (ConfigManager.isPartEnabled(this, "exo-remote")) {
                 Button btnEscalate = makeActionBtn("🧠 升维交主脑", "#231936", "#E879F9");
                 btnEscalate.setTextSize(11f);
                 btnEscalate.setPadding(dp(10), dp(2), dp(10), dp(2));

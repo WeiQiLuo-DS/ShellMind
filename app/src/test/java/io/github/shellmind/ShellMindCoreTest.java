@@ -188,17 +188,17 @@ public class ShellMindCoreTest {
                 + "192.168.43.200   0x1         0x0         00:00:00:00:00:00     *        ap0\n";
         String ipNeigh = "192.168.1.25 dev wlan0 lladdr 11:22:33:44:55:66 REACHABLE\n"
                 + "192.168.1.99 dev wlan0 FAILED\n";
-        List<String> ips = LubanRemoteClient.parseNeighborIpsFromArpAndIpNeigh(procArp, ipNeigh);
+        List<String> ips = ExoRemoteClient.parseNeighborIpsFromArpAndIpNeigh(procArp, ipNeigh);
         assertEquals(2, ips.size());
         assertTrue(ips.contains("192.168.43.105"));
         assertTrue(ips.contains("192.168.1.25"));
 
-        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("192.168.43.105"));
-        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("10.0.0.8"));
-        assertTrue(LubanRemoteClient.isPrivateLanOrLoopbackHost("172.20.1.2"));
-        assertFalse(LubanRemoteClient.isPrivateLanOrLoopbackHost("8.8.8.8"));
+        assertTrue(ExoRemoteClient.isPrivateLanOrLoopbackHost("192.168.43.105"));
+        assertTrue(ExoRemoteClient.isPrivateLanOrLoopbackHost("10.0.0.8"));
+        assertTrue(ExoRemoteClient.isPrivateLanOrLoopbackHost("172.20.1.2"));
+        assertFalse(ExoRemoteClient.isPrivateLanOrLoopbackHost("8.8.8.8"));
 
-        JSONObject cmd = LubanRemoteClient.buildContractV2CommandPayload(
+        JSONObject cmd = ExoRemoteClient.buildContractV2CommandPayload(
                 "对比温泉价格", "life", "l3_main", true, true, "k1");
         assertEquals(2, cmd.getInt("contractVersion"));
         assertEquals("life", cmd.getString("contextMode"));
@@ -221,16 +221,16 @@ public class ShellMindCoreTest {
     }
 
     @Test
-    public void lubanJointContractV2WireSeamAlignment() throws Exception {
+    public void exoJointContractV2WireSeamAlignment() throws Exception {
         assertEquals("http://192.168.1.8:8952/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("http://192.168.1.8:8952/api/workbench-v2/remote/"));
+                ExoRemoteClient.normalizeExoBaseUrl("http://192.168.1.8:8952/api/workbench-v2/remote/"));
         assertEquals("http://10.0.0.2:8952/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("http://10.0.0.2:8952/api/workbench-v2/remote"));
-        assertEquals("auto", LubanRemoteClient.inferRequestedTier("帮我去美团查价格", false));
-        assertEquals("l3_main", LubanRemoteClient.inferRequestedTier("查房态", true));
-        assertEquals("auto", LubanRemoteClient.inferRequestedTier("今天天气怎么样", false));
+                ExoRemoteClient.normalizeExoBaseUrl("http://10.0.0.2:8952/api/workbench-v2/remote"));
+        assertEquals("auto", ExoRemoteClient.inferRequestedTier("帮我去美团查价格", false));
+        assertEquals("l3_main", ExoRemoteClient.inferRequestedTier("查房态", true));
+        assertEquals("auto", ExoRemoteClient.inferRequestedTier("今天天气怎么样", false));
 
-        JSONObject v2Payload = LubanRemoteClient.buildContractV2CommandPayload(
+        JSONObject v2Payload = ExoRemoteClient.buildContractV2CommandPayload(
                 "去美团后台查价格", "life", "errand_no_qa", false, false, "k1");
         assertEquals(2, v2Payload.getInt("contractVersion"));
         assertEquals("errand_no_qa", v2Payload.getString("tier"));
@@ -301,13 +301,13 @@ public class ShellMindCoreTest {
     }
 
     @Test
-    public void lubanVirtualLanHostsAndTier() {
-        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("192.168.50.22"));
-        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("26.26.26.1"));
-        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("100.88.1.5"));
-        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("my-pc.local"));
-        assertFalse(LubanRemoteClient.isLocalOrVirtualLanHost("8.8.8.8"));
-        assertEquals("auto", LubanRemoteClient.inferRequestedTier("分析美团财报", false));
+    public void exoVirtualLanHostsAndTier() {
+        assertTrue(ExoRemoteClient.isLocalOrVirtualLanHost("192.168.50.22"));
+        assertTrue(ExoRemoteClient.isLocalOrVirtualLanHost("26.26.26.1"));
+        assertTrue(ExoRemoteClient.isLocalOrVirtualLanHost("100.88.1.5"));
+        assertTrue(ExoRemoteClient.isLocalOrVirtualLanHost("my-pc.local"));
+        assertFalse(ExoRemoteClient.isLocalOrVirtualLanHost("8.8.8.8"));
+        assertEquals("auto", ExoRemoteClient.inferRequestedTier("分析美团财报", false));
     }
 
     @Test
@@ -362,10 +362,10 @@ public class ShellMindCoreTest {
 
         JSONObject mergedCfg = CommandCoordinator.mergeConfigPatchArgs(new JSONObject()
                 .put("tts_mode", "OFF")
-                .put("luban_tier", "l1_web")
+                .put("exo_tier", "l1_web")
                 .put("patch", new JSONObject().put("haptic_enabled", false)));
         assertEquals("OFF", mergedCfg.getString("tts_mode"));
-        assertEquals("l1_web", mergedCfg.getString("luban_tier"));
+        assertEquals("l1_web", mergedCfg.getString("exo_tier"));
         assertFalse(mergedCfg.getBoolean("haptic_enabled"));
 
         JSONObject unknownTool = new JSONObject(CommandCoordinator.buildUnknownToolJson("bad_tool_xyz"));
@@ -610,10 +610,10 @@ public class ShellMindCoreTest {
 
     @Test
     public void lanCidrMatchingBypassesPhoneVpnOnlyForPhysicalSubnet() {
-        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.50.10", "192.168.50.20", 24));
-        assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.50.20", 24));
-        assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.50.20", 24));
-        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.50.22", "192.168.50.242", 24));
+        assertTrue(ExoRemoteClient.ipv4InCidr("192.168.50.10", "192.168.50.20", 24));
+        assertFalse(ExoRemoteClient.ipv4InCidr("10.197.17.111", "192.168.50.20", 24));
+        assertFalse(ExoRemoteClient.ipv4InCidr("100.88.1.5", "192.168.50.20", 24));
+        assertTrue(ExoRemoteClient.ipv4InCidr("192.168.50.22", "192.168.50.242", 24));
     }
 
     @Test
@@ -661,10 +661,10 @@ public class ShellMindCoreTest {
         final String[] savedToken = {""};
         MobileCompanionServer.ConfigBridge bridge = new MobileCompanionServer.ConfigBridge() {
             @Override public String getPairCode() { return "482915"; }
-            @Override public String getLubanToken() { return savedToken[0]; }
-            @Override public void savePairing(String lubanUrl, String lubanToken, String desktopName) {
-                savedUrl[0] = lubanUrl;
-                savedToken[0] = lubanToken;
+            @Override public String getHubToken() { return savedToken[0]; }
+            @Override public void savePairing(String hubUrl, String hubToken, String desktopName) {
+                savedUrl[0] = hubUrl;
+                savedToken[0] = hubToken;
             }
             @Override public String getDeviceId() { return "dev_test_01"; }
             @Override public String getDeviceName() { return "TestPhone"; }
@@ -696,14 +696,14 @@ public class ShellMindCoreTest {
 
             HttpResult badPair = httpRequest("POST", base + "/companion/pair", null,
                     new JSONObject().put("pairingCode", "000000")
-                            .put("lubanUrl", "http://127.0.0.1:8952/api/workbench-v2")
-                            .put("lubanToken", "tok_test_123").toString());
+                            .put("hubUrl", "http://127.0.0.1:8952/api/workbench-v2")
+                            .put("hubToken", "tok_test_123").toString());
             assertEquals(403, badPair.code);
 
             HttpResult goodPair = httpRequest("POST", base + "/companion/pair", null,
                     new JSONObject().put("pairingCode", "482915")
-                            .put("lubanUrl", "http://127.0.0.1:8952/api/workbench-v2")
-                            .put("lubanToken", "tok_test_123")
+                            .put("hubUrl", "http://127.0.0.1:8952/api/workbench-v2")
+                            .put("hubToken", "tok_test_123")
                             .put("desktopName", "Desktop-PC").toString());
             assertEquals(200, goodPair.code);
             assertEquals("tok_test_123", savedToken[0]);
@@ -855,27 +855,27 @@ public class ShellMindCoreTest {
     }
 
     @Test
-    public void lubanV3RoutingNormalizersAndDialogueRelayFormat() throws Exception {
-        assertEquals("auto", ConfigManager.normalizeLubanRouteMode(null));
-        assertEquals("prefer_luban", ConfigManager.normalizeLubanRouteMode("PREFER_LUBAN"));
-        assertEquals("prefer_luban", ConfigManager.normalizeLubanRouteMode("desktop_first"));
-        assertEquals("local_only", ConfigManager.normalizeLubanRouteMode("local_only"));
-        assertEquals("auto", ConfigManager.normalizeLubanRouteMode("unknown"));
+    public void exoV3RoutingNormalizersAndDialogueRelayFormat() throws Exception {
+        assertEquals("auto", ConfigManager.normalizeExoRouteMode(null));
+        assertEquals("prefer_exo", ConfigManager.normalizeExoRouteMode("PREFER_EXO"));
+        assertEquals("prefer_exo", ConfigManager.normalizeExoRouteMode("desktop_first"));
+        assertEquals("local_only", ConfigManager.normalizeExoRouteMode("local_only"));
+        assertEquals("auto", ConfigManager.normalizeExoRouteMode("unknown"));
 
-        assertEquals("auto", ConfigManager.normalizeLubanPreferredTier("anything"));
-        assertEquals("l1_web", ConfigManager.normalizeLubanPreferredTier("L1_WEB"));
-        assertEquals("errand_no_qa", ConfigManager.normalizeLubanPreferredTier("errand_no_qa"));
-        assertEquals("l3_main", ConfigManager.normalizeLubanPreferredTier("l3_main"));
+        assertEquals("auto", ConfigManager.normalizeExoPreferredTier("anything"));
+        assertEquals("l1_web", ConfigManager.normalizeExoPreferredTier("L1_WEB"));
+        assertEquals("errand_no_qa", ConfigManager.normalizeExoPreferredTier("errand_no_qa"));
+        assertEquals("l3_main", ConfigManager.normalizeExoPreferredTier("l3_main"));
 
-        assertEquals("life", ConfigManager.normalizeLubanContextMode(null));
-        assertEquals("engineering", ConfigManager.normalizeLubanContextMode("ENGINEERING"));
-        assertEquals("life", ConfigManager.normalizeLubanContextMode("other"));
+        assertEquals("life", ConfigManager.normalizeExoContextMode(null));
+        assertEquals("engineering", ConfigManager.normalizeExoContextMode("ENGINEERING"));
+        assertEquals("life", ConfigManager.normalizeExoContextMode("other"));
 
-        assertEquals("桌面鲁班 · 主脑", CommandCoordinator.formatLubanModelTag("l3_main", false));
-        assertEquals("桌面鲁班 · 主脑", CommandCoordinator.formatLubanModelTag("l1_web", true));
-        assertEquals("桌面鲁班 · 快查", CommandCoordinator.formatLubanModelTag("errand_no_qa", false));
-        assertEquals("桌面鲁班 · 免费草稿", CommandCoordinator.formatLubanModelTag("l1_web", false));
-        assertEquals("桌面鲁班 · 智能分级", CommandCoordinator.formatLubanModelTag("auto", false));
+        assertEquals("桌面外骨骼 · 主脑", CommandCoordinator.formatExoModelTag("l3_main", false));
+        assertEquals("桌面外骨骼 · 主脑", CommandCoordinator.formatExoModelTag("l1_web", true));
+        assertEquals("桌面外骨骼 · 快查", CommandCoordinator.formatExoModelTag("errand_no_qa", false));
+        assertEquals("桌面外骨骼 · 免费草稿", CommandCoordinator.formatExoModelTag("l1_web", false));
+        assertEquals("桌面外骨骼 · 智能分级", CommandCoordinator.formatExoModelTag("auto", false));
 
         JSONObject relayResp = new JSONObject()
                 .put("reqId", "rev_abc")
@@ -889,7 +889,7 @@ public class ShellMindCoreTest {
                                 .put("actor", "human:mobile")
                                 .put("to", "@coordinator")
                                 .put("message", "查进度"))));
-        JSONObject normalized = LubanRemoteClient.normalizeReverseDialogueResponse(relayResp);
+        JSONObject normalized = ExoRemoteClient.normalizeReverseDialogueResponse(relayResp);
         assertNotNull(normalized);
         assertTrue(normalized.getBoolean("ok"));
         assertEquals(200, normalized.getInt("httpCode"));
@@ -900,7 +900,7 @@ public class ShellMindCoreTest {
                 .put("ok", false)
                 .put("status", 400)
                 .put("reply", "dialogue 需要非空的 message 内容");
-        JSONObject normalizedErr = LubanRemoteClient.normalizeReverseDialogueResponse(relayErr);
+        JSONObject normalizedErr = ExoRemoteClient.normalizeReverseDialogueResponse(relayErr);
         assertNotNull(normalizedErr);
         assertFalse(normalizedErr.getBoolean("ok"));
         assertEquals(400, normalizedErr.getInt("httpCode"));
@@ -938,45 +938,45 @@ public class ShellMindCoreTest {
 
     @Test
     public void urgentCommandDetectionAndPayloadFlag() throws Exception {
-        assertTrue(LubanRemoteClient.isUrgentCommandText("急单：查酒店"));
-        assertTrue(LubanRemoteClient.isUrgentCommandText("急单:查机票"));
-        assertTrue(LubanRemoteClient.isUrgentCommandText("  加急：修bug"));
-        assertTrue(LubanRemoteClient.isUrgentCommandText("请加急:核对订单"));
-        assertTrue(LubanRemoteClient.isUrgentCommandText("⚡ 修bug"));
-        assertFalse(LubanRemoteClient.isUrgentCommandText("普通问题"));
-        assertFalse(LubanRemoteClient.isUrgentCommandText(""));
-        assertFalse(LubanRemoteClient.isUrgentCommandText(null));
+        assertTrue(ExoRemoteClient.isUrgentCommandText("急单：查酒店"));
+        assertTrue(ExoRemoteClient.isUrgentCommandText("急单:查机票"));
+        assertTrue(ExoRemoteClient.isUrgentCommandText("  加急：修bug"));
+        assertTrue(ExoRemoteClient.isUrgentCommandText("请加急:核对订单"));
+        assertTrue(ExoRemoteClient.isUrgentCommandText("⚡ 修bug"));
+        assertFalse(ExoRemoteClient.isUrgentCommandText("普通问题"));
+        assertFalse(ExoRemoteClient.isUrgentCommandText(""));
+        assertFalse(ExoRemoteClient.isUrgentCommandText(null));
 
-        JSONObject urgentPayload = LubanRemoteClient.buildContractV2CommandPayload(
+        JSONObject urgentPayload = ExoRemoteClient.buildContractV2CommandPayload(
                 "急单：查酒店", "life", "auto", false, false, "k_urg");
         assertTrue(urgentPayload.getBoolean("urgent"));
 
-        JSONObject normalPayload = LubanRemoteClient.buildContractV2CommandPayload(
+        JSONObject normalPayload = ExoRemoteClient.buildContractV2CommandPayload(
                 "普通问题", "life", "auto", false, false, "k_norm");
         assertFalse(normalPayload.getBoolean("urgent"));
 
-        JSONObject forcedUrgentPayload = LubanRemoteClient.buildContractV2CommandPayload(
+        JSONObject forcedUrgentPayload = ExoRemoteClient.buildContractV2CommandPayload(
                 "普通问题", "life", "auto", false, false, "k_force", true);
         assertTrue(forcedUrgentPayload.getBoolean("urgent"));
     }
 
     @Test
     public void artifactUploadValidationAndSchema() throws Exception {
-        JSONObject emptyRes = LubanRemoteClient.uploadMobileArtifact(
+        JSONObject emptyRes = ExoRemoteClient.uploadMobileArtifact(
                 null, "", "测试截图", "T-1", "note", "");
         assertNotNull(emptyRes);
         assertFalse(emptyRes.getBoolean("ok"));
         assertEquals("empty_artifact_payload", emptyRes.getString("error"));
 
-        JSONObject missingCtxRes = LubanRemoteClient.uploadMobileArtifact(
+        JSONObject missingCtxRes = ExoRemoteClient.uploadMobileArtifact(
                 null, "ZmFrZS1qcGVn", "测试截图", "T-1", "note", null);
         assertNotNull(missingCtxRes);
         assertFalse(missingCtxRes.getBoolean("ok"));
         assertEquals("missing_context", missingCtxRes.getString("error"));
 
-        JSONObject lubanDecl = AiRouterClient.buildLubanRemoteToolDeclaration();
-        assertEquals("luban_remote", lubanDecl.getString("name"));
-        JSONObject props = lubanDecl.getJSONObject("parameters").getJSONObject("properties");
+        JSONObject exoDecl = AiRouterClient.buildExoRemoteToolDeclaration();
+        assertEquals("exo_remote", exoDecl.getString("name"));
+        JSONObject props = exoDecl.getJSONObject("parameters").getJSONObject("properties");
         assertTrue(props.getJSONObject("action").getString("description").contains("artifact_upload"));
         assertTrue(props.has("label"));
         assertTrue(props.has("note"));

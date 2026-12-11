@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "填写版本号（如 v2.4.1）即自动发布正式 GitHub Release；留空则仅执行构建检查"
+        description: "填写版本号（如 v3.2.0）即自动发布正式 GitHub Release；留空则仅执行构建检查"
         required: false
         type: string
         default: ""
@@ -150,13 +150,15 @@ jobs:
           SHA_PATH: ${{ steps.build_release.outputs.sha_path }}
         run: |
           cat > dist/release-notes.md <<'EOF'
-          ## ShellMind 正式版安装包（免 Root 安卓随身 AI 助手）
+          ## ShellMind（随身外骨骼）正式版安装包（免 Root 安卓随身 AI 助手）
 
           - **怎么装**：在下方 Assets 直接点击 `.apk` 文件下载并安装到 Android 8.0+ 手机（不用登录 GitHub，也不用解压）。
-          - **升级不丢配置**：由固定正式签名证书在 GitHub Actions 自动编译并验签生成，后续新版本直接点开覆盖安装，API Key、备忘记忆和电脑授权全部保留（**千万别先卸载或清数据**）。
-          - **新手帮助**：
+          - **升级不丢配置**：由固定正式签名证书在 GitHub Actions 自动编译并验签生成，后续新版本直接点开覆盖安装，API Key、备忘记忆、应用配方和电脑授权全部保留（**千万别先卸载或清数据**）。
+          - **相关链接**：
+            - [在线交互演示（网页直接体验）](https://weiqiluo-hias.github.io/ShellMind/)
             - [纯小白安装与避坑指南](https://github.com/WeiQiLuo-HIAS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
             - [AI 自动装机与一次性授权剧本](https://github.com/WeiQiLuo-HIAS/ShellMind/blob/main/AI_SETUP.md)
+            - [配套电脑端：DSH 外骨骼工作台（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)
 
           ### 校验信息
           ```text
@@ -169,7 +171,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" \
               --target "$GITHUB_SHA" \
-              --title "ShellMind $RELEASE_TAG" \
+              --title "ShellMind（随身外骨骼）$RELEASE_TAG" \
               --notes-file dist/release-notes.md \
               --latest
           fi

@@ -48,19 +48,21 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 桌面端鲁班工作台 (dsh-luban /api/workbench-v2) 双向无线联动客户端 (Joint Contract v2)：
- * 1. 支持同 Wi-Fi / 手机开热点免数据线自动发现（UDP 广播 + mDNS + ARP 邻居表 + 动态端口回退探测 + candidateUrls）；
+ * 桌面端 DSH 外骨骼工作台 (dsh-exoskeleton /api/workbench-v2) 双向无线联动客户端 (Joint Contract v2)：
+ * 1. 支持同 Wi-Fi / 手机开热点免数据线自动发现（UDP 广播 + mDNS _dsh-exoskeleton._tcp. + ARP 邻居表 + 动态端口回退探测 + candidateUrls）；
  * 2. 支持手机端 0 付费 API 委托桌面端「四级算力调度（L1 网页 / L2 氢快反 / L3 主脑）」及「🧠 升维去草稿」；
- * 3. 支持后台长轮询拉取桌面氢外勤工单，调用 BgVirtualDisplayManager 在隐身副屏跑原生 App 并回传结果。
+ * 3. 支持后台长轮询拉取桌面外勤工单，调用 BgVirtualDisplayManager 在隐身副屏跑原生 App 并回传结果。
  */
-public class LubanRemoteClient {
+public class ExoRemoteClient {
 
     private static final int DEFAULT_PORT = 8952;
-    static final int[] FALLBACK_LUBAN_PORTS = {
+    static final int[] FALLBACK_EXO_PORTS = {
             8952, 8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962
     };
     private static final int HUB_UDP_DISCOVERY_PORT = 8954;
-    private static final String HUB_NSD_SERVICE_TYPE = "_dsh-luban._tcp.";
+    static final String HUB_NSD_SERVICE_TYPE = "_dsh-exoskeleton._tcp.";
+    static final String UDP_PROBE_FIND_HUB = "DSH_EXOSKELETON_FIND_HUB";
+    static final String UDP_PROBE_DISCOVER = "DSH_EXOSKELETON_DISCOVER";
     private static final int POLL_OK_HANDLED = 1;
     private static final int POLL_OK_IDLE = 0;
     private static final int POLL_AUTH_FAIL = -1;
@@ -305,20 +307,22 @@ public class LubanRemoteClient {
             JSONObject obj = new JSONObject(jsonBody.trim());
             int lanPort = obj.optInt("lanPort", obj.optInt("port", -1));
             JSONArray urlsArr = obj.optJSONArray("urls");
+            if (urlsArr == null) urlsArr = obj.optJSONArray("hubUrls");
             if (urlsArr != null) {
                 for (int i = 0; i < urlsArr.length(); i++) {
                     String raw = urlsArr.optString(i, "").trim();
                     if (!raw.isEmpty()) {
-                        String norm = normalizeLubanBaseUrl(raw);
+                        String norm = normalizeExoBaseUrl(raw);
                         if (norm.startsWith("http://") || norm.startsWith("https://")) {
                             out.add(norm);
                         }
                     }
                 }
             }
-            String singleUrl = obj.optString("apiBase", obj.optString("url", obj.optString("lubanUrl", ""))).trim();
+            String singleUrl = obj.optString("apiBase",
+                    obj.optString("url", obj.optString("hubUrl", ""))).trim();
             if (!singleUrl.isEmpty()) {
-                String norm = normalizeLubanBaseUrl(singleUrl);
+                String norm = normalizeExoBaseUrl(singleUrl);
                 if (norm.startsWith("http://") || norm.startsWith("https://")) {
                     out.add(norm);
                 }
@@ -335,15 +339,15 @@ public class LubanRemoteClient {
         Set<String> merged = new LinkedHashSet<>();
         for (String u : newUrls) {
             if (u != null && !u.trim().isEmpty()) {
-                String norm = normalizeLubanBaseUrl(u);
+                String norm = normalizeExoBaseUrl(u);
                 if (!norm.isEmpty()) merged.add(norm);
             }
         }
-        String existing = ConfigManager.getLubanCandidates(ctx);
+        String existing = ConfigManager.getHubCandidates(ctx);
         if (!existing.isEmpty()) {
             for (String u : existing.split(",")) {
                 if (u != null && !u.trim().isEmpty()) {
-                    String norm = normalizeLubanBaseUrl(u);
+                    String norm = normalizeExoBaseUrl(u);
                     if (!norm.isEmpty()) merged.add(norm);
                 }
             }
@@ -354,7 +358,7 @@ public class LubanRemoteClient {
                 if (csv.length() > 0) csv.append(',');
                 csv.append(u);
             }
-            ConfigManager.saveLubanCandidates(ctx, csv.toString());
+            ConfigManager.saveHubCandidates(ctx, csv.toString());
         }
     }
 
@@ -373,7 +377,7 @@ public class LubanRemoteClient {
         }
         for (String raw : rawUrls) {
             try {
-                String norm = normalizeLubanBaseUrl(raw);
+                String norm = normalizeExoBaseUrl(raw);
                 if (!norm.isEmpty()) {
                     int p = new URL(norm).getPort();
                     if (p > 0 && p <= 65535) {
@@ -382,7 +386,7 @@ public class LubanRemoteClient {
                 }
             } catch (Throwable ignored) {}
         }
-        for (int p : FALLBACK_LUBAN_PORTS) {
+        for (int p : FALLBACK_EXO_PORTS) {
             ports.add(p);
         }
         return new ArrayList<>(ports);
@@ -440,8 +444,8 @@ public class LubanRemoteClient {
 
             List<InetAddress> bcasts = collectBroadcastAddresses();
             byte[][] probes = new byte[][]{
-                    "DSH_LUBAN_FIND_HUB".getBytes(StandardCharsets.UTF_8),
-                    "DSH_LUBAN_DISCOVER".getBytes(StandardCharsets.UTF_8)
+                    UDP_PROBE_FIND_HUB.getBytes(StandardCharsets.UTF_8),
+                    UDP_PROBE_DISCOVER.getBytes(StandardCharsets.UTF_8)
             };
             for (InetAddress bcast : bcasts) {
                 for (byte[] probe : probes) {
@@ -520,13 +524,13 @@ public class LubanRemoteClient {
         return new ArrayList<>(found);
     }
 
-    public static String discoverDesktopLubanUrl(Context ctx) {
+    public static String discoverDesktopExoUrl(Context ctx) {
         if (ctx == null) return "未找到有效上下文";
         captureAppContext(ctx);
         Set<String> fastCandidates = new LinkedHashSet<>();
         Set<String> explicitSavedBases = new LinkedHashSet<>();
 
-        // 0. 优先动态探测：Wi-Fi 物理网卡 UDP 广播 + mDNS (_dsh-luban._tcp.) 自动发现动态端口
+        // 0. 优先动态探测：Wi-Fi 物理网卡 UDP 广播 + mDNS (_dsh-exoskeleton._tcp.) 自动发现动态端口
         List<String> dynamicDiscovered = new ArrayList<>();
         dynamicDiscovered.addAll(discoverHubViaUdpBroadcast(ctx));
         dynamicDiscovered.addAll(discoverHubViaNsd(ctx));
@@ -541,14 +545,14 @@ public class LubanRemoteClient {
             }
         }
 
-        String rawSaved = ConfigManager.getLubanUrl(ctx);
+        String rawSaved = ConfigManager.getHubUrl(ctx);
         String saved = trimSlash(rawSaved);
         if (!saved.isEmpty()) {
             fastCandidates.add(saved);
             explicitSavedBases.add(saved);
         }
 
-        String savedCandidates = ConfigManager.getLubanCandidates(ctx);
+        String savedCandidates = ConfigManager.getHubCandidates(ctx);
         if (!savedCandidates.isEmpty()) {
             for (String u : savedCandidates.split(",")) {
                 String clean = trimSlash(u.trim());
@@ -594,12 +598,12 @@ public class LubanRemoteClient {
         }
 
         if (winner != null && !winner.isEmpty()) {
-            ConfigManager.saveLubanPairing(ctx, winner, null, null);
+            ConfigManager.saveExoPairing(ctx, winner, null, null);
             mergeAndSaveCandidateUrls(ctx, Collections.singletonList(winner));
             startOrEnsureMobileWorkerLoop(ctx);
-            return "✅ 已自动发现桌面鲁班并切换至: " + winner;
+            return "✅ 已自动发现桌面外骨骼并切换至: " + winner;
         }
-        return "⚠ 暂未扫到在线桌面鲁班。请确认电脑已启动 dsh-luban 且手机与电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
+        return "⚠ 暂未扫到在线桌面外骨骼。请确认电脑已启动 dsh-exoskeleton 且手机与电脑连着同一 Wi-Fi、手机热点或 USB 数据线。";
     }
 
     private static String probeFirstReachableBase(List<String> bases) {
@@ -614,7 +618,7 @@ public class LubanRemoteClient {
         try {
             for (final String base : bases) {
                 final boolean allowAny = explicitSavedBases != null && explicitSavedBases.contains(base);
-                ecs.submit(() -> checkLubanPingOrState(base, allowAny) ? base : null);
+                ecs.submit(() -> checkExoPingOrState(base, allowAny) ? base : null);
             }
             long deadline = System.currentTimeMillis() + Math.max(500L, budgetMs);
             int remaining = bases.size();
@@ -637,11 +641,11 @@ public class LubanRemoteClient {
         return null;
     }
 
-    private static boolean checkLubanPingOrState(String base) {
-        return checkLubanPingOrState(base, false);
+    private static boolean checkExoPingOrState(String base) {
+        return checkExoPingOrState(base, false);
     }
 
-    private static boolean checkLubanPingOrState(String base, boolean allowAnyExplicitUrl) {
+    private static boolean checkExoPingOrState(String base, boolean allowAnyExplicitUrl) {
         int pingCode = probeSingleEndpoint(base + "/remote/ping", allowAnyExplicitUrl);
         if (pingCode == 200 || pingCode == 401 || pingCode == 403) {
             return true;
@@ -652,6 +656,11 @@ public class LubanRemoteClient {
             return stateCode == 200 || stateCode == 401 || stateCode == 403;
         }
         return false;
+    }
+
+    static boolean isValidPingBody(String body) {
+        if (body == null || body.isEmpty()) return false;
+        return body.contains("dsh-exoskeleton") || body.contains("seq") || body.contains("contractVersion");
     }
 
     private static int probeSingleEndpoint(String urlStr, boolean allowAnyExplicitUrl) {
@@ -673,7 +682,7 @@ public class LubanRemoteClient {
             int code = conn.getResponseCode();
             if (code == 200) {
                 String body = readStream(conn.getInputStream());
-                if (body.contains("dsh-luban") || body.contains("seq") || body.contains("contractVersion")) {
+                if (isValidPingBody(body)) {
                     return 200;
                 }
                 return -1;
@@ -734,19 +743,19 @@ public class LubanRemoteClient {
         captureAppContext(ctx);
         if (ctx == null) {
             return new ProbeStatus(false, false, 0,
-                    "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）", null);
+                    "尚未配对桌面端（可在「桌面外骨骼」自动搜寻动态端口或导入配对）", null);
         }
-        if (!ConfigManager.isPartEnabled(ctx, "luban-remote")) {
-            return new ProbeStatus(false, false, 0, "桌面鲁班远控开关已关闭", null);
+        if (!ConfigManager.isPartEnabled(ctx, "exo-remote")) {
+            return new ProbeStatus(false, false, 0, "桌面外骨骼远控开关已关闭", null);
         }
         if (resetSeq) lastSeq = 0;
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String base = trimSlash(ConfigManager.getHubUrl(ctx));
         if (base.isEmpty()) {
             return new ProbeStatus(false, false, 0,
-                    "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）", null);
+                    "尚未配对桌面端（可在「桌面外骨骼」自动搜寻动态端口或导入配对）", null);
         }
-        String token = ConfigManager.getLubanToken(ctx);
-        String ws = ConfigManager.getLubanWorkspace(ctx);
+        String token = ConfigManager.getHubToken(ctx);
+        String ws = ConfigManager.getHubWorkspace(ctx);
 
         StringBuilder urlSb = new StringBuilder(base)
                 .append("/remote/state?sinceSeq=").append(lastSeq);
@@ -774,21 +783,21 @@ public class LubanRemoteClient {
 
                 JSONObject activeQ = extractOpenQuestion(json);
                 if (activeQ != null) {
-                    OverlayHudManager.renderLubanQuestion(ctx, activeQ);
+                    OverlayHudManager.renderExoQuestion(ctx, activeQ);
                 }
                 return new ProbeStatus(true, true, code,
-                        "桌面端 dsh-luban 在线已连接 (seq=" + lastSeq + ")", json);
+                        "桌面端 dsh-exoskeleton 在线已连接 (seq=" + lastSeq + ")", json);
             }
 
             if (code == 401 || code == 403) {
                 return new ProbeStatus(true, false, code,
-                        "桌面端 dsh-luban 在线（端口已通，等待填写或更新配对 Token）", null);
+                        "桌面端 dsh-exoskeleton 在线（端口已通，等待填写或更新配对 Token）", null);
             }
 
             return new ProbeStatus(true, false, code, "桌面端返回 HTTP " + code + ": " + body, null);
         } catch (Throwable e) {
             return new ProbeStatus(false, false, -1,
-                    "未连上桌面鲁班 (" + base + ": " + e.getMessage() + ")", null);
+                    "未连上桌面外骨骼 (" + base + ": " + e.getMessage() + ")", null);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -816,13 +825,13 @@ public class LubanRemoteClient {
         return escalateToMainBrain ? "l3_main" : "auto";
     }
 
-    public static DelegateResult delegatePromptToLuban(Context ctx, String prompt, boolean escalateToMainBrain) {
+    public static DelegateResult delegatePromptToExo(Context ctx, String prompt, boolean escalateToMainBrain) {
         captureAppContext(ctx);
-        String configuredTier = (ctx != null) ? ConfigManager.getLubanPreferredTier(ctx) : "auto";
+        String configuredTier = (ctx != null) ? ConfigManager.getExoPreferredTier(ctx) : "auto";
         String tier = escalateToMainBrain
                 ? "l3_main"
                 : ((configuredTier != null && !configuredTier.trim().isEmpty()) ? configuredTier.trim() : "auto");
-        String contextMode = (ctx != null) ? ConfigManager.getLubanContextMode(ctx) : "life";
+        String contextMode = (ctx != null) ? ConfigManager.getExoContextMode(ctx) : "life";
         return sendContractCommandInternal(ctx, prompt, contextMode, tier, escalateToMainBrain, false, null);
     }
 
@@ -838,11 +847,11 @@ public class LubanRemoteClient {
         if (command == null || command.trim().isEmpty()) {
             return new DelegateResult(false, "空远控命令", tier);
         }
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String base = trimSlash(ConfigManager.getHubUrl(ctx));
         if (base.isEmpty()) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+                base = trimSlash(ConfigManager.getHubUrl(ctx));
             }
         }
         if (base.isEmpty()) {
@@ -854,10 +863,10 @@ public class LubanRemoteClient {
                     return rev;
                 }
             }
-            return new DelegateResult(false, "❌ 尚未配对桌面端（请先自动搜寻或导入桌面鲁班配对信息）", tier);
+            return new DelegateResult(false, "❌ 尚未配对桌面端（请先自动搜寻或导入桌面外骨骼配对信息）", tier);
         }
-        String token = ConfigManager.getLubanToken(ctx);
-        String ws = ConfigManager.getLubanWorkspace(ctx);
+        String token = ConfigManager.getHubToken(ctx);
+        String ws = ConfigManager.getHubWorkspace(ctx);
 
         DelegateResult firstAttempt = postCommandToBase(base, token, ws, command,
                 contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
@@ -865,9 +874,9 @@ public class LubanRemoteClient {
             return firstAttempt;
         }
         if (firstAttempt.replyMarkdown.startsWith("❌")) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                String newBase = trimSlash(ConfigManager.getHubUrl(ctx));
                 DelegateResult retry = postCommandToBase(newBase, token, ws, command,
                         contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, true);
                 return retry;
@@ -903,8 +912,8 @@ public class LubanRemoteClient {
             if (!txt.isEmpty()) shown = txt;
         }
         String prefix = escalateToMainBrain
-                ? "✅ 已升维并发送至桌面鲁班高智商主脑：\n"
-                : "✅ 桌面鲁班已接收 `" + command.trim() + "`：\n";
+                ? "✅ 已升维并发送至桌面外骨骼高智商主脑：\n"
+                : "✅ 桌面外骨骼已接收 `" + command.trim() + "`：\n";
         return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier);
     }
 
@@ -921,7 +930,7 @@ public class LubanRemoteClient {
                 || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
             String detail = !err.isEmpty() ? err : revResp.optString("reply", status);
             return new DelegateResult(false,
-                    "⚠ 桌面鲁班反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier);
+                    "⚠ 桌面外骨骼反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier);
         }
         return formatCommandSuccess(command, tier, escalateToMainBrain, revResp, "");
     }
@@ -971,15 +980,15 @@ public class LubanRemoteClient {
                 } catch (Throwable ignored) {}
                 return formatCommandSuccess(command, tier, escalateToMainBrain, obj, body);
             }
-            return new DelegateResult(false, "⚠ 桌面鲁班返回 HTTP " + code + ": " + body, tier);
+            return new DelegateResult(false, "⚠ 桌面外骨骼返回 HTTP " + code + ": " + body, tier);
         } catch (IOException ioe) {
             if (allowReverseRelay && MobileCompanionServer.isRunning()) {
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) return rev;
             }
-            return new DelegateResult(false, "❌ 桌面鲁班连接失败: " + ioe.getMessage(), tier);
+            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + ioe.getMessage(), tier);
         } catch (Throwable e) {
-            return new DelegateResult(false, "❌ 桌面鲁班连接失败: " + e.getMessage(), tier);
+            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + e.getMessage(), tier);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -987,19 +996,19 @@ public class LubanRemoteClient {
 
     public static void startOrEnsureMobileWorkerLoop(Context ctx) {
         captureAppContext(ctx);
-        if (ctx == null || !ConfigManager.isPartEnabled(ctx, "luban-remote")) return;
+        if (ctx == null || !ConfigManager.isPartEnabled(ctx, "exo-remote")) return;
         final Context app = ctx.getApplicationContext();
         MobileCompanionServer.ensureStarted(app);
-        String token = ConfigManager.getLubanToken(ctx);
+        String token = ConfigManager.getHubToken(ctx);
         if (token.isEmpty()) return;
         if (!workerLoopStarted.compareAndSet(false, true)) return;
 
         Thread t = new Thread(() -> {
             int backoffMs = 4000;
             int consecutiveNetFailures = 0;
-            while (ConfigManager.isPartEnabled(app, "luban-remote")) {
+            while (ConfigManager.isPartEnabled(app, "exo-remote")) {
                 try {
-                    String tkn = ConfigManager.getLubanToken(app);
+                    String tkn = ConfigManager.getHubToken(app);
                     if (tkn.isEmpty()) {
                         Thread.sleep(10000);
                         continue;
@@ -1015,7 +1024,7 @@ public class LubanRemoteClient {
                         consecutiveNetFailures++;
                         if (consecutiveNetFailures >= 2) {
                             try {
-                                discoverDesktopLubanUrl(app);
+                                discoverDesktopExoUrl(app);
                             } catch (Throwable ignored) {}
                             consecutiveNetFailures = 0;
                         }
@@ -1030,7 +1039,7 @@ public class LubanRemoteClient {
                     consecutiveNetFailures++;
                     if (consecutiveNetFailures >= 2) {
                         try {
-                            discoverDesktopLubanUrl(app);
+                            discoverDesktopExoUrl(app);
                         } catch (Throwable ignored) {}
                         consecutiveNetFailures = 0;
                     }
@@ -1039,17 +1048,17 @@ public class LubanRemoteClient {
                 }
             }
             workerLoopStarted.set(false);
-        }, "sm_luban_mobile_worker");
+        }, "sm_exo_mobile_worker");
         t.setDaemon(true);
         t.start();
     }
 
     private static int pollAndExecuteOnce(Context app) throws Exception {
-        String base = trimSlash(ConfigManager.getLubanUrl(app));
+        String base = trimSlash(ConfigManager.getHubUrl(app));
         if (base.isEmpty()) {
             return POLL_HTTP_ERR;
         }
-        String token = ConfigManager.getLubanToken(app);
+        String token = ConfigManager.getHubToken(app);
         String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
                 ? android.os.Build.MODEL.trim() : "Android-Phone";
         String deviceId = "";
@@ -1164,6 +1173,59 @@ public class LubanRemoteClient {
         return sendRemoteCommand(ctx, cmd, idem);
     }
 
+    private static String stripDataUriPrefix(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("data:")) {
+            int comma = s.indexOf(',');
+            if (comma >= 0 && comma + 1 < s.length()) {
+                return s.substring(comma + 1).trim();
+            }
+        }
+        return s;
+    }
+
+    public static JSONObject uploadMobileArtifact(
+            Context ctx,
+            String mediaBase64,
+            String mimeType,
+            String filename,
+            String note
+    ) {
+        captureAppContext(ctx);
+        String rawB64 = stripDataUriPrefix(mediaBase64);
+        if (rawB64.isEmpty()) {
+            return buildDialogueErrorJson("empty_artifact_payload");
+        }
+        if (ctx == null) {
+            return buildDialogueErrorJson("missing_context");
+        }
+        String cleanMime = (mimeType != null && !mimeType.trim().isEmpty())
+                ? mimeType.trim() : "application/octet-stream";
+        String cleanName = filename != null ? filename.trim() : "";
+        String cleanNote = note != null ? note.trim() : "";
+
+        JSONObject body = new JSONObject();
+        try {
+            body.put("mimeType", cleanMime);
+            if (!cleanName.isEmpty()) {
+                body.put("filename", cleanName);
+                body.put("label", cleanName);
+            } else if (!cleanNote.isEmpty()) {
+                body.put("label", cleanNote);
+            }
+            if (!cleanNote.isEmpty()) body.put("note", cleanNote);
+            body.put("mediaBase64", rawB64);
+            if (cleanMime.startsWith("image/")) {
+                body.put("imageJpegB64", rawB64);
+            } else if (cleanMime.startsWith("audio/")) {
+                body.put("audioWavB64", rawB64);
+            }
+        } catch (Throwable ignored) {}
+
+        return postArtifactBody(ctx, body);
+    }
+
     public static JSONObject uploadMobileArtifact(
             Context ctx,
             String imageJpegB64,
@@ -1173,7 +1235,7 @@ public class LubanRemoteClient {
             String html
     ) {
         captureAppContext(ctx);
-        String img = imageJpegB64 != null ? imageJpegB64.trim() : "";
+        String img = stripDataUriPrefix(imageJpegB64);
         String htmlStr = html != null ? html.trim() : "";
         if (img.isEmpty() && htmlStr.isEmpty()) {
             return buildDialogueErrorJson("empty_artifact_payload");
@@ -1185,29 +1247,36 @@ public class LubanRemoteClient {
         JSONObject body = new JSONObject();
         try {
             body.put("imageJpegB64", img);
+            if (!img.isEmpty()) {
+                body.put("mimeType", "image/jpeg");
+            }
             if (label != null && !label.trim().isEmpty()) body.put("label", label.trim());
             if (ticketId != null && !ticketId.trim().isEmpty()) body.put("ticketId", ticketId.trim());
             if (note != null && !note.trim().isEmpty()) body.put("note", note.trim());
             if (!htmlStr.isEmpty()) body.put("html", htmlStr);
         } catch (Throwable ignored) {}
 
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        return postArtifactBody(ctx, body);
+    }
+
+    private static JSONObject postArtifactBody(Context ctx, JSONObject body) {
+        String base = trimSlash(ConfigManager.getHubUrl(ctx));
         if (base.isEmpty()) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+                base = trimSlash(ConfigManager.getHubUrl(ctx));
             }
         }
         if (base.isEmpty()) {
             return buildDialogueErrorJson("not_paired_with_desktop");
         }
-        String token = ConfigManager.getLubanToken(ctx);
+        String token = ConfigManager.getHubToken(ctx);
         try {
             return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
         } catch (IOException firstIoErr) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                String newBase = trimSlash(ConfigManager.getHubUrl(ctx));
                 try {
                     return postJsonWithHeaders(newBase + "/remote/mobile/artifact", token, body, 2500, 12000);
                 } catch (Throwable retryErr) {
@@ -1324,11 +1393,11 @@ public class LubanRemoteClient {
             JSONObject postBody,
             JSONObject relayPayload
     ) {
-        String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String base = trimSlash(ConfigManager.getHubUrl(ctx));
         if (base.isEmpty()) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+                base = trimSlash(ConfigManager.getHubUrl(ctx));
             }
         }
         if (base.isEmpty()) {
@@ -1341,13 +1410,13 @@ public class LubanRemoteClient {
             }
             return buildDialogueErrorJson("not_paired_with_desktop");
         }
-        String token = ConfigManager.getLubanToken(ctx);
+        String token = ConfigManager.getHubToken(ctx);
         try {
             return requestDialogueOnce(base + relPath, method, token, postBody);
         } catch (Throwable firstErr) {
-            String disc = discoverDesktopLubanUrl(ctx);
+            String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
-                String newBase = trimSlash(ConfigManager.getLubanUrl(ctx));
+                String newBase = trimSlash(ConfigManager.getHubUrl(ctx));
                 try {
                     return requestDialogueOnce(newBase + relPath, method, token, postBody);
                 } catch (Throwable ignored) {}
@@ -1483,7 +1552,7 @@ public class LubanRemoteClient {
         return null;
     }
 
-    static String normalizeLubanBaseUrl(String url) {
+    static String normalizeExoBaseUrl(String url) {
         if (url == null) return "";
         String trimmed = url.trim();
         if (trimmed.isEmpty()) return "";
@@ -1527,7 +1596,7 @@ public class LubanRemoteClient {
     }
 
     private static String trimSlash(String url) {
-        return normalizeLubanBaseUrl(url);
+        return normalizeExoBaseUrl(url);
     }
 
     private static String readFileTextQuietly(String path) {

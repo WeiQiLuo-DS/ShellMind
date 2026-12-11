@@ -10,10 +10,10 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 鲁班统一指令协调中枢 (CommandCoordinator)：
- * 同时服务 L0/L1 无抢焦悬浮窗与 L2 全景工作台面：
+ * ShellMind（随身外骨骼）统一指令协调中枢 (CommandCoordinator)：
+ * 同时服务 L0/L1 无抢焦悬浮窗与 L2 全景外骨骼台面：
  * 1. 第 0 层：<1ms 端侧 AC 自动机快反射直连拦截（0 云端耗时、自动快照支持 [↩ 撤回]）；
- * 2. 第 1 层：云端多步 Agent 循环（支持 10 大模块化工具、敏感界面物理收束、中途 [✋ 插话纠偏] <sync-pulse> 注入、
+ * 2. 第 1 层：云端/外骨骼多步 Agent 循环（支持 10+ 模块化工具、敏感界面物理收束、中途 [✋ 插话纠偏] <sync-pulse> 注入、
  *    以及悬浮窗 [⏹ 急停] / 物理音量下键硬件急停断路器）。
  */
 public class CommandCoordinator {
@@ -31,6 +31,7 @@ public class CommandCoordinator {
         void onBusyStateChanged(boolean busy);
         default void onCheckpoint(String pkg, String reason, String resumePrompt) {}
         default void onSessionTimelineReplaced() {}
+        default void onContinuousVoiceNextTurnRequested() {}
         default String requestCredentialCard(String slot, String title, String presetProvider, String reason) {
             return "当前无交互界面，请打开 ShellMind 主台面进行安全配置。";
         }
@@ -39,6 +40,9 @@ public class CommandCoordinator {
         }
     }
 
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final long CONTINUOUS_ECHO_GUARD_MS = 350L;
+    private static volatile Runnable pendingContinuousTurnRunnable;
     private static volatile UiSink activeSink;
     private static final AtomicBoolean agentLoopRunning = new AtomicBoolean(false);
     private static volatile boolean emergencyStopRequested = false;
@@ -197,8 +201,46 @@ public class CommandCoordinator {
         emitSystemNote(app, sid, "✋ 已向下一轮推理尾部注入插话纠偏：" + steerText.trim());
     }
 
+    public static void cancelPendingContinuousVoiceTurn() {
+        Runnable r = pendingContinuousTurnRunnable;
+        pendingContinuousTurnRunnable = null;
+        if (r != null) MAIN.removeCallbacks(r);
+        FeedbackController.stopSpeaking();
+    }
+
+    private static void maybeSpeakAndScheduleContinuousTurn(
+            Context app,
+            String conciseReply,
+            boolean fromVoiceWake,
+            boolean waitingHumanCheckpoint
+    ) {
+        if (app == null || conciseReply == null || conciseReply.trim().isEmpty()) return;
+        if (fromVoiceWake && ConfigManager.isContinuousVoiceMode(app)
+                && !emergencyStopRequested && !waitingHumanCheckpoint) {
+            FeedbackController.speakAndThen(app, conciseReply, true, () -> {
+                if (emergencyStopRequested || !ConfigManager.isContinuousVoiceMode(app)) return;
+                Runnable next = () -> {
+                    pendingContinuousTurnRunnable = null;
+                    if (emergencyStopRequested || !ConfigManager.isContinuousVoiceMode(app)) return;
+                    if (OverlayHudManager.isShowingL1()) {
+                        OverlayHudManager.resumeContinuousVoiceIfPodActive(app);
+                    } else {
+                        UiSink s = activeSink;
+                        if (s != null) s.onContinuousVoiceNextTurnRequested();
+                    }
+                };
+                cancelPendingContinuousVoiceTurn();
+                pendingContinuousTurnRunnable = next;
+                MAIN.postDelayed(next, CONTINUOUS_ECHO_GUARD_MS);
+            });
+        } else {
+            FeedbackController.speakIfAllowed(app, conciseReply, fromVoiceWake);
+        }
+    }
+
     public static void requestEmergencyStop(Context ctx, String reason) {
         emergencyStopRequested = true;
+        cancelPendingContinuousVoiceTurn();
         Context app = ctx.getApplicationContext();
         String sid = ensureSessionLoaded(app);
         PrivilegeSeedManager.forceDisableOwnAccessibility(app);
@@ -402,71 +444,86 @@ public class CommandCoordinator {
                     appendTextPairToHistory(text, "[⚡ 本地秒执行] " + fast.badge + "：" + fast.summary);
                     HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                     OverlayHudManager.updateStatus(app, fast.badge, fast.summary);
-                    FeedbackController.speakIfAllowed(app, fast.badge, fromVoiceWake);
                     emitFastReflexHit(app, sessionId, fast);
                     HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                    maybeSpeakAndScheduleContinuousTurn(app, fast.badge + "，" + fast.summary, fromVoiceWake, false);
                     return;
                 }
             }
 
-            // Stage 1: 根据 luban_route_mode / 无本地 API Key / 主动升维，通过无线路由联动桌面端 DSH 鲁班工作台
+            // Stage 1: 根据 exo_route_mode / 无本地 API Key / 主动升维，通过无线路由联动桌面端 DSH 外骨骼工作台
             ModelProfileManager.syncPrimaryFromPrefs(app);
             final String apiKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
-            final String routeMode = ConfigManager.getLubanRouteMode(app);
-            final boolean lubanEnabled = ConfigManager.isPartEnabled(app, "luban-remote");
-            final boolean hasLubanPair = !ConfigManager.getLubanToken(app).isEmpty();
-            final boolean shouldRouteLuban = forceEscalateMainBrain
-                    || "prefer_luban".equals(routeMode)
+            final String routeMode = ConfigManager.getExoRouteMode(app);
+            final boolean exoEnabled = ConfigManager.isPartEnabled(app, "exo-remote");
+            final boolean hasExoPair = !ConfigManager.getHubToken(app).isEmpty();
+            final boolean shouldRouteExo = forceEscalateMainBrain
+                    || "prefer_exo".equals(routeMode)
                     || (!"local_only".equals(routeMode) && apiKey.isEmpty());
-            String lubanFailDetail = "";
+            String exoFailDetail = "";
 
-            if (shouldRouteLuban && lubanEnabled && hasLubanPair) {
-                String lubanPrompt = text;
+            if (shouldRouteExo && exoEnabled && hasExoPair) {
+                String exoPrompt = text;
                 if (hasAudio) {
                     String voiceText = "";
                     try {
                         voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
                     } catch (Throwable ignored) {}
                     if (voiceText != null && !voiceText.trim().isEmpty()) {
-                        lubanPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
+                        exoPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
                     } else {
-                        lubanPrompt = text + "\n[附带语音指令媒体：手机本地未配转写模型，若需听声请先在手机端补充语音副模型或转文字]";
+                        long ts = System.currentTimeMillis();
+                        String wavB64 = android.util.Base64.encodeToString(
+                                audioWavBytes, android.util.Base64.NO_WRAP);
+                        JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                                app, wavB64, "audio/wav", "voice_" + ts + ".wav", "语音指令");
+                        exoPrompt = appendArtifactReference(
+                                text,
+                                art,
+                                "手机已上传语音 WAV 音频（本地未配转写模型），请桌面外骨骼先听取/转写该语音指令并直接执行与回复");
                     }
                 } else if (hasImage) {
-                    lubanPrompt = text + "\n[附带图片附件：已由手机端捕获，若需要看图识别请结合本地看图副模型或文字描述协同]";
+                    long ts = System.currentTimeMillis();
+                    JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                            app, imageJpegB64, "image/jpeg", "chat_" + ts + ".jpg", text);
+                    exoPrompt = appendArtifactReference(
+                            text,
+                            art,
+                            "手机已上传聊天图片附件，请结合图片内容与文字指令一并处理");
                 }
-                LubanRemoteClient.DelegateResult dr =
-                        LubanRemoteClient.delegatePromptToLuban(app, lubanPrompt, forceEscalateMainBrain);
+                ExoRemoteClient.DelegateResult dr =
+                        ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
                 if (dr.accepted) {
-                    String modelTag = formatLubanModelTag(dr.tierUsed, forceEscalateMainBrain);
-                    appendTextPairToHistory(lubanPrompt, dr.replyMarkdown);
+                    String modelTag = formatExoModelTag(dr.tierUsed, forceEscalateMainBrain);
+                    appendTextPairToHistory(exoPrompt, dr.replyMarkdown);
                     HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                     OverlayHudManager.updateStatus(app, "✅ " + modelTag,
                             dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
                     emitAssistantMessage(app, sessionId, dr.replyMarkdown, modelTag);
                     HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                    maybeSpeakAndScheduleContinuousTurn(app, dr.replyMarkdown, fromVoiceWake, false);
                     return;
                 }
-                lubanFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
+                exoFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
                 if (!apiKey.isEmpty()) {
-                    emitSystemNote(app, sessionId, "⚠ 桌面鲁班暂未响应，已回退本机模型继续执行。");
+                    emitSystemNote(app, sessionId, "⚠ 桌面外骨骼暂未响应，已回退本机模型继续执行。");
                 }
-            } else if (shouldRouteLuban && !apiKey.isEmpty() && "prefer_luban".equals(routeMode)) {
-                emitSystemNote(app, sessionId, !lubanEnabled
-                        ? "ℹ 「桌面鲁班」零件当前已关闭，已改用本机模型执行。"
-                        : "ℹ 桌面鲁班尚未完成配对，已改用本机模型执行。");
+            } else if (shouldRouteExo && !apiKey.isEmpty() && "prefer_exo".equals(routeMode)) {
+                emitSystemNote(app, sessionId, !exoEnabled
+                        ? "ℹ 「桌面外骨骼」零件当前已关闭，已改用本机模型执行。"
+                        : "ℹ 桌面外骨骼尚未完成配对，已改用本机模型执行。");
             }
 
             if (apiKey.isEmpty()) {
                 String warn;
-                if (!lubanFailDetail.isEmpty()) {
-                    warn = lubanFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端 dsh-luban 在线或前往「🖥 桌面鲁班」重新搜寻/配对。";
+                if (!exoFailDetail.isEmpty()) {
+                    warn = exoFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端 dsh-exoskeleton 在线或前往「🖥 桌面外骨骼」重新搜寻/配对。";
                 } else if ("local_only".equals(routeMode)) {
-                    warn = "⚠ 当前已设为「仅本机执行 (local_only)」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 桌面鲁班」切回自动/桌面优先模式。";
+                    warn = "⚠ 当前已设为「仅本机执行 (local_only)」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 桌面外骨骼」切回自动/桌面优先模式。";
                 } else {
-                    warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面鲁班」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
+                    warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面外骨骼」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
                 }
-                OverlayHudManager.updateStatus(app, "⚠ 未连桌面鲁班 / 缺 Key", warn);
+                OverlayHudManager.updateStatus(app, "⚠ 未连桌面外骨骼 / 缺 Key", warn);
                 emitSystemNote(app, sessionId, warn);
                 HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                 return;
@@ -518,6 +575,8 @@ public class CommandCoordinator {
 
                 int stepGuard = 0;
                 boolean emittedAssistantReply = false;
+                String lastAssistantReply = "";
+                String lastTurnImageB64 = hasImage ? imageJpegB64 : null;
                 while (!emergencyStopRequested && stepGuard++ < 16) {
                     boolean sensitive = ShellMindAccessibilityService.isLastScreenSensitive();
                     String themeJson = ThemeManager.load(app).toJson().toString();
@@ -528,15 +587,29 @@ public class CommandCoordinator {
                                 app, baseUrl, apiKey, preferredModel, thinkLevel, modeDesc,
                                 themeJson, SESSION_HISTORY, sensitive, text, stepGuard);
                     } catch (AiRouterClient.UnsupportedModalityException ume) {
-                        if ("image".equals(ume.modality) && hasImage) {
+                        if ("image".equals(ume.modality) && lastTurnImageB64 != null && !lastTurnImageB64.isEmpty()) {
                             android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
                             VisionGateway.VisionPartsResult fallbackVr = VisionGateway.buildMultimodalUserParts(
-                                    app, fg, text + pulseTail, imageJpegB64);
+                                    app, fg, text + pulseTail, lastTurnImageB64);
                             synchronized (CommandCoordinator.class) {
                                 int lastIdx = SESSION_HISTORY.length() - 1;
                                 if (lastIdx >= 0) {
+                                    JSONObject prevTurn = SESSION_HISTORY.optJSONObject(lastIdx);
+                                    JSONArray prevParts = prevTurn != null ? prevTurn.optJSONArray("parts") : null;
+                                    JSONArray rebuilt = new JSONArray();
+                                    if (prevParts != null) {
+                                        for (int pi = 0; pi < prevParts.length(); pi++) {
+                                            JSONObject pp = prevParts.optJSONObject(pi);
+                                            if (pp != null && !pp.has("inlineData")) {
+                                                rebuilt.put(pp);
+                                            }
+                                        }
+                                    }
+                                    for (int fi = 0; fi < fallbackVr.parts.length(); fi++) {
+                                        rebuilt.put(fallbackVr.parts.opt(fi));
+                                    }
                                     SESSION_HISTORY.put(lastIdx, new JSONObject()
-                                            .put("role", "user").put("parts", fallbackVr.parts));
+                                            .put("role", "user").put("parts", rebuilt));
                                 }
                             }
                             emitSystemNote(app, sessionId, "⚡ 已自动探测到当前主模型不支持直传图片，已无感降级为 `" + fallbackVr.tierNote + "` 重试。");
@@ -559,6 +632,7 @@ public class CommandCoordinator {
                                     appendSingleTurnToHistory("model", "[⚡ 本地秒执行] " + voiceFast.badge + "：" + voiceFast.summary);
                                     OverlayHudManager.updateStatus(app, voiceFast.badge, voiceFast.summary);
                                     emitFastReflexHit(app, sessionId, voiceFast);
+                                    maybeSpeakAndScheduleContinuousTurn(app, voiceFast.badge + "，" + voiceFast.summary, fromVoiceWake, false);
                                     break;
                                 }
                                 routeResp = AiRouterClient.generateWithFailover(
@@ -608,11 +682,16 @@ public class CommandCoordinator {
                     if (!th.isEmpty()) emitThought(app, sessionId, th);
                     if (!an.isEmpty()) {
                         emittedAssistantReply = true;
+                        lastAssistantReply = an;
                         emitAssistantMessage(app, sessionId, an, routeResp.actualModelUsed);
                         String plainPreview = an.replaceAll("[#*`]", "").trim();
                         OverlayHudManager.updateStatus(app, "✅ " + routeResp.actualModelUsed,
                                 plainPreview.length() > 110 ? plainPreview.substring(0, 110) + "…" : plainPreview);
-                        FeedbackController.speakIfAllowed(app, plainPreview, fromVoiceWake);
+                        if (calls.isEmpty()) {
+                            maybeSpeakAndScheduleContinuousTurn(app, plainPreview, fromVoiceWake, waitingHumanCheckpoint);
+                        } else {
+                            FeedbackController.speakIfAllowed(app, plainPreview, fromVoiceWake);
+                        }
                     }
 
                     if (calls.isEmpty()) {
@@ -621,6 +700,7 @@ public class CommandCoordinator {
                     }
 
                     JSONArray replyParts = new JSONArray();
+                    List<String> toolVisuals = new ArrayList<>();
                     for (int cIdx = 0; cIdx < calls.size(); cIdx++) {
                         if (emergencyStopRequested) break;
                         JSONObject fc = calls.get(cIdx);
@@ -631,7 +711,7 @@ public class CommandCoordinator {
 
                         String plainStep = describeToolInPlainChinese(name, args);
                         OverlayHudManager.updateStatus(app, plainStep, "第 " + stepGuard + " 步执行中");
-                        String toolOut = executeSingleTool(app, sessionId, name, args);
+                        String toolOut = executeSingleTool(app, sessionId, name, args, toolVisuals);
                         if (detectAndEmitCheckpointIfNeeded(app, sessionId, name, args, toolOut)) {
                             waitingHumanCheckpoint = true;
                         }
@@ -642,6 +722,22 @@ public class CommandCoordinator {
                                 .put("response", new JSONObject().put("output",
                                         toolOut.length() > 6000 ? toolOut.substring(0, 6000) + "\n...(截断)" : toolOut));
                         replyParts.put(new JSONObject().put("functionResponse", fr));
+                    }
+
+                    if (!toolVisuals.isEmpty()) {
+                        String visualB64 = toolVisuals.get(0);
+                        lastTurnImageB64 = visualB64;
+                        android.app.Activity fg = activeSink != null ? activeSink.getHostActivity() : UiLayoutInspector.getForegroundActivity();
+                        VisionGateway.VisionPartsResult vrTool = VisionGateway.buildMultimodalUserParts(
+                                app,
+                                fg,
+                                "以上为分享视频链接自动抽取的 2×2 关键帧故事板/封面图，请结合 videoCaptions、isVideoNote 与摘要一并解读。",
+                                visualB64);
+                        for (int vi = 0; vi < vrTool.parts.length(); vi++) {
+                            replyParts.put(vrTool.parts.opt(vi));
+                        }
+                    } else {
+                        lastTurnImageB64 = null;
                     }
 
                     String midPulse = DualMemoryVault.drainTailPulseBlock();
@@ -715,7 +811,7 @@ public class CommandCoordinator {
         } else if ("notif_quick_reply".equals(name)) {
             return "💬 正在处理通知快捷消息...";
         } else if ("update_config".equals(name) || "update_theme".equals(name)) {
-            return "⚙ 正在实时调整工作台配置...";
+            return "⚙ 正在实时调整外骨骼配置...";
         } else if ("query_ui_tree".equals(name) || "ui_action_batch".equals(name)) {
             return "👁 正在按步骤协同操作屏幕...";
         } else if ("read_share_link".equals(name)) {
@@ -734,13 +830,18 @@ public class CommandCoordinator {
             return "🪟 正在用并行小窗打开目标应用...";
         } else if ("manage_shizuku_hub".equals(name)) {
             return "🔌 正在管理内置高权限共享...";
-        } else if ("luban_remote".equals(name)) {
-            return "🖥 正在连接桌面鲁班协同执行...";
+        } else if ("exo_remote".equals(name)) {
+            return "🖥 正在连接桌面外骨骼协同执行...";
         }
         return "🤖 大管家正在处理...";
     }
 
     private static String executeSingleTool(Context app, String sessionId, String name, JSONObject args) {
+        return executeSingleTool(app, sessionId, name, args, null);
+    }
+
+    private static String executeSingleTool(
+            Context app, String sessionId, String name, JSONObject args, List<String> toolVisualsOut) {
         UiSink sink = activeSink;
         try {
             if ("inspect_self_diagnostics".equals(name)) {
@@ -844,7 +945,32 @@ public class CommandCoordinator {
 
             if ("read_share_link".equals(name)) {
                 String textOrUrl = args.optString("text_or_url", args.optString("url", ""));
-                String out = ShareLinkResolver.resolveAndSummarize(textOrUrl).toString();
+                JSONObject res = ShareLinkResolver.resolveAndSummarize(textOrUrl);
+                String storyboardB64 = res.optString("storyboardJpegB64", "").trim();
+                String coverB64 = res.optString("coverJpegB64", "").trim();
+                String visualB64 = !storyboardB64.isEmpty() ? storyboardB64 : coverB64;
+                String visualKind = !storyboardB64.isEmpty() ? "storyboard" : (!coverB64.isEmpty() ? "cover" : "");
+                res.remove("storyboardJpegB64");
+                res.remove("coverJpegB64");
+                if (!storyboardB64.isEmpty()) res.put("hasStoryboard", true);
+                if (!coverB64.isEmpty()) res.put("hasCover", true);
+                if (!visualKind.isEmpty()) res.put("visualKind", visualKind);
+                if (!visualB64.isEmpty()) {
+                    if (toolVisualsOut != null) {
+                        toolVisualsOut.add(visualB64);
+                    }
+                    if (ConfigManager.isExoPaired(app)) {
+                        String titleNote = res.optString("title", "分享视频关键帧");
+                        JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                                app,
+                                visualB64,
+                                "image/jpeg",
+                                "share_" + visualKind + "_" + System.currentTimeMillis() + ".jpg",
+                                titleNote);
+                        if (art != null) res.put("exoArtifact", art);
+                    }
+                }
+                String out = res.toString();
                 emitToolAudit(app, sessionId, true, "🔗 解析分享链接", out);
                 return out;
             }
@@ -1030,14 +1156,14 @@ public class CommandCoordinator {
                 return out;
             }
 
-            if ("luban_remote".equals(name)) {
+            if ("exo_remote".equals(name)) {
                 String act = args.optString("action", "state");
                 String out;
                 if ("decide".equalsIgnoreCase(act)) {
-                    out = LubanRemoteClient.decideQuestion(app,
+                    out = ExoRemoteClient.decideQuestion(app,
                             args.optString("question_id"), args.optInt("option_index", 1));
                 } else if ("command".equalsIgnoreCase(act)) {
-                    out = LubanRemoteClient.sendRemoteCommand(
+                    out = ExoRemoteClient.sendRemoteCommand(
                             app,
                             args.optString("command"),
                             args.optString("context_mode", "life"),
@@ -1045,7 +1171,7 @@ public class CommandCoordinator {
                             null);
                 } else if ("dialogue_send".equalsIgnoreCase(act)) {
                     String msg = args.optString("message", args.optString("command", ""));
-                    out = LubanRemoteClient.sendRoleDialogue(
+                    out = ExoRemoteClient.sendRoleDialogue(
                             app,
                             args.optString("target", ""),
                             msg,
@@ -1053,7 +1179,7 @@ public class CommandCoordinator {
                             args.optBoolean("urgent", false)
                     ).toString(2);
                 } else if ("dialogue_list".equalsIgnoreCase(act)) {
-                    out = LubanRemoteClient.fetchRoleDialogue(
+                    out = ExoRemoteClient.fetchRoleDialogue(
                             app,
                             args.optString("target", ""),
                             args.optString("ticket_id", ""),
@@ -1078,14 +1204,14 @@ public class CommandCoordinator {
                         String label = args.optString("label", "");
                         String ticketId = args.optString("ticket_id", args.optString("ticketId", ""));
                         String note = args.optString("note", "");
-                        out = LubanRemoteClient.uploadMobileArtifact(
+                        out = ExoRemoteClient.uploadMobileArtifact(
                                 app, b64, label, ticketId, note, null).toString(2);
                     }
                 } else {
-                    LubanRemoteClient.ProbeStatus ps = LubanRemoteClient.probeAndFetchState(app, false);
+                    ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(app, false);
                     out = ps.message + (ps.statePayload != null ? ("\n" + ps.statePayload.toString()) : "");
                 }
-                emitToolAudit(app, sessionId, true, "🖥 桌面鲁班 [" + act + "]", out);
+                emitToolAudit(app, sessionId, true, "🖥 桌面外骨骼 [" + act + "]", out);
                 return out;
             }
 
@@ -1097,7 +1223,7 @@ public class CommandCoordinator {
                 boolean approved = !risky || (sink != null && sink.requestHighRiskApproval(purpose, cmd, change));
                 String out = approved
                         ? PrivilegeExecutor.execute(PrivilegeExecutor.detectBestMode(), cmd)
-                        : "高危命令已被拦截（需机主在工作台面当面确认）。";
+                        : "高危命令已被拦截（需机主在界面当面确认）。";
                 emitToolAudit(app, sessionId, approved, cmd, out);
                 return out;
             }
@@ -1202,18 +1328,49 @@ public class CommandCoordinator {
         return true;
     }
 
-    static String formatLubanModelTag(String tierUsed, boolean forceEscalateMainBrain) {
+    static String appendArtifactReference(String basePrompt, JSONObject art, String instruction) {
+        StringBuilder sb = new StringBuilder();
+        if (basePrompt != null && !basePrompt.trim().isEmpty()) {
+            sb.append(basePrompt.trim());
+        }
+        if (instruction != null && !instruction.trim().isEmpty()) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append("[").append(instruction.trim()).append("]");
+        }
+        if (art != null && art.optBoolean("ok", false)) {
+            String artifactPath = firstNonEmptyStr(
+                    art.optString("artifactPath", ""),
+                    art.optString("path", ""));
+            String previewUrl = firstNonEmptyStr(
+                    art.optString("previewUrl", ""),
+                    art.optString("url", ""));
+            String artifactId = firstNonEmptyStr(
+                    art.optString("id", ""),
+                    art.optString("assetId", ""));
+            if (!artifactPath.isEmpty()) sb.append("\nartifactPath: ").append(artifactPath);
+            if (!previewUrl.isEmpty()) sb.append("\npreviewUrl: ").append(previewUrl);
+            if (!artifactId.isEmpty()) sb.append("\nartifactId: ").append(artifactId);
+        } else if (art != null) {
+            String err = art.optString("error", "").trim();
+            if (!err.isEmpty()) {
+                sb.append("\n[媒体上传异常: ").append(err).append("]");
+            }
+        }
+        return sb.toString();
+    }
+
+    static String formatExoModelTag(String tierUsed, boolean forceEscalateMainBrain) {
         String t = tierUsed != null ? tierUsed.trim().toLowerCase(java.util.Locale.ROOT) : "";
         if (forceEscalateMainBrain || "l3_main".equals(t) || "l3".equals(t) || "main".equals(t)) {
-            return "桌面鲁班 · 主脑";
+            return "桌面外骨骼 · 主脑";
         }
         if ("errand_no_qa".equals(t) || "l2_hydrogen".equals(t) || "l2".equals(t) || "errand".equals(t)) {
-            return "桌面鲁班 · 快查";
+            return "桌面外骨骼 · 快查";
         }
         if ("l1_web".equals(t) || "l1".equals(t) || "web".equals(t)) {
-            return "桌面鲁班 · 免费草稿";
+            return "桌面外骨骼 · 免费草稿";
         }
-        return "桌面鲁班 · 智能分级";
+        return "桌面外骨骼 · 智能分级";
     }
 
     private static String firstNonEmptyStr(String... candidates) {
@@ -1305,7 +1462,7 @@ public class CommandCoordinator {
             return new JSONObject()
                     .put("ok", false)
                     .put("error", "unknown_tool")
-                    .put("message", "未知工具名: " + name + "，请使用已声明的工具如 bg_app_session, read_share_link, run_shell, luban_remote 等")
+                    .put("message", "未知工具名: " + name + "，请使用已声明的工具如 bg_app_session, read_share_link, run_shell, exo_remote 等")
                     .toString();
         } catch (Throwable t) {
             return "{\"ok\":false,\"error\":\"unknown_tool\"}";

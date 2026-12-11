@@ -32,9 +32,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v3.1.0)：
+ * 手机隐身后台副屏总控引擎 (BgVirtualDisplayManager v3.2.0)：
  * 100% 零商业包名硬编码，支持自然应用名动态解析、本地配方库沉淀、开屏/弹窗自动清理、
- * 一步 bg_search、紧凑 pageDigest + JPEG 截图返回、on-demand bg_catalog 与自描述 Manifest。
+ * 一步 bg_search、紧凑 pageDigest + JPEG 截图返回、0 节点自动视觉兜底、on-demand bg_catalog 与自描述 Manifest。
  */
 public class BgVirtualDisplayManager {
 
@@ -524,8 +524,8 @@ public class BgVirtualDisplayManager {
     static boolean shouldIncludeBgScreenshot(JSONObject safeArgs) {
         if (safeArgs == null) return true;
         if (safeArgs.optBoolean("registerPreview", false)
-                || safeArgs.optBoolean("upload_to_luban", false)
-                || safeArgs.optBoolean("uploadToLuban", false)) {
+                || safeArgs.optBoolean("upload_to_exo", false)
+                || safeArgs.optBoolean("uploadToExo", false)) {
             return true;
         }
         String[] keys = {"screenshot", "includeImage", "include_image", "includeScreenshot", "include_screenshot"};
@@ -635,7 +635,7 @@ public class BgVirtualDisplayManager {
             } catch (Throwable ignored) {}
 
             manifest.put("name", "ShellMind");
-            manifest.put("version", "3.1.0");
+            manifest.put("version", BuildConfig.VERSION_NAME);
             manifest.put("contractVersion", 2);
             manifest.put("port", activeHttpPort);
             manifest.put("mcpPath", "/mcp");
@@ -752,6 +752,55 @@ public class BgVirtualDisplayManager {
             } catch (Throwable ignored) {}
         }
         return out;
+    }
+
+    static int countReadableTextLabels(JSONObject snap) {
+        if (snap == null) return 0;
+        JSONArray nodes = snap.optJSONArray("nodes");
+        if (nodes == null || nodes.length() == 0) return 0;
+        int count = 0;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String text = n.optString("text", "").trim();
+            String desc = n.optString("desc", "").trim();
+            if (!text.isEmpty() || !desc.isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    static boolean needsVisionFallback(JSONObject snap) {
+        if (snap == null) return true;
+        String guardState = snap.optString("guardState", "normal");
+        if ("payment_blocked".equals(guardState)) return false;
+        int nodeCount = snap.optInt("nodeCount", 0);
+        if (nodeCount <= 0) return true;
+        return countReadableTextLabels(snap) == 0;
+    }
+
+    static void applyVisionFallback(JSONObject target, JSONObject snap, String capturedB64) {
+        if (target == null || !needsVisionFallback(snap)) return;
+        try {
+            target.put("visionFallback", true);
+            target.put("visionHint", "当前界面无可读取文字节点，已自动附带副屏截图，请直接看图按坐标操作。");
+            if (capturedB64 != null && !capturedB64.trim().isEmpty()) {
+                String clean = capturedB64.trim();
+                target.put("imageJpegB64", clean);
+                target.put("screenshotJpegB64", clean);
+                target.put("jpegBase64", clean);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void maybeAttachVisionFallback(JSONObject target, JSONObject snap) {
+        if (target == null || !needsVisionFallback(snap)) return;
+        String b64 = null;
+        try {
+            b64 = PrivilegeExecutor.captureBgDisplayJpegBase64(1024, 76);
+        } catch (Throwable ignored) {}
+        applyVisionFallback(target, snap, b64);
     }
 
     private static void attachSnapshotSummary(JSONObject target, JSONObject snap, String fallbackPkg) {
@@ -1200,8 +1249,13 @@ public class BgVirtualDisplayManager {
                 }
                 out.put("launchOutput", launchOut);
                 if (recipe != null) out.put("recipe", recipe);
-                if (launchOk && snap != null) {
-                    attachSnapshotSummary(out, snap, pkg);
+                if (launchOk) {
+                    if (snap != null) {
+                        attachSnapshotSummary(out, snap, pkg);
+                        maybeAttachVisionFallback(out, snap);
+                    } else {
+                        maybeAttachVisionFallback(out, new JSONObject());
+                    }
                     if (isSearch && !query.isEmpty()) out.put("query", query);
                 }
                 return out;
@@ -1222,8 +1276,8 @@ public class BgVirtualDisplayManager {
                 }
                 int maxNodes = safeArgs.optInt("max_nodes", safeArgs.optInt("maxNodes", 70));
                 boolean wantScreenshot = shouldIncludeBgScreenshot(safeArgs);
-                boolean uploadToLuban = safeArgs.optBoolean("upload_to_luban",
-                        safeArgs.optBoolean("uploadToLuban", false));
+                boolean uploadToExo = safeArgs.optBoolean("upload_to_exo",
+                        safeArgs.optBoolean("uploadToExo", false));
 
                 JSONObject tree = null;
                 try {
@@ -1247,13 +1301,13 @@ public class BgVirtualDisplayManager {
                         out.put("imageJpegB64", b64);
                         out.put("screenshotJpegB64", b64);
                         out.put("jpegBase64", b64);
-                        if (uploadToLuban) {
+                        if (uploadToExo) {
                             String label = firstNonEmptyArg(safeArgs, "label", "previewLabel", "app", "prefer_pkg");
                             String ticketId = firstNonEmptyArg(safeArgs, "ticket_id", "ticketId");
                             String note = firstNonEmptyArg(safeArgs, "note", "query");
-                            JSONObject art = LubanRemoteClient.uploadMobileArtifact(
+                            JSONObject art = ExoRemoteClient.uploadMobileArtifact(
                                     app, b64, label, ticketId, note, null);
-                            out.put("lubanArtifact", art);
+                            out.put("exoArtifact", art);
                         }
                     }
                 }
@@ -1373,6 +1427,7 @@ public class BgVirtualDisplayManager {
                     res.put("displayId", displayId);
                     res.put("log", log.toString());
                     attachSnapshotSummary(res, postSnap, preferPkg);
+                    maybeAttachVisionFallback(res, postSnap);
                     return res;
                 });
                 return actResult;

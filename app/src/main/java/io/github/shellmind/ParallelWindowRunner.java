@@ -10,7 +10,7 @@ import android.util.DisplayMetrics;
 import java.lang.reflect.Method;
 
 /**
- * 鲁班多相并行小窗与无抢焦物理触控运行器 (ParallelWindowRunner v2.3)：
+ * ShellMind（随身外骨骼）多相并行小窗与无抢焦物理触控运行器 (ParallelWindowRunner v2.3)：
  * 1. 支持在 Android Freeform (windowingMode=5) 并行小窗中拉起第三方应用或特定 Component，避免主台面对话被打断；
  * 2. 结合 PrivilegeSeedManager.findPhysicalTouchDeviceId() 构建 /dev/input/event<id> 物理触控事件序列，
  *    当拥有 uid=2000/root 通道时可在不篡改 IME 焦点的前提下完成背景小窗点击。

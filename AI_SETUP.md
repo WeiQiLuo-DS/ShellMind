@@ -1,7 +1,7 @@
-# ShellMind · AI 接入与一次性授权剧本
+# ShellMind（随身外骨骼）· AI 接入与一次性授权剧本
 
-> **给人类用户看**：不管你用的是 **[🖥 桌面鲁班 (`dsh-luban`)](https://github.com/WeiQiLuo-HIAS/dsh-luban)**，还是电脑上任意支持 MCP / Skill 的 AI 助手，都可以用两句话让它帮你自动完成配置：
-> - **已有手机安装包想直接连 AI 操控手机**：打开手机 ShellMind 的 **「🖥 桌面鲁班」** 标签页，点一下 **`📋 复制 AI 接入引导卡`** 发给你的电脑 AI 助手即可；
+> **给人类用户看**：不管你用的是 **[🖥 DSH 外骨骼工作台（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)**，还是电脑上任意支持 MCP / Skill 的 AI 助手，都可以用两句话让它帮你自动完成配置：
+> - **已有手机安装包想直接连 AI 操控手机**：打开手机 ShellMind 的 **「🖥 桌面外骨骼」** 标签页，点一下 **`📋 复制 AI 接入引导卡`** 发给你的电脑 AI 助手即可；
 > - **还没装到手机上，想让电脑 AI 帮你下载安装并授权**：把下面这句话发给你的电脑端 AI 助手：
 >
 > `请帮我把 https://github.com/WeiQiLuo-HIAS/ShellMind 这个安卓应用装到连着电脑的手机上，完成一次性永久权限授权并体检确认。`
@@ -10,10 +10,10 @@
 
 ## 一、通用 MCP 接入流程（任意 MCP 兼容 AI 客户端适用）
 
-`ShellMind v3.1.1` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定 IDE 插件即可直接接入，且每台手机自动分配空闲端口（无需固定端口配置）：
+`ShellMind（随身外骨骼）v3.2.0` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定插件即可直接接入，且每台手机自动分配空闲端口（零固定端口配置）：
 
 ### 1. 获取手机端引导卡（推荐）
-1. 在手机打开 **ShellMind → 🖥 桌面鲁班**，确认伴侣网关已运行（系统会自动绑定可用空闲端口，界面顶部会实时显示当前实际端口及 `MCP:` / `Skill:` 地址）。
+1. 在手机打开 **ShellMind → 🖥 桌面外骨骼**，确认伴侣网关已运行（系统会自动绑定可用空闲端口，界面顶部会实时显示当前实际端口及 `MCP:` / `Skill:` 地址）。
 2. 点击 **`📋 复制 AI 接入引导卡`** 并粘贴发给你的电脑端 AI 助手。
 3. AI 助手会按引导卡自动执行以下步骤：
    - 若尚未配对：通过屏幕上的 **6 位配对码**调用 `POST <baseUrl>/companion/pair` 换取或校验访问 Token；
@@ -32,7 +32,7 @@
   - `mobile_search(app, query, recipeId?, registerPreview?)`：直接传自然应用显示名（本机 `PackageManager` 动态解析，零硬编码包名），后台离屏副屏启动、跳过开屏广告并搜索。
   - `mobile_open(app?, packageName?, recipeId?, uri?)`：在后台离屏副屏打开指定应用或深链。
   - `mobile_act(steps, app?, packageName?)`：批量执行点击、滑动、输入、返回等动作。
-  - `mobile_snapshot(includeImage?, registerPreview?, previewLabel?)`：默认同时返回紧凑页面文本摘要与标准 MCP `image/jpeg` 截图块。
+  - `mobile_snapshot(includeImage?, registerPreview?, previewLabel?)`：默认同时返回紧凑页面文本摘要与标准 MCP `image/jpeg` 截图块（遇到 0 节点自绘界面时自动截图供视觉识别）。
   - `mobile_recipe(action, app?, packageName?, recipeId?, recipe?)`：管理本机沉淀的应用操作配方（`list` / `get` / `save` / `delete`）。
   - `mobile_handoff(app?, packageName?, reason?)`：遇到登录、验证码或确认付款时安全挂起并交由机主处理。
   - `mobile_catalog(query?, limit?)`：按需检索已存配方与本机可启动应用列表。
@@ -43,7 +43,7 @@
 ## 二、给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.1.1.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.2.0.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -55,11 +55,13 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v3.1.1.apk
+adb install -r ShellMind-v3.2.0.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 
 ### 3. 授予「拔线后依然长期有效」的系统权限
+
+> 提示：若用户使用的是 **Android 11+** 手机且身边没有电脑，也可直接引导用户在手机 **ShellMind** 点击 **`📱 纯手机 6 位码配对无线调试`**，通过系统通知栏完成纯本机 SPAKE2 6 位码配对。
 
 ```bash
 adb shell pm grant io.github.shellmind android.permission.WRITE_SECURE_SETTINGS
@@ -78,13 +80,13 @@ adb shell cmd notification allow_listener io.github.shellmind/io.github.shellmin
 # 具体启动命令可在手机 ShellMind 的「快捷开关 -> 复制电脑启动命令」直接一键复制
 ```
 
-### 5. 可选：联动电脑端「🖥 桌面鲁班 (`dsh-luban`)」
-如果用户电脑安装了开源项目 **[dsh-luban (DSH 鲁班工作台)](https://github.com/WeiQiLuo-HIAS/dsh-luban)**：
-- **同 Wi-Fi / 热点反向免防火墙自动发现与配对（推荐）**：手机伴侣服务会自动分配空闲动态端口，并通过 UDP 发现广播与 `_shellmind._tcp.` mDNS 广播真实地址；同时手机也通过 `_dsh-luban._tcp.` mDNS 与 UDP 广播自动发现桌面端真实动态端口。在 `dsh-luban` 输入手机屏幕上的 **6 位随机配对码**，或点击手机上的 **`📡 自动搜寻同 Wi-Fi / 手机热点电脑`**，即可 via `POST /companion/pair` 完成 `lubanUrls` 多候选地址与 Token 互信交换，**完全绕过电脑入站防火墙、零固定端口依赖**。
+### 5. 可选：联动电脑端「🖥 DSH 外骨骼工作台（`dsh-exoskeleton`）」
+如果用户电脑安装了开源项目 **[DSH 外骨骼工作台（dsh-exoskeleton）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)**：
+- **同 Wi-Fi / 热点反向免防火墙自动发现与配对（推荐）**：手机伴侣服务会自动分配空闲动态端口，并通过 UDP 发现广播（`DSH_EXOSKELETON_DISCOVER` / `DSH_EXOSKELETON_FIND_HUB`）与 `_shellmind._tcp.` mDNS 广播真实地址；同时手机也通过 `_dsh-exoskeleton._tcp.` mDNS 与 UDP 广播自动发现桌面端真实动态端口。在 `dsh-exoskeleton` 输入手机屏幕上的 **6 位随机配对码**，或点击手机上的 **`📡 自动搜寻同 Wi-Fi / 手机热点电脑`**，即可通过 `POST /companion/pair` 完成 `hubUrl` / `hubUrls` 多候选地址与 `hubToken` 互信交换，**完全绕过电脑入站防火墙、零固定端口依赖**。
 - **插线兜底模式**：若设备间无法走局域网，可按桌面端实际监听端口执行 `adb reverse tcp:<桌面动态端口> tcp:<桌面动态端口>`，并在配对框填入 `http://127.0.0.1:<桌面动态端口>/api/workbench-v2`。
 - **ADB 静默无界面唤醒伴侣（不亮屏、不弹出界面）**：已授 `DUMP` 权限且经由 ADB (`uid=2000`) 可发送受 `android.permission.DUMP` 保护的广播静默拉起伴侣网关与远控 Worker：
   ```bash
-  adb shell am broadcast -n io.github.shellmind/.LubanBridgeReceiver --es cmd ensure_companion
+  adb shell am broadcast -n io.github.shellmind/.ExoBridgeReceiver --es cmd ensure_companion
   ```
 
 ### 6. 验收（纯只读命令，禁止随意弹出录音悬浮窗）

@@ -27,7 +27,7 @@ import static org.junit.Assert.*;
  * Pure-JVM unit tests for ShellMind v3.1.0:
  * dynamic port fallback, multi-channel companion auth, Streamable-HTTP MCP (/mcp),
  * dynamic skill & manifest generation, zero-hardcode / zero-leak invariants,
- * bg_snapshot screenshot defaults, AppRecipeVault aliases, and LubanRemoteClient URL/discovery helpers.
+ * bg_snapshot screenshot defaults, AppRecipeVault aliases, and ExoRemoteClient URL/discovery helpers.
  */
 public class ShellMindV31Test {
 
@@ -49,25 +49,25 @@ public class ShellMindV31Test {
     private static final class MockBridge implements MobileCompanionServer.ConfigBridge {
         String pairCode = "654321";
         String token = "tok_v31_secret";
-        String savedLubanUrl = "";
-        JSONArray savedLubanUrls = new JSONArray();
+        String savedHubUrl = "";
+        JSONArray savedHubUrls = new JSONArray();
         int savedLanPort = -1;
         String lastOp = "";
         JSONObject lastParams = new JSONObject();
         JSONObject nextExecResult = null;
 
         @Override public String getPairCode() { return pairCode; }
-        @Override public String getLubanToken() { return token; }
-        @Override public void savePairing(String lubanUrl, String lubanToken, String desktopName) {
-            this.savedLubanUrl = lubanUrl;
-            if (lubanToken != null && !lubanToken.isEmpty()) this.token = lubanToken;
+        @Override public String getHubToken() { return token; }
+        @Override public void savePairing(String hubUrl, String hubToken, String desktopName) {
+            this.savedHubUrl = hubUrl;
+            if (hubToken != null && !hubToken.isEmpty()) this.token = hubToken;
         }
         @Override public void savePairingWithCandidates(
-                String lubanUrl, JSONArray lubanUrls, int lanPort, String lubanToken, String desktopName) {
-            this.savedLubanUrl = lubanUrl;
-            this.savedLubanUrls = lubanUrls != null ? lubanUrls : new JSONArray();
+                String hubUrl, JSONArray hubUrls, int lanPort, String hubToken, String desktopName) {
+            this.savedHubUrl = hubUrl;
+            this.savedHubUrls = hubUrls != null ? hubUrls : new JSONArray();
             this.savedLanPort = lanPort;
-            if (lubanToken != null && !lubanToken.isEmpty()) this.token = lubanToken;
+            if (hubToken != null && !hubToken.isEmpty()) this.token = hubToken;
         }
         @Override public String getDeviceId() { return "dev_v31_01"; }
         @Override public String getDeviceName() { return "Android-Device"; }
@@ -172,7 +172,7 @@ public class ShellMindV31Test {
             JSONObject initResult = new JSONObject(initResp.body).getJSONObject("result");
             assertEquals("2025-03-26", initResult.getString("protocolVersion"));
             assertEquals("ShellMind", initResult.getJSONObject("serverInfo").getString("name"));
-            assertEquals("3.1.0", initResult.getJSONObject("serverInfo").getString("version"));
+            assertEquals(BuildConfig.VERSION_NAME, initResult.getJSONObject("serverInfo").getString("version"));
             assertZeroLeakText("MCP instructions", initResult.getString("instructions"));
 
             // notifications/initialized -> 202 Accepted
@@ -250,7 +250,7 @@ public class ShellMindV31Test {
             assertEquals(200, manifestResp.code);
             JSONObject manifest = new JSONObject(manifestResp.body);
             assertEquals("ShellMind", manifest.getString("name"));
-            assertEquals("3.1.0", manifest.getString("version"));
+            assertEquals(BuildConfig.VERSION_NAME, manifest.getString("version"));
             assertEquals(2, manifest.getInt("contractVersion"));
             assertEquals(server.getPort(), manifest.getInt("port"));
             assertEquals("/mcp", manifest.getString("mcpPath"));
@@ -273,7 +273,7 @@ public class ShellMindV31Test {
     }
 
     @Test
-    public void companionPairAcceptsLubanUrlsArrayAndDynamicLanPort() throws Exception {
+    public void companionPairAcceptsHubUrlsArrayAndDynamicLanPort() throws Exception {
         MockBridge bridge = new MockBridge();
         MobileCompanionServer server = new MobileCompanionServer(0, false, bridge);
         server.start();
@@ -282,8 +282,8 @@ public class ShellMindV31Test {
             JSONObject pairBody = new JSONObject()
                     .put("pairingCode", bridge.pairCode)
                     .put("lanPort", 8955)
-                    .put("lubanUrl", "http://192.168.50.10:8955/api/workbench-v2")
-                    .put("lubanUrls", new JSONArray()
+                    .put("hubUrl", "http://192.168.50.10:8955/api/workbench-v2")
+                    .put("hubUrls", new JSONArray()
                             .put("http://192.168.50.10:8955/api/workbench-v2")
                             .put("http://10.0.0.5:54321/api/workbench-v2"))
                     .put("token", "new_dyn_tok_999")
@@ -291,8 +291,8 @@ public class ShellMindV31Test {
 
             HttpResp pairResp = request("POST", base + "/companion/pair", null, null, pairBody.toString());
             assertEquals(200, pairResp.code);
-            assertEquals("http://192.168.50.10:8955/api/workbench-v2", bridge.savedLubanUrl);
-            assertEquals(2, bridge.savedLubanUrls.length());
+            assertEquals("http://192.168.50.10:8955/api/workbench-v2", bridge.savedHubUrl);
+            assertEquals(2, bridge.savedHubUrls.length());
             assertEquals(8955, bridge.savedLanPort);
             assertEquals("new_dyn_tok_999", bridge.token);
         } finally {
@@ -301,34 +301,34 @@ public class ShellMindV31Test {
     }
 
     @Test
-    public void lubanUrlNormalizationAndDiscoveryPreserveDynamicPorts() {
+    public void exoUrlNormalizationAndDiscoveryPreserveDynamicPorts() {
         assertEquals("http://192.168.10.20:8955/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("http://192.168.10.20:8955"));
+                ExoRemoteClient.normalizeExoBaseUrl("http://192.168.10.20:8955"));
         assertEquals("http://192.168.10.20:54321/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("http://192.168.10.20:54321/api/workbench-v2/remote/"));
+                ExoRemoteClient.normalizeExoBaseUrl("http://192.168.10.20:54321/api/workbench-v2/remote/"));
         assertEquals("https://hub.example.lan:43210/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("https://hub.example.lan:43210/"));
+                ExoRemoteClient.normalizeExoBaseUrl("https://hub.example.lan:43210/"));
         assertEquals("https://hub.example.lan/api/workbench-v2",
-                LubanRemoteClient.normalizeLubanBaseUrl("https://hub.example.lan"));
+                ExoRemoteClient.normalizeExoBaseUrl("https://hub.example.lan"));
 
         String hubJson = "{\"lanPort\":8955,\"urls\":[\"http://192.168.10.20:8955/api/workbench-v2\",\"http://10.0.0.8:8955\"]}";
-        List<String> parsed = LubanRemoteClient.parseHubDiscoveryReply(hubJson, "192.168.10.20");
+        List<String> parsed = ExoRemoteClient.parseHubDiscoveryReply(hubJson, "192.168.10.20");
         assertTrue(parsed.contains("http://192.168.10.20:8955/api/workbench-v2"));
         assertTrue(parsed.contains("http://10.0.0.8:8955/api/workbench-v2"));
 
-        assertEquals("", LubanRemoteClient.normalizeLubanBaseUrl(""));
-        assertEquals("", LubanRemoteClient.normalizeLubanBaseUrl(null));
+        assertEquals("", ExoRemoteClient.normalizeExoBaseUrl(""));
+        assertEquals("", ExoRemoteClient.normalizeExoBaseUrl(null));
     }
 
     @Test
-    public void lubanFallbackPortsCoverDynamicRolloverRangeAndLearnedCandidates() {
-        List<Integer> defaults = LubanRemoteClient.collectFallbackProbePorts("", "");
+    public void exoFallbackPortsCoverDynamicRolloverRangeAndLearnedCandidates() {
+        List<Integer> defaults = ExoRemoteClient.collectFallbackProbePorts("", "");
         assertTrue(defaults.contains(8952));
         for (int port = 8955; port <= 8962; port++) {
             assertTrue("Fallback ports must include " + port, defaults.contains(port));
         }
 
-        List<Integer> withLearned = LubanRemoteClient.collectFallbackProbePorts(
+        List<Integer> withLearned = ExoRemoteClient.collectFallbackProbePorts(
                 "http://127.0.0.1:43210/api/workbench-v2",
                 "http://192.168.50.10:8959/api/workbench-v2,http://10.0.0.2:55123/api/workbench-v2");
         assertEquals(Integer.valueOf(43210), withLearned.get(0));
@@ -341,13 +341,13 @@ public class ShellMindV31Test {
 
     @Test
     public void unconfiguredDoctorAndStatusLabelsHaveNoHardcodedLegacyPorts() {
-        LubanRemoteClient.ProbeStatus unconfiguredProbe = LubanRemoteClient.probeAndFetchState(null, false);
+        ExoRemoteClient.ProbeStatus unconfiguredProbe = ExoRemoteClient.probeAndFetchState(null, false);
         assertFalse(unconfiguredProbe.reachable);
         assertFalse(unconfiguredProbe.authorized);
         assertFalse(unconfiguredProbe.message.contains(":8952"));
         assertFalse(unconfiguredProbe.message.contains(":8953"));
 
-        ShellMindDoctor.SeamResult seam6 = ShellMindDoctor.buildLubanBridgeSeam("", unconfiguredProbe);
+        ShellMindDoctor.SeamResult seam6 = ShellMindDoctor.buildExoBridgeSeam("", unconfiguredProbe);
         assertEquals("检查 6 · 桌面端协同通道", seam6.title);
         assertFalse(seam6.title.contains(":8952"));
         assertFalse(seam6.title.contains(":8953"));
@@ -361,9 +361,9 @@ public class ShellMindV31Test {
         assertFalse(md.contains(":8953"));
 
         assertEquals("检查 6 · 桌面端协同通道 (192.168.10.20:8957)",
-                ShellMindDoctor.formatLubanSeamTitle("http://192.168.10.20:8957/api/workbench-v2"));
-        assertEquals("尚未配对桌面端", ConfigManager.describeLubanUrlLabel("", false));
-        assertEquals("桌面端（自动协商动态端口）", ConfigManager.describeLubanUrlLabel("", true));
+                ShellMindDoctor.formatExoSeamTitle("http://192.168.10.20:8957/api/workbench-v2"));
+        assertEquals("尚未配对桌面端", ConfigManager.describeHubUrlLabel("", false));
+        assertEquals("桌面端（自动协商动态端口）", ConfigManager.describeHubUrlLabel("", true));
         assertEquals("📡 手机伴侣服务（启动中）", ConfigManager.formatCompanionServiceBanner(0));
         assertEquals("📡 手机伴侣服务（当前端口 45123 · 自动分配）",
                 ConfigManager.formatCompanionServiceBanner(45123));

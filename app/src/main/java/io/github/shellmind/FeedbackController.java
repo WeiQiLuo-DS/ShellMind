@@ -5,19 +5,29 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 零打扰分段触觉反馈 + 四档受控 TTS 播报器：
- * 默认 TTS_OFF 彻底静音不抢音频焦点，绝不打断游戏、音乐或语音通话。
+ * 零打扰分段触觉反馈 + 四档受控 TTS 播报器（支持 UtteranceProgressListener 完成回调与连续语音对话）：
+ * 默认 TTS_OFF 彻底静音不抢音频焦点，绝不打断游戏、音乐或语音通话；
+ * 当开启「连续语音对话」或显式调用 speakAndThen 时，会在播报结束后触发回调以衔接触发下一轮收音。
  */
 public class FeedbackController {
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ConcurrentHashMap<String, Runnable> UTTERANCE_CALLBACKS = new ConcurrentHashMap<>();
+    private static final AtomicLong UTTERANCE_SEQ = new AtomicLong(1L);
 
     private static volatile TextToSpeech ttsInstance;
     private static volatile boolean ttsReady = false;
@@ -82,43 +92,138 @@ public class FeedbackController {
         return false;
     }
 
+    public static void stopSpeaking() {
+        UTTERANCE_CALLBACKS.clear();
+        try {
+            TextToSpeech tts = ttsInstance;
+            if (tts != null) {
+                tts.stop();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void speakIfAllowed(Context ctx, String text, boolean fromVoiceWake) {
-        if (ctx == null || text == null || text.trim().isEmpty()) return;
-        String mode = ConfigManager.getTtsMode(ctx);
-        if (ConfigManager.TTS_OFF.equalsIgnoreCase(mode)) {
-            return; // 默认关闭，零音频打扰
-        }
-        if (ConfigManager.TTS_HEADSET_ONLY.equalsIgnoreCase(mode) && !isHeadsetConnected(ctx)) {
+        speakAndThen(ctx, text, fromVoiceWake, null);
+    }
+
+    public static void speakAndThen(Context ctx, String text, Runnable onDone) {
+        speakAndThen(ctx, text, true, onDone);
+    }
+
+    public static void speakAndThen(Context ctx, String text, boolean fromVoiceWake, Runnable onDone) {
+        if (ctx == null || text == null || text.trim().isEmpty()) {
+            postDone(onDone);
             return;
         }
-        if (ConfigManager.TTS_VOICE_WAKE_ONLY.equalsIgnoreCase(mode) && !fromVoiceWake) {
+        boolean continuous = ConfigManager.isContinuousVoiceMode(ctx);
+        String mode = ConfigManager.getTtsMode(ctx);
+        if (!continuous) {
+            if (ConfigManager.TTS_OFF.equalsIgnoreCase(mode)) {
+                postDone(onDone);
+                return; // 默认关闭，零音频打扰
+            }
+            if (ConfigManager.TTS_HEADSET_ONLY.equalsIgnoreCase(mode) && !isHeadsetConnected(ctx)) {
+                postDone(onDone);
+                return;
+            }
+            if (ConfigManager.TTS_VOICE_WAKE_ONLY.equalsIgnoreCase(mode) && !fromVoiceWake) {
+                postDone(onDone);
+                return;
+            }
+        } else if (ConfigManager.TTS_HEADSET_ONLY.equalsIgnoreCase(mode) && !isHeadsetConnected(ctx)) {
+            postDone(onDone);
             return;
         }
 
         final Context appCtx = ctx.getApplicationContext();
-        final String clean = text.length() > 80 ? text.substring(0, 80) : text;
+        String plain = text.replaceAll("[#*`]", "").replaceAll("\\s+", " ").trim();
+        if (plain.isEmpty()) {
+            postDone(onDone);
+            return;
+        }
+        int cap = continuous ? 160 : 80;
+        final String clean = plain.length() > cap ? plain.substring(0, cap) : plain;
+        final String uttId = "sm_tts_" + UTTERANCE_SEQ.getAndIncrement();
+        if (onDone != null) {
+            UTTERANCE_CALLBACKS.put(uttId, onDone);
+        }
+
         try {
             if (ttsInstance == null) {
                 synchronized (FeedbackController.class) {
                     if (ttsInstance == null) {
                         ttsInstance = new TextToSpeech(appCtx, status -> {
-                            if (status == TextToSpeech.SUCCESS && ttsInstance != null) {
-                                ttsInstance.setLanguage(Locale.SIMPLIFIED_CHINESE);
-                                ttsInstance.setAudioAttributes(new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build());
+                            TextToSpeech cur = ttsInstance;
+                            if (status == TextToSpeech.SUCCESS && cur != null) {
+                                configureTtsInstance(cur);
                                 ttsReady = true;
-                                ttsInstance.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "sm_tts");
+                                int rc = cur.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId);
+                                if (rc != TextToSpeech.SUCCESS) {
+                                    fireUtteranceCallback(uttId);
+                                }
+                            } else {
+                                ttsReady = false;
+                                fireUtteranceCallback(uttId);
                             }
                         });
                         return;
                     }
                 }
             }
-            if (ttsReady && ttsInstance != null) {
-                ttsInstance.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "sm_tts");
+            TextToSpeech cur = ttsInstance;
+            if (ttsReady && cur != null) {
+                int rc = cur.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId);
+                if (rc != TextToSpeech.SUCCESS) {
+                    fireUtteranceCallback(uttId);
+                }
+            } else {
+                fireUtteranceCallback(uttId);
             }
+        } catch (Throwable ignored) {
+            fireUtteranceCallback(uttId);
+        }
+    }
+
+    private static void configureTtsInstance(TextToSpeech tts) {
+        try {
+            tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+            tts.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utteranceId) {}
+
+                @Override
+                public void onDone(String utteranceId) {
+                    fireUtteranceCallback(utteranceId);
+                }
+
+                @Override
+                public void onError(String utteranceId) {
+                    fireUtteranceCallback(utteranceId);
+                }
+
+                @Override
+                public void onStop(String utteranceId, boolean interrupted) {
+                    if (utteranceId != null) {
+                        UTTERANCE_CALLBACKS.remove(utteranceId);
+                    }
+                }
+            });
         } catch (Throwable ignored) {}
+    }
+
+    private static void fireUtteranceCallback(String utteranceId) {
+        if (utteranceId == null) return;
+        Runnable cb = UTTERANCE_CALLBACKS.remove(utteranceId);
+        postDone(cb);
+    }
+
+    private static void postDone(Runnable cb) {
+        if (cb != null) {
+            MAIN.post(cb);
+        }
     }
 }
