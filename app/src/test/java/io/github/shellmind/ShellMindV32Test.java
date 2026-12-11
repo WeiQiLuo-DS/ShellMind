@@ -224,7 +224,7 @@ public class ShellMindV32Test {
 
     @Test
     public void visionFallbackAndDynamicVersionInPingAndMcp() throws Exception {
-        assertEquals("3.2.2", BuildConfig.VERSION_NAME);
+        assertEquals("3.2.3", BuildConfig.VERSION_NAME);
 
         // 0-node snapshot triggers visionFallback
         JSONObject zeroNodeOut = new JSONObject();
@@ -667,7 +667,278 @@ public class ShellMindV32Test {
         }
     }
 
+    @Test
+    public void companionReplyEndpointDeliversAuthorizedAsyncReply() throws Exception {
+        final String[] captured = new String[7];
+        final boolean[] capturedOk = {false};
+        final int[] callCount = {0};
+        MobileCompanionServer.ConfigBridge bridge = new MobileCompanionServer.ConfigBridge() {
+            @Override public String getPairCode() { return "112233"; }
+            @Override public String getHubToken() { return "tok_reply_push_323"; }
+            @Override public void savePairing(String hubUrl, String hubToken, String desktopName) {}
+            @Override public String getDeviceId() { return "dev_push"; }
+            @Override public String getDeviceName() { return "PhonePush"; }
+            @Override public JSONArray getCapabilities() { return new JSONArray(); }
+            @Override public boolean isVirtualDisplayReady() { return false; }
+            @Override public JSONObject executeMobileOp(String op, JSONObject params) { return new JSONObject(); }
+            @Override public void onDesktopAsyncReply(
+                    String requestId,
+                    String mobileSessionId,
+                    boolean ok,
+                    String reply,
+                    String model,
+                    String tier,
+                    String sessionScope,
+                    String error
+            ) {
+                callCount[0]++;
+                captured[0] = requestId;
+                captured[1] = mobileSessionId;
+                capturedOk[0] = ok;
+                captured[2] = reply;
+                captured[3] = model;
+                captured[4] = tier;
+                captured[5] = sessionScope;
+                captured[6] = error;
+            }
+        };
+
+        MobileCompanionServer server = new MobileCompanionServer(0, false, bridge);
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getPort();
+            JSONObject payload = new JSONObject()
+                    .put("requestId", "req-push-1")
+                    .put("mobileSessionId", "s_mobile_1")
+                    .put("ok", true)
+                    .put("reply", "## 最终答复\n已完成整理")
+                    .put("model", "gemini-2.5-pro")
+                    .put("tier", "l3_main")
+                    .put("sessionScope", "life")
+                    .put("error", "");
+
+            HttpResp unauth = httpCall("POST", base + "/companion/reply", null, payload.toString());
+            assertEquals(401, unauth.code);
+            assertEquals(0, callCount[0]);
+
+            HttpResp authOk = httpCall("POST", base + "/companion/reply", "tok_reply_push_323", payload.toString());
+            assertEquals(200, authOk.code);
+            JSONObject respJson = new JSONObject(authOk.body);
+            assertTrue(respJson.getBoolean("ok"));
+            assertTrue(respJson.getBoolean("delivered"));
+
+            assertEquals(1, callCount[0]);
+            assertEquals("req-push-1", captured[0]);
+            assertEquals("s_mobile_1", captured[1]);
+            assertTrue(capturedOk[0]);
+            assertEquals("## 最终答复\n已完成整理", captured[2]);
+            assertEquals("gemini-2.5-pro", captured[3]);
+            assertEquals("l3_main", captured[4]);
+            assertEquals("life", captured[5]);
+            assertEquals("", captured[6]);
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    public void commandCoordinatorDeduplicatesPushAndPullDesktopReplies() throws Exception {
+        Path tempDir = Files.createTempDirectory("shellmind-v323-dedup-");
+        try {
+            Context ctx = createInMemoryPrefsContext(tempDir.toFile());
+            HarnessSessionStore.SessionMeta target =
+                    HarnessSessionStore.createNewSession(ctx, "异步去重测试会话");
+            HarnessSessionStore.updateStatus(ctx, target.id, HarnessSessionStore.STATUS_RUNNING, null);
+
+            String reqId = "req-dedup-" + System.nanoTime();
+            assertFalse(CommandCoordinator.isDesktopRequestDelivered(reqId));
+
+            final AtomicInteger listenerCount = new AtomicInteger(0);
+            final String[] listenerReply = {""};
+            CommandCoordinator.registerDesktopReplyListener(reqId, (id, sid, ok, md, tag) -> {
+                listenerCount.incrementAndGet();
+                listenerReply[0] = md;
+            });
+
+            // First delivery (e.g. push)
+            CommandCoordinator.onDesktopAsyncReply(
+                    ctx, reqId, target.id, true, "这是唯一一次落盘的回答", "deepseek-r1", "l3_main", "life", "");
+            assertTrue(CommandCoordinator.isDesktopRequestDelivered(reqId));
+
+            // Duplicate delivery (e.g. pull)
+            CommandCoordinator.onDesktopAsyncReply(
+                    ctx, reqId, target.id, true, "重复推送应被幂等丢弃", "deepseek-r1", "l3_main", "life", "");
+
+            List<HarnessSessionStore.TimelineEvent> events =
+                    HarnessSessionStore.loadTimelineEvents(ctx, target.id);
+            int assistantCount = 0;
+            for (HarnessSessionStore.TimelineEvent ev : events) {
+                if (HarnessSessionStore.TYPE_ASSISTANT.equals(ev.type)) {
+                    assistantCount++;
+                    assertEquals("这是唯一一次落盘的回答", ev.body);
+                    assertEquals("ShellMind · 电脑独立大脑 · deepseek-r1", ev.title);
+                }
+            }
+            assertEquals(1, assistantCount);
+            assertEquals(1, listenerCount.get());
+            assertEquals("这是唯一一次落盘的回答", listenerReply[0]);
+
+            HarnessSessionStore.SessionMeta after = HarnessSessionStore.getSessionMeta(ctx, target.id);
+            assertNotNull(after);
+            assertEquals(HarnessSessionStore.STATUS_IDLE, after.status);
+        } finally {
+            try (Stream<Path> walk = Files.walk(tempDir)) {
+                walk.sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    @Test
+    public void exoRemoteParsesPendingAndCleanFinalReply() throws Exception {
+        Context ctx = createInMemoryPrefsContext();
+        List<String> capturedRequests = java.util.Collections.synchronizedList(new ArrayList<>());
+        AtomicInteger postSeq = new AtomicInteger(0);
+
+        try (ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            Thread acceptThread = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try (Socket sock = server.accept()) {
+                        sock.setSoTimeout(3000);
+                        InputStream is = sock.getInputStream();
+                        java.io.ByteArrayOutputStream hdrBuf = new java.io.ByteArrayOutputStream();
+                        int prev3 = 0, prev2 = 0, prev1 = 0, b;
+                        while ((b = is.read()) != -1) {
+                            hdrBuf.write(b);
+                            if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                                break;
+                            }
+                            prev3 = prev2;
+                            prev2 = prev1;
+                            prev1 = b;
+                        }
+                        String rawHeaders = new String(hdrBuf.toByteArray(), StandardCharsets.US_ASCII);
+                        String[] headerLines = rawHeaders.split("\\r\\n");
+                        String requestLine = headerLines.length > 0 ? headerLines[0] : "";
+                        if (requestLine.isEmpty()) continue;
+                        int contentLen = 0;
+                        for (int i = 1; i < headerLines.length; i++) {
+                            String low = headerLines[i].toLowerCase(Locale.ROOT);
+                            if (low.startsWith("content-length:")) {
+                                contentLen = Integer.parseInt(headerLines[i].substring("content-length:".length()).trim());
+                            }
+                        }
+                        String reqBody = "";
+                        if (contentLen > 0) {
+                            byte[] bodyBuf = new byte[contentLen];
+                            int readTotal = 0;
+                            while (readTotal < contentLen) {
+                                int n = is.read(bodyBuf, readTotal, contentLen - readTotal);
+                                if (n < 0) break;
+                                readTotal += n;
+                            }
+                            reqBody = new String(bodyBuf, StandardCharsets.UTF_8);
+                        }
+                        capturedRequests.add(requestLine + "\n" + reqBody);
+
+                        String respStr;
+                        if (requestLine.startsWith("GET ") && requestLine.contains("/remote/replies")) {
+                            respStr = new JSONObject()
+                                    .put("ok", true)
+                                    .put("status", "done")
+                                    .put("item", new JSONObject()
+                                            .put("requestId", "req-1")
+                                            .put("mobileSessionId", "s_mob_9")
+                                            .put("status", "done")
+                                            .put("ok", true)
+                                            .put("reply", "这是拉取到的完整 Markdown 回答")
+                                            .put("model", "gemini-2.5-pro")
+                                            .put("sessionScope", "life"))
+                                    .toString();
+                        } else {
+                            int seq = postSeq.incrementAndGet();
+                            if (seq == 1) {
+                                respStr = new JSONObject()
+                                        .put("ok", true)
+                                        .put("pending", true)
+                                        .put("requestId", "req-1")
+                                        .put("sessionId", "desk-sess-1")
+                                        .put("sessionScope", "life")
+                                        .put("reply", "⏳ 电脑端正在处理中")
+                                        .toString();
+                            } else {
+                                respStr = new JSONObject()
+                                        .put("ok", true)
+                                        .put("pending", false)
+                                        .put("requestId", "req-2")
+                                        .put("sessionId", "desk-sess-2")
+                                        .put("sessionScope", "life")
+                                        .put("model", "deepseek-r1")
+                                        .put("reply", "干净直出的最终答案")
+                                        .toString();
+                            }
+                        }
+
+                        byte[] respBytes = respStr.getBytes(StandardCharsets.UTF_8);
+                        OutputStream os = sock.getOutputStream();
+                        String hdr = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Type: application/json; charset=UTF-8\r\n"
+                                + "Content-Length: " + respBytes.length + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                        os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                        os.write(respBytes);
+                        os.flush();
+                    } catch (Throwable ignored) {
+                        if (server.isClosed()) break;
+                    }
+                }
+            }, "test-exo-async-loopback");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            String hubUrl = "http://127.0.0.1:" + server.getLocalPort() + "/api/workbench-v2";
+            ConfigManager.saveHubConfig(ctx, hubUrl, "tok_v323_async", "", "DeskPC");
+
+            ExoRemoteClient.DelegateResult pendingRes = ExoRemoteClient.delegatePromptToExo(
+                    ctx, "帮我写周报", false, "s_mob_9", "周报会话");
+            assertTrue(pendingRes.accepted);
+            assertTrue(pendingRes.pending);
+            assertEquals("req-1", pendingRes.requestId);
+            assertEquals("desk-sess-1", pendingRes.desktopSessionId);
+            assertEquals("life", pendingRes.desktopSessionScope);
+
+            // Verify outgoing JSON carried requestId, mobileSessionId, mobileSessionTitle, waitMs=10000
+            String firstReq = capturedRequests.get(0);
+            String firstJsonStr = firstReq.substring(firstReq.indexOf('\n') + 1);
+            JSONObject firstPayload = new JSONObject(firstJsonStr);
+            assertFalse(firstPayload.optString("requestId", "").isEmpty());
+            assertEquals("s_mob_9", firstPayload.getString("mobileSessionId"));
+            assertEquals("周报会话", firstPayload.getString("mobileSessionTitle"));
+            assertEquals(10000, firstPayload.getInt("waitMs"));
+
+            JSONObject polled = ExoRemoteClient.fetchRemoteReply(ctx, "req-1");
+            assertTrue(polled.optBoolean("ok", false));
+            assertEquals("done", polled.optString("status", ""));
+            assertEquals("这是拉取到的完整 Markdown 回答", polled.getJSONObject("item").getString("reply"));
+
+            ExoRemoteClient.DelegateResult cleanRes = ExoRemoteClient.delegatePromptToExo(
+                    ctx, "直接回答问题", false, "s_mob_9", "周报会话");
+            assertTrue(cleanRes.accepted);
+            assertFalse(cleanRes.pending);
+            assertEquals("req-2", cleanRes.requestId);
+            assertEquals("deepseek-r1", cleanRes.desktopModel);
+            assertEquals("life", cleanRes.desktopSessionScope);
+            assertEquals("干净直出的最终答案", cleanRes.replyMarkdown);
+            assertFalse(cleanRes.replyMarkdown.contains("桌面外骨骼已接收"));
+        }
+    }
+
     private static Context createInMemoryPrefsContext() {
+        return createInMemoryPrefsContext(null);
+    }
+
+    private static Context createInMemoryPrefsContext(final File filesDir) {
         final Map<String, Object> store = new ConcurrentHashMap<>();
         final SharedPreferences sp = (SharedPreferences) Proxy.newProxyInstance(
                 SharedPreferences.class.getClassLoader(),
@@ -745,6 +1016,11 @@ public class ShellMindV32Test {
             @Override
             public SharedPreferences getSharedPreferences(String name, int mode) {
                 return sp;
+            }
+
+            @Override
+            public File getFilesDir() {
+                return filesDir != null ? filesDir : super.getFilesDir();
             }
         };
     }

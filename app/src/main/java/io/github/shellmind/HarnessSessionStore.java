@@ -180,6 +180,25 @@ public class HarnessSessionStore {
         return ensureActiveSession(getDefaultRootDir(ctx));
     }
 
+    public static String getActiveSessionId(Context ctx) {
+        if (ctx == null) return "";
+        SessionMeta meta = ensureActiveSession(ctx);
+        return meta != null && meta.id != null ? meta.id : "";
+    }
+
+    public static SessionMeta getSessionMeta(Context ctx, String sessionId) {
+        if (ctx == null) return null;
+        return getSessionMeta(getDefaultRootDir(ctx), sessionId);
+    }
+
+    public static synchronized SessionMeta getSessionMeta(File rootDir, String sessionId) {
+        if (rootDir == null || sessionId == null || sessionId.trim().isEmpty()) return null;
+        ensureDir(rootDir);
+        IndexState state = loadIndex(rootDir);
+        SessionMeta m = findSession(state, sessionId.trim());
+        return m != null ? m.copy() : null;
+    }
+
     public static List<SessionMeta> listSessions(Context ctx) {
         return listSessions(getDefaultRootDir(ctx));
     }

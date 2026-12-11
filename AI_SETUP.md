@@ -10,7 +10,7 @@
 
 ## 一、通用 MCP 接入流程（任意 MCP 兼容 AI 客户端适用）
 
-`ShellMind（随身外骨骼）v3.2.2` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定插件即可直接接入，且每台手机自动分配空闲端口（零固定端口配置）：
+`ShellMind（随身外骨骼）v3.2.3` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定插件即可直接接入，且每台手机自动分配空闲端口（零固定端口配置）：
 
 ### 1. 获取手机端引导卡（推荐）
 1. 在手机打开 **ShellMind → 第 2 个标签「🖥 电脑联动」**（若已连上电脑，点开顶部折叠的 **`⚙ 连接设置`**），确认伴侣网关已运行（系统会自动绑定可用空闲端口，界面会实时显示当前实际端口及 `MCP:` / `Skill:` 地址）。
@@ -43,7 +43,7 @@
 ## 二、给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.2.2.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.2.3.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -55,7 +55,7 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v3.2.2.apk
+adb install -r ShellMind-v3.2.3.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 

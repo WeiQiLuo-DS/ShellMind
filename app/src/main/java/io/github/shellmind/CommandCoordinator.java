@@ -6,7 +6,13 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -42,6 +48,7 @@ public class CommandCoordinator {
 
     private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final long CONTINUOUS_ECHO_GUARD_MS = 350L;
+    private static final int MAX_DELIVERED_REQUEST_IDS = 200;
     private static volatile Runnable pendingContinuousTurnRunnable;
     private static volatile UiSink activeSink;
     private static final AtomicBoolean agentLoopRunning = new AtomicBoolean(false);
@@ -49,6 +56,79 @@ public class CommandCoordinator {
     private static final JSONArray SESSION_HISTORY = new JSONArray();
     private static volatile String loadedSessionId = null;
     private static volatile boolean sessionLoadedFromDisk = false;
+
+    public interface DesktopReplyListener {
+        void onDesktopReply(
+                String requestId,
+                String mobileSessionId,
+                boolean ok,
+                String replyMarkdown,
+                String modelTag
+        );
+    }
+
+    private static final class PendingDesktopTurn {
+        final String requestId;
+        final String sessionId;
+        final String userPrompt;
+        final String modelTag;
+        final boolean fromVoiceWake;
+        final boolean fromFailover;
+        final String failoverReason;
+        final boolean escalateToMainBrain;
+        final boolean appendAudioNoteIfNeeded;
+
+        PendingDesktopTurn(
+                String requestId,
+                String sessionId,
+                String userPrompt,
+                String modelTag,
+                boolean fromVoiceWake,
+                boolean fromFailover,
+                String failoverReason,
+                boolean escalateToMainBrain,
+                boolean appendAudioNoteIfNeeded
+        ) {
+            this.requestId = requestId;
+            this.sessionId = sessionId;
+            this.userPrompt = userPrompt;
+            this.modelTag = modelTag;
+            this.fromVoiceWake = fromVoiceWake;
+            this.fromFailover = fromFailover;
+            this.failoverReason = failoverReason;
+            this.escalateToMainBrain = escalateToMainBrain;
+            this.appendAudioNoteIfNeeded = appendAudioNoteIfNeeded;
+        }
+    }
+
+    private static final ConcurrentHashMap<String, PendingDesktopTurn> PENDING_DESKTOP_TURNS =
+            new ConcurrentHashMap<>();
+    private static final Set<String> DELIVERED_REQUEST_IDS =
+            Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final ConcurrentHashMap<String, DesktopReplyListener> DESKTOP_REPLY_LISTENERS =
+            new ConcurrentHashMap<>();
+
+    public static boolean isDesktopRequestDelivered(String requestId) {
+        if (requestId == null || requestId.trim().isEmpty()) return false;
+        synchronized (DELIVERED_REQUEST_IDS) {
+            return DELIVERED_REQUEST_IDS.contains(requestId.trim());
+        }
+    }
+
+    public static void registerDesktopReplyListener(String requestId, DesktopReplyListener listener) {
+        if (requestId == null || requestId.trim().isEmpty()) return;
+        String key = requestId.trim();
+        if (listener == null) {
+            DESKTOP_REPLY_LISTENERS.remove(key);
+        } else {
+            DESKTOP_REPLY_LISTENERS.put(key, listener);
+        }
+    }
+
+    public static void unregisterDesktopReplyListener(String requestId) {
+        if (requestId == null || requestId.trim().isEmpty()) return;
+        DESKTOP_REPLY_LISTENERS.remove(requestId.trim());
+    }
 
     public static void attachSink(UiSink sink) {
         activeSink = sink;
@@ -464,10 +544,27 @@ public class CommandCoordinator {
 
             if (shouldRouteExo && exoEnabled && hasExoPair) {
                 String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
-                ExoRemoteClient.DelegateResult dr =
-                        ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
+                String sessionTitle = resolveSessionTitleForDesktop(app, sessionId, text);
+                ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
+                        app, exoPrompt, forceEscalateMainBrain, sessionId, sessionTitle);
                 if (dr.accepted) {
-                    String modelTag = formatExoModelTag(dr.tierUsed, forceEscalateMainBrain);
+                    String modelTag = formatExoModelTag(
+                            dr.tierUsed, forceEscalateMainBrain, dr.desktopModel, dr.desktopSessionScope);
+                    if (dr.pending) {
+                        String reqId = (dr.requestId != null && !dr.requestId.trim().isEmpty())
+                                ? dr.requestId.trim()
+                                : ("pending_" + UUID.randomUUID().toString());
+                        PENDING_DESKTOP_TURNS.put(reqId, new PendingDesktopTurn(
+                                reqId, sessionId, exoPrompt, modelTag, fromVoiceWake,
+                                false, "", forceEscalateMainBrain, false));
+                        HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
+                        UiSink sBusy = activeSink;
+                        if (sBusy != null) sBusy.onBusyStateChanged(true);
+                        OverlayHudManager.updateStatus(app, "⏳ 电脑端思考中…", text);
+                        emitSystemNote(app, sessionId, "⏳ 电脑端独立大脑正在思考，完成后会自动把完整回答送回本对话…");
+                        ExoRemoteClient.watchPendingReplyAsync(app, reqId);
+                        return;
+                    }
                     appendTextPairToHistory(exoPrompt, dr.replyMarkdown);
                     HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
                     OverlayHudManager.updateStatus(app, "✅ " + modelTag,
@@ -508,6 +605,7 @@ public class CommandCoordinator {
             }
             emergencyStopRequested = false;
             boolean waitingHumanCheckpoint = false;
+            boolean handedOffPendingToDesktop = false;
             HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
             UiSink sStart = activeSink;
             if (sStart != null) sStart.onBusyStateChanged(true);
@@ -735,22 +833,40 @@ public class CommandCoordinator {
                     try {
                         OverlayHudManager.updateStatus(app, "⚡ 正在切由电脑端接力...", text);
                         String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes, true);
-                        ExoRemoteClient.DelegateResult dr =
-                                ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
+                        String sessionTitle = resolveSessionTitleForDesktop(app, sessionId, text);
+                        ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
+                                app, exoPrompt, forceEscalateMainBrain, sessionId, sessionTitle);
                         if (dr.accepted) {
                             String conciseReason = summarizeHumanErrorForFailover(e);
-                            String failoverReply = "⚡ 手机直连模型暂时受阻（" + conciseReason + "），已自动交由已连接的电脑端接力处理：\n\n"
-                                    + (dr.replyMarkdown != null ? dr.replyMarkdown : "已完成");
                             boolean hasAudioInput = audioWavBytes != null && audioWavBytes.length > 0;
                             boolean hasTranscriptOrArtifact = exoPrompt.contains("[由手机本地语音转写提供]")
                                     || exoPrompt.contains("artifactPath:")
                                     || exoPrompt.contains("previewUrl:")
                                     || exoPrompt.contains("artifactId:");
-                            if (hasAudioInput && !hasTranscriptOrArtifact) {
+                            boolean appendAudioHint = hasAudioInput && !hasTranscriptOrArtifact;
+                            String modelTag = formatExoModelTag(
+                                    dr.tierUsed, forceEscalateMainBrain, dr.desktopModel, dr.desktopSessionScope);
+                            if (dr.pending) {
+                                String reqId = (dr.requestId != null && !dr.requestId.trim().isEmpty())
+                                        ? dr.requestId.trim()
+                                        : ("pending_" + UUID.randomUUID().toString());
+                                PENDING_DESKTOP_TURNS.put(reqId, new PendingDesktopTurn(
+                                        reqId, sessionId, exoPrompt, modelTag, fromVoiceWake,
+                                        true, conciseReason, forceEscalateMainBrain, appendAudioHint));
+                                handedOffPendingToDesktop = true;
+                                HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
+                                OverlayHudManager.updateStatus(app, "⏳ 电脑端接力思考中…", text);
+                                emitSystemNote(app, sessionId,
+                                        "⚡ 手机直连模型暂时受阻（" + conciseReason + "），⏳ 电脑端独立大脑正在思考，完成后会自动把完整回答送回本对话…");
+                                ExoRemoteClient.watchPendingReplyAsync(app, reqId);
+                                return;
+                            }
+                            String failoverReply = "⚡ 手机直连模型暂时受阻（" + conciseReason + "），已自动交由已连接的电脑端接力处理：\n\n"
+                                    + (dr.replyMarkdown != null ? dr.replyMarkdown : "已完成");
+                            if (appendAudioHint) {
                                 failoverReply = failoverReply
                                         + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
                             }
-                            String modelTag = formatExoModelTag(dr.tierUsed, forceEscalateMainBrain);
                             scrubBinaryInlineDataFromHistory();
                             appendSingleTurnToHistory("model", failoverReply);
                             OverlayHudManager.updateStatus(app, "✅ " + modelTag,
@@ -774,13 +890,15 @@ public class CommandCoordinator {
             } finally {
                 scrubBinaryInlineDataFromHistory();
                 HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
-                if (!waitingHumanCheckpoint) {
+                if (!waitingHumanCheckpoint && !handedOffPendingToDesktop) {
                     HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                 }
                 agentLoopRunning.set(false);
                 PrivilegeSeedManager.forceDisableOwnAccessibility(app);
-                UiSink s = activeSink;
-                if (s != null) s.onBusyStateChanged(false);
+                if (!handedOffPendingToDesktop) {
+                    UiSink s = activeSink;
+                    if (s != null) s.onBusyStateChanged(false);
+                }
             }
         }).start();
     }
@@ -1456,6 +1574,191 @@ public class CommandCoordinator {
             return "桌面外骨骼 · 免费草稿";
         }
         return "桌面外骨骼 · 智能分级";
+    }
+
+    static String formatExoModelTag(
+            String tierUsed, boolean forceEscalateMainBrain, String model, String sessionScope) {
+        String cleanModel = model != null ? model.trim() : "";
+        String cleanScope = sessionScope != null ? sessionScope.trim() : "";
+        if ("life".equalsIgnoreCase(cleanScope)) {
+            return !cleanModel.isEmpty() ? ("电脑独立大脑 · " + cleanModel) : "电脑独立大脑";
+        }
+        if (!cleanModel.isEmpty()) {
+            return "桌面外骨骼 · " + cleanModel;
+        }
+        return formatExoModelTag(tierUsed, forceEscalateMainBrain);
+    }
+
+    private static String resolveSessionTitleForDesktop(Context app, String sessionId, String fallbackText) {
+        if (app != null && sessionId != null && !sessionId.trim().isEmpty()) {
+            HarnessSessionStore.SessionMeta meta = HarnessSessionStore.getSessionMeta(app, sessionId);
+            if (meta != null && meta.title != null && !meta.title.trim().isEmpty()
+                    && !HarnessSessionStore.isPlaceholderTitle(meta.title)) {
+                return meta.title.trim();
+            }
+        }
+        if (fallbackText != null && !fallbackText.trim().isEmpty()) {
+            String derived = HarnessSessionStore.deriveAutoTitle(fallbackText);
+            if (!derived.isEmpty()) return derived;
+            String trimmed = fallbackText.trim().replaceAll("\\s+", " ");
+            return trimmed.length() > 24 ? (trimmed.substring(0, 24) + "…") : trimmed;
+        }
+        return HarnessSessionStore.DEFAULT_SESSION_TITLE;
+    }
+
+    public static void onDesktopAsyncReply(
+            Context ctx,
+            String requestId,
+            String mobileSessionId,
+            boolean ok,
+            String reply,
+            String model,
+            String tier,
+            String sessionScope,
+            String error
+    ) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        String cleanReqId = requestId != null ? requestId.trim() : "";
+        if (cleanReqId.isEmpty()) {
+            cleanReqId = "anon_" + UUID.randomUUID().toString();
+        }
+        synchronized (DELIVERED_REQUEST_IDS) {
+            if (!DELIVERED_REQUEST_IDS.add(cleanReqId)) {
+                return;
+            }
+            while (DELIVERED_REQUEST_IDS.size() > MAX_DELIVERED_REQUEST_IDS) {
+                Iterator<String> it = DELIVERED_REQUEST_IDS.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        PendingDesktopTurn pending = PENDING_DESKTOP_TURNS.remove(cleanReqId);
+        String cleanMobileSid = mobileSessionId != null ? mobileSessionId.trim() : "";
+        String targetSid;
+        if (pending != null && pending.sessionId != null && !pending.sessionId.trim().isEmpty()) {
+            targetSid = pending.sessionId.trim();
+        } else if (!cleanMobileSid.isEmpty()) {
+            targetSid = cleanMobileSid;
+        } else {
+            targetSid = HarnessSessionStore.ensureActiveSession(app).id;
+        }
+
+        String modelTag = formatExoModelTag(
+                tier,
+                pending != null && pending.escalateToMainBrain,
+                model,
+                sessionScope);
+        String rawReply = reply != null ? reply.trim() : "";
+        String cleanErr = error != null ? error.trim() : "";
+        String finalReply;
+        if (ok) {
+            String body = !rawReply.isEmpty() ? rawReply : "已完成";
+            if (pending != null && pending.fromFailover) {
+                String reasonPart = (pending.failoverReason != null && !pending.failoverReason.isEmpty())
+                        ? ("（" + pending.failoverReason + "）") : "";
+                finalReply = "⚡ 手机直连模型暂时受阻" + reasonPart + "，已由电脑端接力完成：\n\n" + body;
+            } else {
+                finalReply = body;
+            }
+            if (pending != null && pending.appendAudioNoteIfNeeded) {
+                finalReply = finalReply
+                        + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+            }
+        } else {
+            finalReply = "⚠ 电脑端未能完成回答："
+                    + (!cleanErr.isEmpty() ? cleanErr : (!rawReply.isEmpty() ? rawReply : "未知错误"));
+        }
+
+        if (ok) {
+            persistDesktopTurnToLlmHistory(app, targetSid, pending, finalReply);
+        }
+
+        HarnessSessionStore.appendTimelineEvent(
+                app,
+                targetSid,
+                HarnessSessionStore.TYPE_ASSISTANT,
+                "ShellMind · " + modelTag,
+                finalReply,
+                ok,
+                null);
+        HarnessSessionStore.updateStatus(app, targetSid, HarnessSessionStore.STATUS_IDLE, null);
+
+        String activeSid = HarnessSessionStore.getActiveSessionId(app);
+        UiSink sink = activeSink;
+        if (sink != null && targetSid.equals(activeSid)) {
+            sink.onAssistantMessage(finalReply, modelTag);
+            sink.onBusyStateChanged(false);
+        }
+
+        String hudBadge = (ok ? "✅ " : "⚠ ") + modelTag;
+        String hudDetail = finalReply.length() > 100 ? finalReply.substring(0, 100) + "…" : finalReply;
+        OverlayHudManager.updateStatus(app, hudBadge, hudDetail);
+
+        if (pending != null && pending.fromVoiceWake && ok) {
+            maybeSpeakAndScheduleContinuousTurn(app, finalReply, true, false);
+        }
+
+        DesktopReplyListener listener = DESKTOP_REPLY_LISTENERS.remove(cleanReqId);
+        if (listener != null) {
+            try {
+                listener.onDesktopReply(cleanReqId, targetSid, ok, finalReply, modelTag);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static synchronized void persistDesktopTurnToLlmHistory(
+            Context app,
+            String targetSid,
+            PendingDesktopTurn pending,
+            String finalReply
+    ) {
+        if (app == null || targetSid == null || targetSid.trim().isEmpty()) return;
+        boolean targetIsLoaded = sessionLoadedFromDisk && targetSid.equals(loadedSessionId);
+        JSONArray hist = targetIsLoaded
+                ? SESSION_HISTORY
+                : HarnessSessionStore.loadLlmHistory(app, targetSid);
+        if (hist == null) hist = new JSONArray();
+        try {
+            if (pending != null && pending.fromFailover && pending.userPrompt != null) {
+                int len = hist.length();
+                JSONObject last = len > 0 ? hist.optJSONObject(len - 1) : null;
+                if (last != null && "user".equals(last.optString("role"))) {
+                    String cleanPrompt = pending.userPrompt.trim();
+                    if (!cleanPrompt.isEmpty()) {
+                        hist.put(len - 1, new JSONObject()
+                                .put("role", "user")
+                                .put("parts", new JSONArray().put(new JSONObject().put("text", cleanPrompt))));
+                    }
+                } else if (!pending.userPrompt.trim().isEmpty()) {
+                    hist.put(new JSONObject()
+                            .put("role", "user")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", pending.userPrompt.trim()))));
+                }
+                if (finalReply != null && !finalReply.trim().isEmpty()) {
+                    hist.put(new JSONObject()
+                            .put("role", "model")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", finalReply.trim()))));
+                }
+            } else {
+                if (pending != null && pending.userPrompt != null && !pending.userPrompt.trim().isEmpty()) {
+                    hist.put(new JSONObject()
+                            .put("role", "user")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", pending.userPrompt.trim()))));
+                }
+                if (finalReply != null && !finalReply.trim().isEmpty()) {
+                    hist.put(new JSONObject()
+                            .put("role", "model")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", finalReply.trim()))));
+                }
+            }
+            HarnessSessionStore.saveLlmHistory(app, targetSid, targetIsLoaded ? snapshotHistory() : hist);
+        } catch (Throwable ignored) {}
     }
 
     private static String firstNonEmptyStr(String... candidates) {

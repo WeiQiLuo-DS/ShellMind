@@ -1414,25 +1414,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             exoRemoteInputDraft = "";
             tvDynSummary.setText("⏳ 正在发往电脑立即执行：" + cmd);
             new Thread(() -> {
+                HarnessSessionStore.SessionMeta meta =
+                        HarnessSessionStore.ensureActiveSession(getApplicationContext());
                 ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
-                        getApplicationContext(), cmd, false);
-                String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
-                HarnessSessionStore.appendTimelineEvent(
-                        getApplicationContext(),
-                        sid,
-                        HarnessSessionStore.TYPE_SYSTEM,
-                        "📱 遥控电脑执行",
-                        dr.replyMarkdown,
-                        dr.accepted,
-                        null);
-                runOnUiThread(() -> {
-                    exoLastDynSummary = dr.replyMarkdown;
-                    tvDynSummary.setText(dr.replyMarkdown);
-                    syncSessionBarFromDiskQuietly();
-                    Toast.makeText(MainActivity.this,
-                            dr.accepted ? "✅ 已发给电脑执行" : "⚠ 发送未成功，请检查电脑连接",
-                            Toast.LENGTH_SHORT).show();
-                });
+                        getApplicationContext(), cmd, false, meta.id, meta.title);
+                handleCard1DelegateResult(meta.id, dr, tvDynSummary, true, true);
             }).start();
         });
         addFlexBtn(actionRow1, "📝 记入电脑待办草稿", "#13232C", "#38BDF8", v -> {
@@ -1881,12 +1867,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                             "请听取手机刚录制的语音指令并直接执行与回复",
                             art,
                             "手机遥控录音附件");
+                    HarnessSessionStore.SessionMeta meta =
+                            HarnessSessionStore.ensureActiveSession(getApplicationContext());
                     ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
-                            getApplicationContext(), cmd, false);
-                    runOnUiThread(() -> {
-                        exoLastDynSummary = dr.replyMarkdown;
-                        tvStatus.setText(dr.replyMarkdown);
-                    });
+                            getApplicationContext(), cmd, false, meta.id, meta.title);
+                    handleCard1DelegateResult(meta.id, dr, tvStatus, false, false);
                 }).start();
             }
             @Override public void onSwitchToImeAutoVoice() {
@@ -1907,6 +1892,75 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         Toast.makeText(MainActivity.this, errorMsg, Toast.LENGTH_SHORT).show();
                     }
                 });
+            }
+        });
+    }
+
+    private void handleCard1DelegateResult(
+            String sid,
+            ExoRemoteClient.DelegateResult dr,
+            TextView tvStatus,
+            boolean appendTimelineEvent,
+            boolean showToast
+    ) {
+        if (dr.accepted && dr.pending) {
+            String reqId = dr.requestId != null ? dr.requestId.trim() : "";
+            if (!reqId.isEmpty()) {
+                CommandCoordinator.registerDesktopReplyListener(reqId, (id, mSid, ok, replyMd, mTag) ->
+                        runOnUiThread(() -> {
+                            exoLastDynSummary = replyMd;
+                            if (tvStatus != null) tvStatus.setText(replyMd);
+                            syncSessionBarFromDiskQuietly();
+                        }));
+                ExoRemoteClient.watchPendingReplyAsync(getApplicationContext(), reqId);
+            }
+            String waitMsg = (dr.replyMarkdown != null && !dr.replyMarkdown.trim().isEmpty())
+                    ? dr.replyMarkdown
+                    : "⏳ 电脑端独立大脑正在思考，完成后会自动更新…";
+            if (appendTimelineEvent) {
+                HarnessSessionStore.appendTimelineEvent(
+                        getApplicationContext(),
+                        sid,
+                        HarnessSessionStore.TYPE_SYSTEM,
+                        "📱 遥控电脑执行",
+                        waitMsg,
+                        true,
+                        null);
+            }
+            runOnUiThread(() -> {
+                exoLastDynSummary = waitMsg;
+                if (tvStatus != null) tvStatus.setText(waitMsg);
+                syncSessionBarFromDiskQuietly();
+                if (showToast) {
+                    Toast.makeText(MainActivity.this, "⏳ 已发给电脑，思考中…", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return;
+        }
+
+        if (appendTimelineEvent) {
+            String evType = dr.accepted ? HarnessSessionStore.TYPE_ASSISTANT : HarnessSessionStore.TYPE_SYSTEM;
+            String evTitle = dr.accepted
+                    ? ("ShellMind · " + CommandCoordinator.formatExoModelTag(
+                            dr.tierUsed, false, dr.desktopModel, dr.desktopSessionScope))
+                    : "📱 遥控电脑执行";
+            HarnessSessionStore.appendTimelineEvent(
+                    getApplicationContext(),
+                    sid,
+                    evType,
+                    evTitle,
+                    dr.replyMarkdown,
+                    dr.accepted,
+                    null);
+        }
+        runOnUiThread(() -> {
+            exoLastDynSummary = dr.replyMarkdown;
+            if (tvStatus != null) tvStatus.setText(dr.replyMarkdown);
+            syncSessionBarFromDiskQuietly();
+            if (showToast) {
+                Toast.makeText(MainActivity.this,
+                        dr.accepted ? "✅ 已发给电脑执行" : "⚠ 发送未成功，请检查电脑连接",
+                        Toast.LENGTH_SHORT).show();
             }
         });
     }

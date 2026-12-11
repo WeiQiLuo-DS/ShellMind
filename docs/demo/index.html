@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="ShellMind · 随身外骨骼 v3.2.2 在线交互架构演示：免 Root 安卓随身 AI 管家、第 2 标签「🖥 电脑联动」双态三卡驾驶舱、📷 拍照飞进电脑窗口、VPN/代理兼容与清晰错误分层、自动电脑大脑兜底及语音优先" />
-  <title>ShellMind · 随身外骨骼 v3.2.2 · 在线交互架构演示</title>
+  <meta name="description" content="ShellMind · 随身外骨骼 v3.2.3 在线交互架构演示：免 Root 安卓随身 AI 管家、第 2 标签「🖥 电脑联动」双态三卡驾驶舱、独立「📱 ShellMind 随身大脑」会话不串台、自动推回双保险及语音优先" />
+  <title>ShellMind · 随身外骨骼 v3.2.3 · 在线交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -672,7 +672,7 @@
     <div class="brand">
       <div class="brand-badge">🦴</div>
       <div>
-        <h1>ShellMind · 随身外骨骼 <span>v3.2.2</span></h1>
+        <h1>ShellMind · 随身外骨骼 <span>v3.2.3</span></h1>
         <p id="subtitleText">免 Root 安卓随身 AI 管家 · 第 2 标签「🖥 电脑联动」双态三卡驾驶舱 · 通用自描述 MCP 伴侣 · 100% 离线单文件演示</p>
       </div>
     </div>
@@ -695,8 +695,8 @@
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.2.2 随身外骨骼架构：电脑联动三卡驾驶舱 + 自动兜底 + 稳定连网与语音优先</strong>
-        <span id="lblPhilosophyBody">第 2 标签「🖥 电脑联动」双态驾驶舱（连接设置折叠、📱 手机遥控电脑 &amp; 📷 拍照飞进电脑窗口、💻 电脑指挥手机后台查 App、🧠 手机聊天借用电脑大脑），兼容系统 VPN 与本地代理、首次配对洁净工作区、清晰区分模型下线/高负载排队/网络超时、以及无本地离线语音引擎时电脑优先语音直传。</span>
+        <strong id="lblPhilosophyTitle">v3.2.3 随身外骨骼架构：电脑联动三卡驾驶舱 + 独立「📱 ShellMind 随身大脑」不串台 + 自动兜底</strong>
+        <span id="lblPhilosophyBody">手机聊天与「升维交主脑」自动进入电脑端独立的「📱 ShellMind 随身大脑」对话，彻底隔离工程工单/开发会话；电脑生成完整正文后自动推回手机原气泡（推送 + 轮询双保险、自动去重），叠加第 2 标签「🖥 电脑联动」双态三卡驾驶舱与语音优先。</span>
       </div>
     </section>
 
@@ -716,7 +716,7 @@
         <div class="app-topbar">
           <div class="app-title-wrap">
             <span class="dot"></span>
-            <span id="appTitle">ShellMind · 随身外骨骼 v3.2.2</span>
+            <span id="appTitle">ShellMind · 随身外骨骼 v3.2.3</span>
           </div>
           <div class="app-top-btns">
             <button class="mini-btn" id="btnContinuousVoice" onclick="toggleContinuousVoice()" title="开关连续语音对话模式">🗣 连续语音</button>
@@ -774,7 +774,7 @@
       </div>
       <div class="pipeline-log" id="pipelineLog"></div>
       <div class="arch-strip" id="archStrip">
-        <strong>核心模块映射 (`v3.2.2`)：</strong><br />
+        <strong>核心模块映射 (`v3.2.3`)：</strong><br />
         • <code>MainActivity</code> (第 2 标签「🖥 电脑联动」双态 3 卡驾驶舱 + 折叠 <code>⚙ 连接设置</code> + 1 行底部输入栏) &amp; <code>WirelessAdbPairer</code><br />
         • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / `DSH_EXOSKELETON_DISCOVER` + `_shellmind._tcp.` mDNS)<br />
         • <code>AiRouterClient</code> (直连受限自动 Failover 至桌面外骨骼 + 大白话地区限制报错) &amp; <code>UniversalVoiceEngine</code> (本地 ASR 优先 + 0-API WAV 直传)<br />
@@ -801,7 +801,7 @@
         titleZh: '双态 3 卡驾驶舱：遥控电脑 + 📷 拍照飞进电脑窗口 + /mcp',
         titleEn: 'Tab #2 PC Link: 3-Card Cockpit + Camera Snapshot + /mcp',
         descZh: '切入第 2 个标签「🖥 电脑联动」，折叠 ⚙ 连接设置，一眼体验 📱 手机遥控电脑 & 📷 拍照飞进电脑窗口、💻 电脑指挥手机后台查 App、🧠 手机聊天借用电脑大脑与受限自动兜底。',
-        descEn: 'Explore Tab #2 PC Link (v3.2.2): collapsed connection settings + 3 bidirectional cards (PC remote + camera snapshot to PC, PC-driven phone background errands via /mcp, and auto-failover to PC brain).',
+        descEn: 'Explore Tab #2 PC Link (v3.2.3): collapsed connection settings + 3 bidirectional cards (PC remote + camera snapshot to PC, PC-driven phone background errands via /mcp, and isolated 📱 ShellMind pocket-brain chat with auto-push + polling deduplication).',
         tab: 'exo'
       },
       {
@@ -1153,7 +1153,7 @@
         state.activeSessionId = 'sess_exo';
         state.activeTab = 'exo';
         addLog('MainActivity (Tab #2 🖥 电脑联动)', '默认折叠 ⚙ 连接设置，展示双态 3 卡双向驾驶舱（遥控+拍照飞传 / 电脑查App / 借用电脑大脑）', 'gold');
-        addLog('MobileCompanionServer (v3.2.2)', '分配空闲动态端口 :' + state.companionPort + '，通过 DSH_EXOSKELETON_DISCOVER UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
+        addLog('MobileCompanionServer (v3.2.3)', '分配空闲动态端口 :' + state.companionPort + '，通过 DSH_EXOSKELETON_DISCOVER UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
         addLog('Self-Describing /mcp & /companion/*', '暴露 GET /companion/manifest、GET /companion/skill.md 与标准 JSON-RPC 2.0 POST /mcp (8 个扁平工具)', 'green');
         addLog('ExoRemoteClient', '自动发现 DSH 外骨骼工作台动态端口 :' + state.desktopHubPort + '（支持直连受限自动 Failover）', 'cyan');
       } else if (id === 's3') {
@@ -1167,12 +1167,12 @@
         s.messages = [
           {
             role: 'system',
-            meta: 'v3.2.2 新特性互动演练',
+            meta: 'v3.2.3 新特性互动演练',
             text: '点击下方快捷按钮，直接体验 📱 6 位码激活、🎬 视频 2×2 关键帧、🎙 本地 ASR 优先（自动治愈 "🎙 [语音指令]" 标题）、📷 拍照飞进电脑窗口 或 🛡 直连受限自动借用电脑大脑！',
             v32Actions: true
           }
         ];
-        addLog('v3.2.2 Multimodal, ASR & Failover Showcase', '就绪：支持本地 ASR 优先、"🎙 [语音指令]" 标题自愈、📷 拍照飞进电脑窗口与直连受限 Failover', 'gold');
+        addLog('v3.2.3 Multimodal, ASR & Failover Showcase', '就绪：支持独立「📱 ShellMind 随身大脑」会话、完整回复双保险推回、本地 ASR 优先与直连受限 Failover', 'gold');
       } else if (id === 's4') {
         state.stealthMode = false;
         state.activeSessionId = 'sess_hotel';
@@ -1226,7 +1226,7 @@
       s.messages.push({
         role: 'assistant',
         meta: '09:41 · DSH 外骨骼 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面外骨骼主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` + `ShellMindV32Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.2.2` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        text: '已剥离浅层 L1 草稿并由桌面外骨骼主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` + `ShellMindV32Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.2.3` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
       addLog('ExoRemoteClient', '优先尝试非 VPN 物理局域网动态端口 :' + state.desktopHubPort + '，失败时自动经 :' + state.companionPort + ' /companion/outbox 中继', 'green');
@@ -1708,7 +1708,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
       return JSON.stringify({
         ok: true,
         name: 'ShellMind',
-        version: '3.2.2',
+        version: '3.2.3',
         contractVersion: 2,
         port: state.companionPort,
         desktopHubPort: state.desktopHubPort,
@@ -1746,7 +1746,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
         'description: Operate the user\'s paired Android device in an isolated offscreen virtual display via ShellMind\'s universal MCP and companion HTTP endpoints.',
         '---',
         '',
-        '# ShellMind (Pocket Exoskeleton) Mobile Companion (v3.2.2)',
+        '# ShellMind (Pocket Exoskeleton) Mobile Companion (v3.2.3)',
         '',
         '## Live Endpoints',
         '- Active HTTP Port: `' + state.companionPort + '`',
@@ -1778,7 +1778,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
         '// Target dynamic endpoint: ' + baseUrl + '/mcp (service: dsh-exoskeleton)',
         '// 1) POST /mcp  -> initialize',
         '--> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
-        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.2.2"}}}',
+        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.2.3"}}}',
         '',
         '// 2) POST /mcp  -> notifications/initialized',
         '--> {"jsonrpc":"2.0","method":"notifications/initialized"}',

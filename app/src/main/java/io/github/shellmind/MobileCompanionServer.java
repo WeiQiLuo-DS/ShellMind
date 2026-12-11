@@ -82,6 +82,17 @@ public class MobileCompanionServer {
             }
             savePairing(primary != null ? primary : "", hubToken, desktopName);
         }
+
+        default void onDesktopAsyncReply(
+                String requestId,
+                String mobileSessionId,
+                boolean ok,
+                String reply,
+                String model,
+                String tier,
+                String sessionScope,
+                String error
+        ) {}
     }
 
     private static final class PendingRequest {
@@ -612,6 +623,41 @@ public class MobileCompanionServer {
             JSONObject resp = new JSONObject();
             try {
                 resp.put("ok", true);
+            } catch (Throwable ignored) {}
+            writeJsonResponse(out, 200, resp);
+            return;
+        }
+
+        if ("POST".equals(method) && "/companion/reply".equals(path)) {
+            if (!isAuthorized(authToken)) {
+                SelfDiagnostics.log("COMPANION", "reply failed: unauthorized");
+                writeJsonResponse(out, 401, errorJson("unauthorized"));
+                return;
+            }
+            JSONObject req = parseJsonObjectSafe(bodyStr);
+            if (req == null) {
+                SelfDiagnostics.log("COMPANION", "reply failed: invalid_json");
+                writeJsonResponse(out, 400, errorJson("invalid_json"));
+                return;
+            }
+            String requestId = safeTrim(req.optString("requestId", ""));
+            String mobileSessionId = safeTrim(req.optString("mobileSessionId", ""));
+            boolean ok = req.optBoolean("ok", true);
+            String reply = req.optString("reply", "");
+            String model = safeTrim(req.optString("model", ""));
+            String tier = safeTrim(req.optString("tier", req.optString("effectiveTier", "")));
+            String sessionScope = safeTrim(req.optString("sessionScope", ""));
+            String error = safeTrim(req.optString("error", ""));
+
+            SelfDiagnostics.log("COMPANION", "reply push requestId="
+                    + (requestId.isEmpty() ? "-" : requestId)
+                    + " ok=" + ok + " scope=" + (sessionScope.isEmpty() ? "-" : sessionScope));
+            bridge.onDesktopAsyncReply(requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error);
+
+            JSONObject resp = new JSONObject();
+            try {
+                resp.put("ok", true);
+                resp.put("delivered", true);
             } catch (Throwable ignored) {}
             writeJsonResponse(out, 200, resp);
             return;
@@ -1289,6 +1335,23 @@ public class MobileCompanionServer {
         @Override
         public JSONObject executeMobileOp(String op, JSONObject params) {
             return BgVirtualDisplayManager.executeMobileOp(appCtx, op, params);
+        }
+
+        @Override
+        public void onDesktopAsyncReply(
+                String requestId,
+                String mobileSessionId,
+                boolean ok,
+                String reply,
+                String model,
+                String tier,
+                String sessionScope,
+                String error
+        ) {
+            if (appCtx != null) {
+                CommandCoordinator.onDesktopAsyncReply(
+                        appCtx, requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error);
+            }
         }
     }
 }
