@@ -10,7 +10,7 @@
 
 ## 一、通用 MCP 接入流程（任意 MCP 兼容 AI 客户端适用）
 
-`ShellMind（随身外骨骼）v3.2.3` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定插件即可直接接入，且每台手机自动分配空闲端口（零固定端口配置）：
+`ShellMind（随身外骨骼）v3.2.4` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定插件即可直接接入，且每台手机自动分配空闲端口（零固定端口配置）：
 
 ### 1. 获取手机端引导卡（推荐）
 1. 在手机打开 **ShellMind → 第 2 个标签「🖥 电脑联动」**（若已连上电脑，点开顶部折叠的 **`⚙ 连接设置`**），确认伴侣网关已运行（系统会自动绑定可用空闲端口，界面会实时显示当前实际端口及 `MCP:` / `Skill:` 地址）。
@@ -43,7 +43,7 @@
 ## 二、给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.2.3.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.2.4.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -55,7 +55,7 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v3.2.3.apk
+adb install -r ShellMind-v3.2.4.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 
@@ -85,7 +85,7 @@ adb shell cmd notification allow_listener io.github.shellmind/io.github.shellmin
 - **双态「🖥 电脑联动」驾驶舱（第 2 个标签）**：配对成功后，连接参数自动收进 **`⚙ 连接设置`**，界面直接呈现 3 张双向协同卡片：
   1. **`📱 手机遥控电脑 & 📷 拍照飞进电脑窗口`**：手机端直接给电脑发指令、急单、草稿，或随手拍照直飞桌面端窗口（`/remote/mobile/artifact`）；
   2. **`💻 电脑指挥手机后台查 App`**：桌面 AI 经 `/mcp` 调用手机离屏后台副屏查应用、汇总信息；
-  3. **`🧠 手机聊天借用电脑大脑`**：手机免密钥调用电脑四级算力；且当手机直连模型接口因地区限制或网络异常受阻时，**自动故障转移（Failover）至已配对的电脑大脑接力作答**，并向用户展示通俗大白话的地区限制中文提示。
+  3. **`🧠 手机聊天借用电脑大脑`**：手机免密钥调用电脑四级算力，并在电脑端固定复用独立的「📱 ShellMind 随身主脑」会话不刷屏（手机后台翻 App 查信息任务派给氢/Flash 轻量模型专员干净执行、只回传精炼结果）；手机端实时显示电脑执行进度、切后台自动发系统通知、切回自动补刷，遇到异常时弹出清晰状态卡提供 5 条一键补救按钮；且当手机直连模型接口因地区限制或网络异常受阻时，**自动故障转移（Failover）至已配对的电脑大脑接力作答**。
 - **同 Wi-Fi / 热点反向免防火墙自动发现与配对（推荐）**：手机伴侣服务会自动分配空闲动态端口，并通过 UDP 发现广播（`DSH_EXOSKELETON_DISCOVER` / `DSH_EXOSKELETON_FIND_HUB`）与 `_shellmind._tcp.` mDNS 广播真实地址；同时手机也通过 `_dsh-exoskeleton._tcp.` mDNS 与 UDP 广播自动发现桌面端真实动态端口。在 `dsh-exoskeleton` 输入手机屏幕上的 **6 位随机配对码**，或点击手机上的 **`📡 自动搜寻同 Wi-Fi / 手机热点电脑`**，即可通过 `POST /companion/pair` 完成 `hubUrl` / `hubUrls` 多候选地址与 `hubToken` 互信交换，**完全绕过电脑入站防火墙、零固定端口依赖**。
 - **插线兜底模式**：若设备间无法走局域网，可按桌面端实际监听端口执行 `adb reverse tcp:<桌面动态端口> tcp:<桌面动态端口>`，并在配对框填入 `http://127.0.0.1:<桌面动态端口>/api/workbench-v2`。
 - **ADB 静默无界面唤醒伴侣（不亮屏、不弹出界面）**：已授 `DUMP` 权限且经由 ADB (`uid=2000`) 可发送受 `android.permission.DUMP` 保护的广播静默拉起伴侣网关与远控 Worker：

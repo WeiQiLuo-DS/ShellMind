@@ -38,6 +38,8 @@ public class CommandCoordinator {
         default void onCheckpoint(String pkg, String reason, String resumePrompt) {}
         default void onSessionTimelineReplaced() {}
         default void onContinuousVoiceNextTurnRequested() {}
+        default void onDesktopProgressUpdate(String requestId, String stepText, boolean backgroundAppActive, String appName) {}
+        default void onStructuredFailureCard(HarnessSessionStore.FailureMeta meta) {}
         default String requestCredentialCard(String slot, String title, String presetProvider, String reason) {
             return "当前无交互界面，请打开 ShellMind 主台面进行安全配置。";
         }
@@ -271,6 +273,24 @@ public class CommandCoordinator {
         if (sink != null) sink.onCheckpoint(pkg, reason, resumePrompt);
     }
 
+    private static void emitFailureCard(Context app, String sessionId, HarnessSessionStore.FailureMeta meta) {
+        if (app == null || meta == null) return;
+        HarnessSessionStore.appendFailureCardEvent(app, sessionId, meta);
+        boolean waitingHuman = "handoff_human".equals(meta.failureKind)
+                || (meta.approvalId != null && !meta.approvalId.isEmpty());
+        HarnessSessionStore.updateStatus(
+                app,
+                sessionId,
+                waitingHuman ? HarnessSessionStore.STATUS_WAITING_HUMAN : HarnessSessionStore.STATUS_IDLE,
+                null
+        );
+        String activeSid = HarnessSessionStore.getActiveSessionId(app);
+        UiSink sink = activeSink;
+        if (sink != null && (sessionId == null || sessionId.equals(activeSid))) {
+            sink.onStructuredFailureCard(meta);
+        }
+    }
+
     public static void injectUserSteer(Context ctx, String steerText) {
         if (steerText == null || steerText.trim().isEmpty()) return;
         Context app = ctx.getApplicationContext();
@@ -444,6 +464,45 @@ public class CommandCoordinator {
         return true;
     }
 
+    static boolean isBoilerplateDraft(String draft) {
+        if (draft == null) return true;
+        String clean = draft.trim();
+        if (clean.isEmpty()) return true;
+        String[] boilerplateMarkers = {
+                "桌面外骨骼已接收",
+                "已把你的话转达",
+                "暂时受阻",
+                "未完成",
+                "网络连接超时",
+                "正在思考",
+                "电脑端正在",
+                "⏳",
+                "❌",
+                "⚠"
+        };
+        for (String marker : boilerplateMarkers) {
+            if (clean.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String buildEscalatedPrompt(String originalUserPrompt, String previousDraft) {
+        String userText = (originalUserPrompt != null && !originalUserPrompt.trim().isEmpty())
+                ? originalUserPrompt.trim()
+                : "";
+        if (userText.isEmpty()) {
+            userText = "请接管当前上下文并给出最优解决路径";
+        }
+        String draftText = (previousDraft != null) ? previousDraft.trim() : "";
+        if (isBoilerplateDraft(draftText)) {
+            return userText;
+        }
+        String clipped = draftText.length() > 800 ? draftText.substring(0, 800) + "…" : draftText;
+        return "[机主原话]\n" + userText + "\n\n[前序参考草稿（供主脑审视甄别）]\n" + clipped;
+    }
+
     public static void dispatchEscalatedToMainBrainAsync(Context ctx, String rawInput) {
         dispatchEscalatedToMainBrainAsync(ctx, rawInput, null);
     }
@@ -458,13 +517,109 @@ public class CommandCoordinator {
         String draftText = (draftReplyMarkdown != null && !draftReplyMarkdown.trim().isEmpty())
                 ? draftReplyMarkdown.trim()
                 : extractLastRoleTextFromHistory("model");
-        StringBuilder promptSb = new StringBuilder();
-        promptSb.append("[机主原话]\n").append(userText);
-        if (!draftText.isEmpty()) {
-            String clipped = draftText.length() > 800 ? draftText.substring(0, 800) + "…" : draftText;
-            promptSb.append("\n\n[前序参考草稿（供主脑审视甄别）]\n").append(clipped);
+        String escalatedPrompt = buildEscalatedPrompt(userText, draftText);
+        dispatchMultimodalAsync(ctx, escalatedPrompt, null, null, false, true);
+    }
+
+    public static void dispatchLocalOnlyOverrideAsync(Context ctx, String originalPrompt) {
+        if (ctx == null) return;
+        String clean = (originalPrompt != null && !originalPrompt.trim().isEmpty())
+                ? originalPrompt.trim()
+                : extractLastRoleTextFromHistory("user");
+        if (clean.isEmpty()) {
+            clean = "请用手机本机后台继续完成刚才的查询";
         }
-        dispatchMultimodalAsync(ctx, promptSb.toString(), null, null, false, true);
+        dispatchMultimodalInternal(
+                ctx, clean, null, null, false, false, true, "📱 [改由手机本机后台查] " + clean);
+    }
+
+    public static void dispatchRecoveryToExoAsync(
+            Context ctx,
+            String originalPrompt,
+            String modeTag,
+            boolean preferFallbackFlash,
+            boolean skipMobileTools,
+            boolean userApprovedOnce,
+            boolean resumeAfterHandoff
+    ) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        final String cleanPrompt = (originalPrompt != null && !originalPrompt.trim().isEmpty())
+                ? originalPrompt.trim()
+                : extractLastRoleTextFromHistory("user");
+        final String promptToSend = !cleanPrompt.isEmpty() ? cleanPrompt : "请继续处理刚才未完成的任务";
+        final String tag = (modeTag != null && !modeTag.trim().isEmpty()) ? modeTag.trim() : "🔄 恢复执行";
+        final String sessionId = ensureSessionLoaded(app);
+
+        emitUserTurn(app, sessionId, tag + "：" + promptToSend);
+
+        new Thread(() -> {
+            HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_RUNNING, null);
+            UiSink sStart = activeSink;
+            if (sStart != null) sStart.onBusyStateChanged(true);
+            OverlayHudManager.updateStatus(app, tag, promptToSend);
+
+            try {
+                ExoRemoteClient.DelegateOptions opts = new ExoRemoteClient.DelegateOptions(
+                        false, sessionId, resolveSessionTitleForDesktop(app, sessionId, promptToSend));
+                opts.preferFallbackFlash = preferFallbackFlash;
+                opts.skipMobileTools = skipMobileTools;
+                opts.userApprovedOnce = userApprovedOnce;
+                opts.resumeAfterHandoff = resumeAfterHandoff;
+
+                ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptWithOptions(app, promptToSend, opts);
+                if (dr.accepted) {
+                    String modelTag = formatExoModelTag(
+                            dr.tierUsed, false, dr.desktopModel, dr.desktopSessionScope);
+                    if (dr.pending) {
+                        String reqId = (dr.requestId != null && !dr.requestId.trim().isEmpty())
+                                ? dr.requestId.trim()
+                                : ("pending_" + UUID.randomUUID().toString());
+                        PENDING_DESKTOP_TURNS.put(reqId, new PendingDesktopTurn(
+                                reqId, sessionId, promptToSend, modelTag, false,
+                                false, "", false, false));
+                        OverlayHudManager.updateStatus(app, "⏳ 电脑端重新处理中…", promptToSend);
+                        emitSystemNote(app, sessionId, "⏳ " + tag + "：电脑端已接单处理，完成后会自动送回本对话…");
+                        ExoRemoteClient.watchPendingReplyAsync(app, reqId);
+                        return;
+                    }
+                    appendTextPairToHistory(promptToSend, dr.replyMarkdown);
+                    HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
+                    OverlayHudManager.updateStatus(app, "✅ " + modelTag,
+                            dr.replyMarkdown.length() > 100 ? dr.replyMarkdown.substring(0, 100) + "…" : dr.replyMarkdown);
+                    emitAssistantMessage(app, sessionId, dr.replyMarkdown, modelTag);
+                    HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
+                    UiSink sDone = activeSink;
+                    if (sDone != null) sDone.onBusyStateChanged(false);
+                    return;
+                }
+
+                String reason = firstNonEmptyStr(
+                        dr.humanReason,
+                        simplifyFailoverReason(dr.replyMarkdown != null ? dr.replyMarkdown : ""),
+                        "电脑端暂未受理恢复请求");
+                String kind = !dr.failureKind.isEmpty() ? dr.failureKind : "desktop_dispatch_failed";
+                HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                        kind,
+                        dr.stepReached,
+                        reason,
+                        promptToSend,
+                        dr.handoffPackage,
+                        dr.approvalId,
+                        dr.requestId
+                );
+                emitFailureCard(app, sessionId, meta);
+                OverlayHudManager.updateStatus(app, "⚠ 恢复未完成", reason);
+            } catch (Throwable t) {
+                String reason = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                        "desktop_dispatch_failed", "", reason, promptToSend, "", "", "");
+                emitFailureCard(app, sessionId, meta);
+                OverlayHudManager.updateStatus(app, "⚠ 恢复未完成", reason);
+            }
+            UiSink sEnd = activeSink;
+            if (sEnd != null) sEnd.onBusyStateChanged(false);
+        }, "sm_exo_recovery").start();
     }
 
     public static void dispatchMultimodalAsync(
@@ -484,6 +639,20 @@ public class CommandCoordinator {
             byte[] audioWavBytes,
             boolean fromVoiceWake,
             boolean forceEscalateMainBrain
+    ) {
+        dispatchMultimodalInternal(
+                ctx, rawInput, imageJpegB64, audioWavBytes, fromVoiceWake, forceEscalateMainBrain, false, null);
+    }
+
+    private static void dispatchMultimodalInternal(
+            Context ctx,
+            String rawInput,
+            String imageJpegB64,
+            byte[] audioWavBytes,
+            boolean fromVoiceWake,
+            boolean forceEscalateMainBrain,
+            boolean bypassExoForThisTurn,
+            String userDisplayOverride
     ) {
         boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
         boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
@@ -510,9 +679,13 @@ public class CommandCoordinator {
         }
 
         String displayTurn = text;
-        if (forceEscalateMainBrain) displayTurn = "🧠 [升维交主脑] " + text;
-        if (hasImage) displayTurn = "🖼 [附图片] " + text;
-        else if (hasAudio) displayTurn = "🎙 [语音指令]";
+        if (userDisplayOverride != null && !userDisplayOverride.trim().isEmpty()) {
+            displayTurn = userDisplayOverride.trim();
+        } else {
+            if (forceEscalateMainBrain) displayTurn = "🧠 [升维交主脑] " + text;
+            if (hasImage) displayTurn = "🖼 [附图片] " + text;
+            else if (hasAudio) displayTurn = "🎙 [语音指令]";
+        }
 
         emitUserTurn(app, sessionId, displayTurn);
 
@@ -537,10 +710,11 @@ public class CommandCoordinator {
             final String routeMode = ConfigManager.getExoRouteMode(app);
             final boolean exoEnabled = ConfigManager.isPartEnabled(app, "exo-remote");
             final boolean hasExoPair = !ConfigManager.getHubToken(app).isEmpty();
-            final boolean shouldRouteExo = forceEscalateMainBrain
+            final boolean shouldRouteExo = !bypassExoForThisTurn && (forceEscalateMainBrain
                     || "prefer_exo".equals(routeMode)
-                    || (!"local_only".equals(routeMode) && apiKey.isEmpty());
+                    || (!"local_only".equals(routeMode) && apiKey.isEmpty()));
             String exoFailDetail = "";
+            ExoRemoteClient.DelegateResult failedDr = null;
 
             if (shouldRouteExo && exoEnabled && hasExoPair) {
                 String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
@@ -574,7 +748,22 @@ public class CommandCoordinator {
                     maybeSpeakAndScheduleContinuousTurn(app, dr.replyMarkdown, fromVoiceWake, false);
                     return;
                 }
+                failedDr = dr;
                 exoFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
+                boolean hasStructuredBlocker = !dr.failureKind.isEmpty() || !dr.approvalId.isEmpty();
+                if (hasStructuredBlocker || "prefer_exo".equals(routeMode) || forceEscalateMainBrain) {
+                    String humanReason = firstNonEmptyStr(
+                            dr.humanReason,
+                            simplifyFailoverReason(exoFailDetail),
+                            "电脑端本次未能完成");
+                    String kind = !dr.failureKind.isEmpty() ? dr.failureKind : "desktop_dispatch_failed";
+                    HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                            kind, dr.stepReached, humanReason, text,
+                            dr.handoffPackage, dr.approvalId, dr.requestId);
+                    emitFailureCard(app, sessionId, meta);
+                    OverlayHudManager.updateStatus(app, "⚠ 电脑端未走完", humanReason);
+                    return;
+                }
                 if (!apiKey.isEmpty()) {
                     emitSystemNote(app, sessionId, "⚠ 电脑端暂未响应，已回退本机模型继续执行。");
                 }
@@ -585,10 +774,27 @@ public class CommandCoordinator {
             }
 
             if (apiKey.isEmpty()) {
+                if (failedDr != null || !exoFailDetail.isEmpty()) {
+                    String humanReason = firstNonEmptyStr(
+                            failedDr != null ? failedDr.humanReason : "",
+                            simplifyFailoverReason(exoFailDetail),
+                            "电脑端连接或执行受阻，且本机尚未配置 API Key");
+                    String kind = (failedDr != null && !failedDr.failureKind.isEmpty())
+                            ? failedDr.failureKind : "desktop_dispatch_failed";
+                    HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                            kind,
+                            failedDr != null ? failedDr.stepReached : "",
+                            humanReason,
+                            text,
+                            failedDr != null ? failedDr.handoffPackage : "",
+                            failedDr != null ? failedDr.approvalId : "",
+                            failedDr != null ? failedDr.requestId : "");
+                    emitFailureCard(app, sessionId, meta);
+                    OverlayHudManager.updateStatus(app, "⚠ 电脑端未走完", humanReason);
+                    return;
+                }
                 String warn;
-                if (!exoFailDetail.isEmpty()) {
-                    warn = exoFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端已开启联动或前往「🖥 电脑联动」重新搜寻/配对。";
-                } else if ("local_only".equals(routeMode)) {
+                if ("local_only".equals(routeMode)) {
                     warn = "⚠ 当前已设为「仅本机执行」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 电脑联动」切回自动/电脑优先模式。";
                 } else {
                     warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 电脑联动」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
@@ -824,7 +1030,8 @@ public class CommandCoordinator {
                     emitSystemNote(app, sessionId, "⚠ 本轮执行已达到步骤上限或模型未返回正文，请查看上方工具记录或直接继续追问。");
                 }
             } catch (Throwable e) {
-                boolean canFailoverToExo = !emergencyStopRequested
+                boolean canFailoverToExo = !bypassExoForThisTurn
+                        && !emergencyStopRequested
                         && exoEnabled
                         && !"local_only".equals(routeMode)
                         && ConfigManager.isExoPaired(app);
@@ -1606,6 +1813,41 @@ public class CommandCoordinator {
         return HarnessSessionStore.DEFAULT_SESSION_TITLE;
     }
 
+    public static void onDesktopProgress(
+            Context ctx,
+            String requestId,
+            String mobileSessionId,
+            String stepText,
+            boolean backgroundAppActive,
+            String appName
+    ) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        String cleanReqId = requestId != null ? requestId.trim() : "";
+        String cleanStep = stepText != null ? stepText.trim() : "";
+        String cleanApp = appName != null ? appName.trim() : "";
+        if (cleanStep.isEmpty() && !backgroundAppActive) return;
+
+        if (backgroundAppActive) {
+            String hudDetail = !cleanStep.isEmpty()
+                    ? cleanStep
+                    : (!cleanApp.isEmpty() ? ("正在后台副屏操作 " + cleanApp) : "不影响当前屏幕");
+            OverlayHudManager.updateStatus(app, "🖥 电脑正在后台副屏帮你查信息（不影响当前屏幕）", hudDetail);
+        } else {
+            OverlayHudManager.updateStatus(app, "⏳ 电脑端执行中", cleanStep);
+        }
+
+        PendingDesktopTurn pending = !cleanReqId.isEmpty() ? PENDING_DESKTOP_TURNS.get(cleanReqId) : null;
+        String targetSid = (pending != null && pending.sessionId != null && !pending.sessionId.trim().isEmpty())
+                ? pending.sessionId.trim()
+                : (mobileSessionId != null ? mobileSessionId.trim() : "");
+        String activeSid = HarnessSessionStore.getActiveSessionId(app);
+        UiSink sink = activeSink;
+        if (sink != null && (targetSid.isEmpty() || targetSid.equals(activeSid))) {
+            sink.onDesktopProgressUpdate(cleanReqId, cleanStep, backgroundAppActive, cleanApp);
+        }
+    }
+
     public static void onDesktopAsyncReply(
             Context ctx,
             String requestId,
@@ -1616,6 +1858,27 @@ public class CommandCoordinator {
             String tier,
             String sessionScope,
             String error
+    ) {
+        onDesktopAsyncReply(
+                ctx, requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error,
+                "", "", "", "", "");
+    }
+
+    public static void onDesktopAsyncReply(
+            Context ctx,
+            String requestId,
+            String mobileSessionId,
+            boolean ok,
+            String reply,
+            String model,
+            String tier,
+            String sessionScope,
+            String error,
+            String failureKind,
+            String stepReached,
+            String humanReason,
+            String handoffPackage,
+            String approvalId
     ) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
@@ -1656,28 +1919,84 @@ public class CommandCoordinator {
                 sessionScope);
         String rawReply = reply != null ? reply.trim() : "";
         String cleanErr = error != null ? error.trim() : "";
-        String finalReply;
-        if (ok) {
-            String body = !rawReply.isEmpty() ? rawReply : "已完成";
-            if (pending != null && pending.fromFailover) {
-                String reasonPart = (pending.failoverReason != null && !pending.failoverReason.isEmpty())
-                        ? ("（" + pending.failoverReason + "）") : "";
-                finalReply = "⚡ 手机直连模型暂时受阻" + reasonPart + "，已由电脑端接力完成：\n\n" + body;
-            } else {
-                finalReply = body;
+        String cleanFailureKind = failureKind != null ? failureKind.trim() : "";
+        String cleanStepReached = stepReached != null ? stepReached.trim() : "";
+        String cleanHumanReason = humanReason != null ? humanReason.trim() : "";
+        String cleanHandoffPkg = handoffPackage != null ? handoffPackage.trim() : "";
+        String cleanApprovalId = approvalId != null ? approvalId.trim() : "";
+
+        boolean isStructuredFailure = !ok || !cleanFailureKind.isEmpty() || !cleanApprovalId.isEmpty();
+        String activeSid = HarnessSessionStore.getActiveSessionId(app);
+        UiSink sink = activeSink;
+
+        if (isStructuredFailure) {
+            String resolvedReason = firstNonEmptyStr(
+                    cleanHumanReason,
+                    cleanErr,
+                    rawReply,
+                    "电脑端本次未能完整执行");
+            String resolvedKind = !cleanFailureKind.isEmpty()
+                    ? cleanFailureKind
+                    : (!cleanApprovalId.isEmpty() ? "permission_or_approval" : "desktop_error");
+            String originalPrompt = resolveOriginalPromptFallback(app, targetSid, pending);
+            HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                    resolvedKind,
+                    cleanStepReached,
+                    resolvedReason,
+                    originalPrompt,
+                    cleanHandoffPkg,
+                    cleanApprovalId,
+                    cleanReqId
+            );
+            HarnessSessionStore.appendFailureCardEvent(app, targetSid, meta);
+            boolean waitingHuman = "handoff_human".equals(resolvedKind) || !cleanApprovalId.isEmpty();
+            HarnessSessionStore.updateStatus(
+                    app,
+                    targetSid,
+                    waitingHuman ? HarnessSessionStore.STATUS_WAITING_HUMAN : HarnessSessionStore.STATUS_IDLE,
+                    null);
+
+            if (sink != null && targetSid.equals(activeSid)) {
+                sink.onStructuredFailureCard(meta);
+                sink.onBusyStateChanged(false);
             }
-            if (pending != null && pending.appendAudioNoteIfNeeded) {
-                finalReply = finalReply
-                        + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+
+            String hudBadge = waitingHuman ? "⏸ 电脑端待你接手" : ("⚠ " + modelTag);
+            String hudDetail = resolvedReason.length() > 100 ? resolvedReason.substring(0, 100) + "…" : resolvedReason;
+            OverlayHudManager.updateStatus(app, hudBadge, hudDetail);
+
+            if (!MainActivity.isChatForegroundVisible()) {
+                postDesktopReplyNotification(
+                        app,
+                        cleanReqId,
+                        waitingHuman ? "⏸ 电脑端需要你接手/确认" : "⚠ 电脑端本次未走完",
+                        resolvedReason);
             }
-        } else {
-            finalReply = "⚠ 电脑端未能完成回答："
-                    + (!cleanErr.isEmpty() ? cleanErr : (!rawReply.isEmpty() ? rawReply : "未知错误"));
+
+            DesktopReplyListener listener = DESKTOP_REPLY_LISTENERS.remove(cleanReqId);
+            if (listener != null) {
+                try {
+                    listener.onDesktopReply(cleanReqId, targetSid, false, "⚠ " + resolvedReason, modelTag);
+                } catch (Throwable ignored) {}
+            }
+            return;
         }
 
-        if (ok) {
-            persistDesktopTurnToLlmHistory(app, targetSid, pending, finalReply);
+        String finalReply;
+        String body = !rawReply.isEmpty() ? rawReply : "已完成";
+        if (pending != null && pending.fromFailover) {
+            String reasonPart = (pending.failoverReason != null && !pending.failoverReason.isEmpty())
+                    ? ("（" + pending.failoverReason + "）") : "";
+            finalReply = "⚡ 手机直连模型暂时受阻" + reasonPart + "，已由电脑端接力完成：\n\n" + body;
+        } else {
+            finalReply = body;
         }
+        if (pending != null && pending.appendAudioNoteIfNeeded) {
+            finalReply = finalReply
+                    + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+        }
+
+        persistDesktopTurnToLlmHistory(app, targetSid, pending, finalReply);
 
         HarnessSessionStore.appendTimelineEvent(
                 app,
@@ -1685,31 +2004,106 @@ public class CommandCoordinator {
                 HarnessSessionStore.TYPE_ASSISTANT,
                 "ShellMind · " + modelTag,
                 finalReply,
-                ok,
+                true,
                 null);
         HarnessSessionStore.updateStatus(app, targetSid, HarnessSessionStore.STATUS_IDLE, null);
 
-        String activeSid = HarnessSessionStore.getActiveSessionId(app);
-        UiSink sink = activeSink;
         if (sink != null && targetSid.equals(activeSid)) {
             sink.onAssistantMessage(finalReply, modelTag);
             sink.onBusyStateChanged(false);
         }
 
-        String hudBadge = (ok ? "✅ " : "⚠ ") + modelTag;
+        String hudBadge = "✅ " + modelTag;
         String hudDetail = finalReply.length() > 100 ? finalReply.substring(0, 100) + "…" : finalReply;
         OverlayHudManager.updateStatus(app, hudBadge, hudDetail);
 
-        if (pending != null && pending.fromVoiceWake && ok) {
+        if (!MainActivity.isChatForegroundVisible()) {
+            String plainNotif = finalReply.replaceAll("[#*`\\n]+", " ").trim();
+            postDesktopReplyNotification(app, cleanReqId, "✅ 电脑端已完成任务", plainNotif);
+        }
+
+        if (pending != null && pending.fromVoiceWake) {
             maybeSpeakAndScheduleContinuousTurn(app, finalReply, true, false);
         }
 
         DesktopReplyListener listener = DESKTOP_REPLY_LISTENERS.remove(cleanReqId);
         if (listener != null) {
             try {
-                listener.onDesktopReply(cleanReqId, targetSid, ok, finalReply, modelTag);
+                listener.onDesktopReply(cleanReqId, targetSid, true, finalReply, modelTag);
             } catch (Throwable ignored) {}
         }
+    }
+
+    private static String resolveOriginalPromptFallback(Context app, String targetSid, PendingDesktopTurn pending) {
+        if (pending != null && pending.userPrompt != null && !pending.userPrompt.trim().isEmpty()) {
+            return pending.userPrompt.trim();
+        }
+        String histUser = extractLastRoleTextFromHistory("user");
+        if (!histUser.isEmpty()) return histUser;
+        if (app != null && targetSid != null && !targetSid.isEmpty()) {
+            List<HarnessSessionStore.TimelineEvent> events = HarnessSessionStore.loadTimelineEvents(app, targetSid);
+            for (int i = events.size() - 1; i >= 0; i--) {
+                HarnessSessionStore.TimelineEvent ev = events.get(i);
+                if (ev != null && HarnessSessionStore.TYPE_USER.equals(ev.type)
+                        && ev.body != null && !ev.body.trim().isEmpty()) {
+                    return ev.body.trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    private static void postDesktopReplyNotification(Context app, String requestId, String title, String detail) {
+        if (app == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                if (app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+            }
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            final String channelId = "shellmind_exo_replies";
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                        channelId,
+                        "电脑端协同结果提醒",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT);
+                ch.setDescription("电脑端在后台完成对话、进度或需接手确认时发出提醒");
+                nm.createNotificationChannel(ch);
+            }
+
+            android.content.Intent intent = new android.content.Intent(app, MainActivity.class);
+            intent.setAction("io.github.shellmind.ACTION_OPEN_TAB");
+            intent.putExtra("tab", "chat");
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0);
+            int reqCode = (requestId != null ? Math.abs(requestId.hashCode()) : 1) & 0x0fffffff;
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(app, reqCode, intent, piFlags);
+
+            String body = detail != null ? detail.trim() : "";
+            if (body.length() > 140) body = body.substring(0, 140) + "…";
+            if (body.isEmpty()) body = "点击返回 ShellMind 查看详情";
+
+            android.app.Notification.Builder builder =
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+                            ? new android.app.Notification.Builder(app, channelId)
+                            : new android.app.Notification.Builder(app);
+            builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title != null && !title.isEmpty() ? title : "ShellMind")
+                    .setContentText(body)
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true);
+
+            nm.notify(32000 + (reqCode % 10000), builder.build());
+        } catch (Throwable ignored) {}
     }
 
     private static synchronized void persistDesktopTurnToLlmHistory(

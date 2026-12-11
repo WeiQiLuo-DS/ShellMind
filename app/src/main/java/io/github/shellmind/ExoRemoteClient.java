@@ -100,6 +100,24 @@ public class ExoRemoteClient {
         }
     }
 
+    public static class DelegateOptions {
+        public boolean escalateToMainBrain;
+        public String mobileSessionId;
+        public String mobileSessionTitle;
+        public boolean preferFallbackFlash;
+        public boolean skipMobileTools;
+        public boolean userApprovedOnce;
+        public boolean resumeAfterHandoff;
+
+        public DelegateOptions() {}
+
+        public DelegateOptions(boolean escalateToMainBrain, String mobileSessionId, String mobileSessionTitle) {
+            this.escalateToMainBrain = escalateToMainBrain;
+            this.mobileSessionId = mobileSessionId;
+            this.mobileSessionTitle = mobileSessionTitle;
+        }
+    }
+
     public static class DelegateResult {
         public final boolean accepted;
         public final String replyMarkdown;
@@ -110,13 +128,18 @@ public class ExoRemoteClient {
         public final String desktopSessionId;
         public final String desktopSessionScope;
         public final String desktopModel;
+        public final String failureKind;
+        public final String stepReached;
+        public final String humanReason;
+        public final String handoffPackage;
+        public final String approvalId;
 
         public DelegateResult(boolean accepted, String replyMarkdown, String tierUsed) {
             this(accepted, replyMarkdown, tierUsed, 0);
         }
 
         public DelegateResult(boolean accepted, String replyMarkdown, String tierUsed, int httpCode) {
-            this(accepted, replyMarkdown, tierUsed, httpCode, false, "", "", "", "");
+            this(accepted, replyMarkdown, tierUsed, httpCode, false, "", "", "", "", "", "", "", "", "");
         }
 
         public DelegateResult(
@@ -130,6 +153,27 @@ public class ExoRemoteClient {
                 String desktopSessionScope,
                 String desktopModel
         ) {
+            this(accepted, replyMarkdown, tierUsed, httpCode, pending, requestId,
+                    desktopSessionId, desktopSessionScope, desktopModel,
+                    "", "", "", "", "");
+        }
+
+        public DelegateResult(
+                boolean accepted,
+                String replyMarkdown,
+                String tierUsed,
+                int httpCode,
+                boolean pending,
+                String requestId,
+                String desktopSessionId,
+                String desktopSessionScope,
+                String desktopModel,
+                String failureKind,
+                String stepReached,
+                String humanReason,
+                String handoffPackage,
+                String approvalId
+        ) {
             this.accepted = accepted;
             this.replyMarkdown = replyMarkdown;
             this.tierUsed = tierUsed;
@@ -139,6 +183,11 @@ public class ExoRemoteClient {
             this.desktopSessionId = desktopSessionId != null ? desktopSessionId : "";
             this.desktopSessionScope = desktopSessionScope != null ? desktopSessionScope : "";
             this.desktopModel = desktopModel != null ? desktopModel : "";
+            this.failureKind = failureKind != null ? failureKind : "";
+            this.stepReached = stepReached != null ? stepReached : "";
+            this.humanReason = humanReason != null ? humanReason : "";
+            this.handoffPackage = handoffPackage != null ? handoffPackage : "";
+            this.approvalId = approvalId != null ? approvalId : "";
         }
     }
 
@@ -365,6 +414,25 @@ public class ExoRemoteClient {
             String mobileSessionTitle,
             int waitMs
     ) {
+        return buildContractV2CommandPayload(
+                text, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
+                urgent, requestId, mobileSessionId, mobileSessionTitle, waitMs, null);
+    }
+
+    static JSONObject buildContractV2CommandPayload(
+            String text,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey,
+            boolean urgent,
+            String requestId,
+            String mobileSessionId,
+            String mobileSessionTitle,
+            int waitMs,
+            DelegateOptions options
+    ) {
         JSONObject payload = new JSONObject();
         try {
             String cmd = text != null ? text.trim() : "";
@@ -389,6 +457,20 @@ public class ExoRemoteClient {
             }
             if (waitMs > 0) {
                 payload.put("waitMs", waitMs);
+            }
+            if (options != null) {
+                if (options.preferFallbackFlash) {
+                    payload.put("preferFallbackFlash", true);
+                }
+                if (options.skipMobileTools) {
+                    payload.put("skipMobileTools", true);
+                }
+                if (options.userApprovedOnce) {
+                    payload.put("userApprovedOnce", true);
+                }
+                if (options.resumeAfterHandoff) {
+                    payload.put("resumeAfterHandoff", true);
+                }
             }
             try {
                 if (android.os.Build.MODEL != null) payload.put("senderId", android.os.Build.MODEL);
@@ -957,14 +1039,28 @@ public class ExoRemoteClient {
             String mobileSessionId,
             String mobileSessionTitle
     ) {
+        DelegateOptions opts = new DelegateOptions(escalateToMainBrain, mobileSessionId, mobileSessionTitle);
+        return delegatePromptWithOptions(ctx, prompt, opts);
+    }
+
+    public static DelegateResult delegatePromptWithOptions(
+            Context ctx,
+            String prompt,
+            DelegateOptions options
+    ) {
         captureAppContext(ctx);
+        DelegateOptions safeOpts = options != null ? options : new DelegateOptions();
         String configuredTier = (ctx != null) ? ConfigManager.getExoPreferredTier(ctx) : "auto";
-        String tier = escalateToMainBrain
+        String tier = safeOpts.escalateToMainBrain
                 ? "l3_main"
                 : ((configuredTier != null && !configuredTier.trim().isEmpty()) ? configuredTier.trim() : "auto");
+        if (safeOpts.preferFallbackFlash && !safeOpts.escalateToMainBrain) {
+            tier = "flash";
+        }
         String contextMode = (ctx != null) ? ConfigManager.getExoContextMode(ctx) : "life";
         return sendContractCommandInternal(
-                ctx, prompt, contextMode, tier, escalateToMainBrain, false, null, mobileSessionId, mobileSessionTitle);
+                ctx, prompt, contextMode, tier, safeOpts.escalateToMainBrain, false, null,
+                safeOpts.mobileSessionId, safeOpts.mobileSessionTitle, safeOpts);
     }
 
     private static DelegateResult sendContractCommandInternal(
@@ -977,7 +1073,7 @@ public class ExoRemoteClient {
             String idempotencyKey
     ) {
         return sendContractCommandInternal(
-                ctx, command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, null, null);
+                ctx, command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, null, null, null);
     }
 
     private static DelegateResult sendContractCommandInternal(
@@ -989,7 +1085,8 @@ public class ExoRemoteClient {
             boolean stripL1DraftAdvice,
             String idempotencyKey,
             String mobileSessionId,
-            String mobileSessionTitle
+            String mobileSessionTitle,
+            DelegateOptions options
     ) {
         if (command == null || command.trim().isEmpty()) {
             return new DelegateResult(false, "空远控命令", tier);
@@ -1006,7 +1103,7 @@ public class ExoRemoteClient {
             if (MobileCompanionServer.isRunning()) {
                 JSONObject payload = buildContractV2CommandPayload(
                         command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                        false, requestId, mobileSessionId, mobileSessionTitle, 8000);
+                        false, requestId, mobileSessionId, mobileSessionTitle, 8000, options);
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) {
                     return rev;
@@ -1019,7 +1116,7 @@ public class ExoRemoteClient {
 
         DelegateResult firstAttempt = postCommandToBase(ctx, base, token, ws, command,
                 contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                requestId, mobileSessionId, mobileSessionTitle, false);
+                requestId, mobileSessionId, mobileSessionTitle, false, options);
         if (firstAttempt.accepted) {
             return firstAttempt;
         }
@@ -1037,7 +1134,7 @@ public class ExoRemoteClient {
                 String freshWs = ConfigManager.getHubWorkspace(ctx);
                 DelegateResult retry = postCommandToBase(ctx, newBase, token, freshWs, command,
                         contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                        requestId, mobileSessionId, mobileSessionTitle, false);
+                        requestId, mobileSessionId, mobileSessionTitle, false, options);
                 if (retry.accepted) {
                     return retry;
                 }
@@ -1046,7 +1143,7 @@ public class ExoRemoteClient {
             if (MobileCompanionServer.isRunning()) {
                 JSONObject payload = buildContractV2CommandPayload(
                         command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                        false, requestId, mobileSessionId, mobileSessionTitle, 8000);
+                        false, requestId, mobileSessionId, mobileSessionTitle, 8000, options);
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) {
                     return rev;
@@ -1092,6 +1189,13 @@ public class ExoRemoteClient {
         String desktopSessionId = "";
         String desktopSessionScope = "";
         String desktopModel = "";
+        String failureKind = "";
+        String stepReached = "";
+        String humanReason = "";
+        String handoffPackage = "";
+        String approvalId = "";
+        boolean okFlag = true;
+        String status = "";
         if (obj != null) {
             respTier = obj.optString("effectiveTier", obj.optString("tier", tier));
             JSONObject dataObj = obj.optJSONObject("data");
@@ -1102,6 +1206,10 @@ public class ExoRemoteClient {
                     respTier = dataTier;
                 }
             }
+            okFlag = !obj.has("ok") || obj.optBoolean("ok", true);
+            status = firstNonEmpty(
+                    obj.optString("status", ""),
+                    dataObj != null ? dataObj.optString("status", "") : "").toLowerCase(java.util.Locale.ROOT);
             hasPendingField = obj.has("pending") || (dataObj != null && dataObj.has("pending"));
             pending = obj.has("pending")
                     ? obj.optBoolean("pending", false)
@@ -1118,6 +1226,23 @@ public class ExoRemoteClient {
             desktopModel = firstNonEmpty(
                     obj.optString("model", ""),
                     dataObj != null ? dataObj.optString("model", "") : "");
+            failureKind = firstNonEmpty(
+                    obj.optString("failureKind", ""),
+                    dataObj != null ? dataObj.optString("failureKind", "") : "");
+            stepReached = firstNonEmpty(
+                    obj.optString("stepReached", ""),
+                    dataObj != null ? dataObj.optString("stepReached", "") : "");
+            humanReason = firstNonEmpty(
+                    obj.optString("humanReason", ""),
+                    obj.optString("error", ""),
+                    dataObj != null ? dataObj.optString("humanReason", "") : "",
+                    dataObj != null ? dataObj.optString("error", "") : "");
+            handoffPackage = firstNonEmpty(
+                    obj.optString("handoffPackage", ""),
+                    dataObj != null ? dataObj.optString("handoffPackage", "") : "");
+            approvalId = firstNonEmpty(
+                    obj.optString("approvalId", ""),
+                    dataObj != null ? dataObj.optString("approvalId", "") : "");
             String txt = firstNonEmpty(
                     obj.optString("reply", ""),
                     obj.optString("answer", ""),
@@ -1128,6 +1253,17 @@ public class ExoRemoteClient {
                     dataObj != null ? dataObj.optString("summary", "") : "",
                     dataObj != null ? dataObj.optString("message", "") : "");
             if (!txt.isEmpty()) shown = txt;
+        }
+        boolean isFailure = !okFlag || "error".equals(status) || "input_required".equals(status);
+        if (isFailure) {
+            if ("input_required".equals(status) && failureKind.isEmpty()) {
+                failureKind = !approvalId.isEmpty() ? "permission_or_approval"
+                        : (!handoffPackage.isEmpty() ? "handoff_human" : "input_required");
+            }
+            String errText = !humanReason.isEmpty() ? humanReason : (!shown.isEmpty() ? shown : "电脑端未能完成执行");
+            return new DelegateResult(false, errText, respTier, 200,
+                    false, requestId, desktopSessionId, desktopSessionScope, desktopModel,
+                    failureKind, stepReached, humanReason, handoffPackage, approvalId);
         }
         boolean isRealAiReply = !pending && ("life".equals(desktopSessionScope) || hasPendingField);
         String finalMarkdown;
@@ -1145,7 +1281,8 @@ public class ExoRemoteClient {
             finalMarkdown = shown.isEmpty() ? prefix + "OK" : (prefix + shown);
         }
         return new DelegateResult(true, finalMarkdown, respTier, 200,
-                pending, requestId, desktopSessionId, desktopSessionScope, desktopModel);
+                pending, requestId, desktopSessionId, desktopSessionScope, desktopModel,
+                failureKind, stepReached, humanReason, handoffPackage, approvalId);
     }
 
     private static DelegateResult tryReverseRelay(
@@ -1164,7 +1301,13 @@ public class ExoRemoteClient {
                 || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
             String detail = !err.isEmpty() ? err : revResp.optString("reply", status);
             return new DelegateResult(false,
-                    "⚠ 桌面外骨骼反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier, httpStatus);
+                    "⚠ 桌面外骨骼反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier, httpStatus,
+                    false, revResp.optString("requestId", ""), "", "", "",
+                    revResp.optString("failureKind", ""),
+                    revResp.optString("stepReached", ""),
+                    revResp.optString("humanReason", detail),
+                    revResp.optString("handoffPackage", ""),
+                    revResp.optString("approvalId", ""));
         }
         return formatCommandSuccess(command, tier, escalateToMainBrain, revResp, "");
     }
@@ -1183,19 +1326,20 @@ public class ExoRemoteClient {
             String requestId,
             String mobileSessionId,
             String mobileSessionTitle,
-            boolean allowReverseRelay
+            boolean allowReverseRelay,
+            DelegateOptions options
     ) {
         String cleanWs = ws != null ? ws.trim() : "";
         DelegateResult first = postCommandToBaseOnce(base, token, cleanWs, command,
                 contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                requestId, mobileSessionId, mobileSessionTitle, allowReverseRelay);
+                requestId, mobileSessionId, mobileSessionTitle, allowReverseRelay, options);
         if (!first.accepted && first.httpCode == 404 && !cleanWs.isEmpty()) {
             if (ctx != null) {
                 ConfigManager.saveHubConfig(ctx, null, null, "", null);
             }
             return postCommandToBaseOnce(base, token, "", command,
                     contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                    requestId, mobileSessionId, mobileSessionTitle, allowReverseRelay);
+                    requestId, mobileSessionId, mobileSessionTitle, allowReverseRelay, options);
         }
         return first;
     }
@@ -1213,7 +1357,8 @@ public class ExoRemoteClient {
             String requestId,
             String mobileSessionId,
             String mobileSessionTitle,
-            boolean allowReverseRelay
+            boolean allowReverseRelay,
+            DelegateOptions options
     ) {
         StringBuilder urlSb = new StringBuilder(base).append("/remote/command");
         if (ws != null && !ws.isEmpty()) {
@@ -1222,7 +1367,7 @@ public class ExoRemoteClient {
 
         JSONObject payload = buildContractV2CommandPayload(
                 command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey,
-                false, requestId, mobileSessionId, mobileSessionTitle, 10000);
+                false, requestId, mobileSessionId, mobileSessionTitle, 10000, options);
         HttpURLConnection conn = null;
         try {
             conn = openLanAwareConnection(new URL(urlSb.toString()));
@@ -1248,6 +1393,28 @@ public class ExoRemoteClient {
                     obj = new JSONObject(body);
                 } catch (Throwable ignored) {}
                 return formatCommandSuccess(command, tier, escalateToMainBrain, obj, body);
+            }
+            JSONObject errObj = null;
+            try {
+                errObj = new JSONObject(body);
+            } catch (Throwable ignored) {}
+            if (errObj != null) {
+                return new DelegateResult(
+                        false,
+                        "⚠ 桌面外骨骼返回 HTTP " + code + ": " + body,
+                        tier,
+                        code,
+                        false,
+                        firstNonEmpty(errObj.optString("requestId", ""), requestId),
+                        errObj.optString("sessionId", ""),
+                        errObj.optString("sessionScope", ""),
+                        errObj.optString("model", ""),
+                        errObj.optString("failureKind", ""),
+                        errObj.optString("stepReached", ""),
+                        firstNonEmpty(errObj.optString("humanReason", ""), errObj.optString("error", "")),
+                        errObj.optString("handoffPackage", ""),
+                        errObj.optString("approvalId", "")
+                );
             }
             return new DelegateResult(false, "⚠ 桌面外骨骼返回 HTTP " + code + ": " + body, tier, code);
         } catch (IOException ioe) {
@@ -1698,6 +1865,53 @@ public class ExoRemoteClient {
         return executeDialogueWithFallback(ctx, "GET", relPath, null, relayPayload);
     }
 
+    public static JSONObject approveRemoteAction(Context ctx, String approvalId, boolean approved) {
+        captureAppContext(ctx);
+        if (ctx == null) return buildDialogueErrorJson("missing_context");
+        String cleanId = approvalId != null ? approvalId.trim() : "";
+        if (cleanId.isEmpty()) return buildDialogueErrorJson("missing_approval_id");
+        String decision = approved ? "approve" : "reject";
+
+        JSONObject bodyPayload = new JSONObject();
+        try {
+            bodyPayload.put("approvalId", cleanId);
+            bodyPayload.put("decision", decision);
+            bodyPayload.put("approved", approved);
+        } catch (Throwable ignored) {}
+
+        JSONObject relayPayload = new JSONObject();
+        try {
+            relayPayload.put("path", "/remote/approve");
+            relayPayload.put("method", "POST");
+            relayPayload.put("body", bodyPayload);
+            relayPayload.put("approvalId", cleanId);
+            relayPayload.put("decision", decision);
+            relayPayload.put("approved", approved);
+        } catch (Throwable ignored) {}
+
+        return executeDialogueWithFallback(ctx, "POST", "/remote/approve", bodyPayload, relayPayload);
+    }
+
+    public static void approveRemoteActionAsync(Context ctx, String approvalId, boolean approved) {
+        if (ctx == null || approvalId == null || approvalId.trim().isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanId = approvalId.trim();
+        Thread t = new Thread(() -> {
+            JSONObject resp = approveRemoteAction(appCtx, cleanId, approved);
+            boolean ok = resp != null && resp.optBoolean("ok", false);
+            if (ok) {
+                OverlayHudManager.updateStatus(appCtx,
+                        approved ? "✅ 已批准电脑执行" : "🚫 已拒绝电脑执行",
+                        "电脑端将继续处理…");
+            } else {
+                String err = resp != null ? resp.optString("error", "请求未成功") : "请求未成功";
+                OverlayHudManager.updateStatus(appCtx, "⚠ 审批发送异常", err);
+            }
+        }, "sm_exo_approve_" + cleanId.substring(0, Math.min(8, cleanId.length())));
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static JSONObject fetchRemoteReply(Context ctx, String requestId) {
         captureAppContext(ctx);
         if (ctx == null) return buildDialogueErrorJson("missing_context");
@@ -1726,6 +1940,7 @@ public class ExoRemoteClient {
         Thread t = new Thread(() -> {
             long startMs = System.currentTimeMillis();
             long deadlineMs = startMs + 5L * 60L * 1000L;
+            String lastProgressStep = "";
             try {
                 while (!CommandCoordinator.isDesktopRequestDelivered(cleanReqId)) {
                     long now = System.currentTimeMillis();
@@ -1758,8 +1973,30 @@ public class ExoRemoteClient {
                     String status = firstNonEmpty(
                             src.optString("status", ""),
                             resp.optString("status", "")).toLowerCase(java.util.Locale.ROOT);
-                    if ("done".equals(status) || "error".equals(status) || "input_required".equals(status)) {
-                        boolean replyOk = !"error".equals(status) && src.optBoolean("ok", true);
+                    boolean isPendingStatus = "pending".equals(status)
+                            || (status.isEmpty() && src.optBoolean("pending", resp.optBoolean("pending", false)));
+                    if (isPendingStatus) {
+                        String progressText = firstNonEmpty(
+                                src.optString("progressText", ""),
+                                src.optString("stepText", ""),
+                                resp.optString("progressText", ""),
+                                resp.optString("stepText", ""));
+                        if (!progressText.isEmpty() && !progressText.equals(lastProgressStep)) {
+                            lastProgressStep = progressText;
+                            String mobileSessionId = firstNonEmpty(
+                                    src.optString("mobileSessionId", ""),
+                                    resp.optString("mobileSessionId", ""));
+                            boolean backgroundAppActive = src.has("backgroundAppActive")
+                                    ? src.optBoolean("backgroundAppActive", false)
+                                    : resp.optBoolean("backgroundAppActive", false);
+                            String appName = firstNonEmpty(
+                                    src.optString("appName", ""),
+                                    resp.optString("appName", ""));
+                            CommandCoordinator.onDesktopProgress(
+                                    appCtx, cleanReqId, mobileSessionId, progressText, backgroundAppActive, appName);
+                        }
+                    } else if ("done".equals(status) || "error".equals(status) || "input_required".equals(status)) {
+                        boolean replyOk = "done".equals(status) && src.optBoolean("ok", true);
                         String mobileSessionId = firstNonEmpty(
                                 src.optString("mobileSessionId", ""),
                                 resp.optString("mobileSessionId", ""));
@@ -1783,11 +2020,33 @@ public class ExoRemoteClient {
                         String error = firstNonEmpty(
                                 src.optString("error", ""),
                                 resp.optString("error", ""));
-                        if ("input_required".equals(status) && reply.isEmpty()) {
-                            reply = !error.isEmpty() ? error : "电脑端需要您进一步确认或补充信息，请查看电脑工作台或直接回复。";
+                        String failureKind = firstNonEmpty(
+                                src.optString("failureKind", ""),
+                                resp.optString("failureKind", ""));
+                        String stepReached = firstNonEmpty(
+                                src.optString("stepReached", ""),
+                                resp.optString("stepReached", ""));
+                        String humanReason = firstNonEmpty(
+                                src.optString("humanReason", ""),
+                                resp.optString("humanReason", ""));
+                        String handoffPackage = firstNonEmpty(
+                                src.optString("handoffPackage", ""),
+                                resp.optString("handoffPackage", ""));
+                        String approvalId = firstNonEmpty(
+                                src.optString("approvalId", ""),
+                                resp.optString("approvalId", ""));
+                        if ("input_required".equals(status)) {
+                            if (failureKind.isEmpty()) {
+                                failureKind = !approvalId.isEmpty() ? "permission_or_approval"
+                                        : (!handoffPackage.isEmpty() ? "handoff_human" : "input_required");
+                            }
+                            if (reply.isEmpty() && humanReason.isEmpty()) {
+                                reply = !error.isEmpty() ? error : "电脑端需要您进一步确认或接手，请选择下方通道处理。";
+                            }
                         }
                         CommandCoordinator.onDesktopAsyncReply(
-                                appCtx, cleanReqId, mobileSessionId, replyOk, reply, model, tier, sessionScope, error);
+                                appCtx, cleanReqId, mobileSessionId, replyOk, reply, model, tier, sessionScope, error,
+                                failureKind, stepReached, humanReason, handoffPackage, approvalId);
                         break;
                     }
                 }
@@ -1904,7 +2163,9 @@ public class ExoRemoteClient {
                     "artifactPath", "path", "previewUrl", "url", "id", "assetId",
                     "entryFile", "imageFile", "audioFile",
                     "item", "items", "requestId", "mobileSessionId", "sessionId",
-                    "sessionScope", "model", "tier", "effectiveTier", "pending", "error"
+                    "sessionScope", "model", "tier", "effectiveTier", "pending", "error",
+                    "progressText", "stepText", "backgroundAppActive", "appName",
+                    "failureKind", "stepReached", "humanReason", "handoffPackage", "approvalId"
             }) {
                 if (revResp.has(k) && !out.has(k)) {
                     out.put(k, revResp.get(k));

@@ -224,7 +224,7 @@ public class ShellMindV32Test {
 
     @Test
     public void visionFallbackAndDynamicVersionInPingAndMcp() throws Exception {
-        assertEquals("3.2.3", BuildConfig.VERSION_NAME);
+        assertEquals("3.2.4", BuildConfig.VERSION_NAME);
 
         // 0-node snapshot triggers visionFallback
         JSONObject zeroNodeOut = new JSONObject();
@@ -931,6 +931,158 @@ public class ShellMindV32Test {
             assertEquals("life", cleanRes.desktopSessionScope);
             assertEquals("干净直出的最终答案", cleanRes.replyMarkdown);
             assertFalse(cleanRes.replyMarkdown.contains("桌面外骨骼已接收"));
+        }
+    }
+
+    @Test
+    public void companionProgressEndpointDeliversStepAndBgIndicator() throws Exception {
+        final int[] count = {0};
+        final String[] captured = new String[4];
+        final boolean[] capturedBg = {false};
+
+        MobileCompanionServer.ConfigBridge bridge = new MobileCompanionServer.ConfigBridge() {
+            @Override public String getPairCode() { return "112233"; }
+            @Override public String getHubToken() { return "tok_progress_324"; }
+            @Override public void savePairing(String hubUrl, String hubToken, String desktopName) {}
+            @Override public String getDeviceId() { return "dev_prog"; }
+            @Override public String getDeviceName() { return "PhoneProg"; }
+            @Override public JSONArray getCapabilities() { return new JSONArray(); }
+            @Override public boolean isVirtualDisplayReady() { return true; }
+            @Override public JSONObject executeMobileOp(String op, JSONObject params) { return new JSONObject(); }
+            @Override public void onDesktopProgress(
+                    String requestId,
+                    String mobileSessionId,
+                    String stepText,
+                    boolean backgroundAppActive,
+                    String appName
+            ) {
+                count[0]++;
+                captured[0] = requestId;
+                captured[1] = mobileSessionId;
+                captured[2] = stepText;
+                capturedBg[0] = backgroundAppActive;
+                captured[3] = appName;
+            }
+        };
+
+        MobileCompanionServer server = new MobileCompanionServer(0, false, bridge);
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getPort();
+            JSONObject payload = new JSONObject()
+                    .put("requestId", "req-prog-1")
+                    .put("mobileSessionId", "s_prog_1")
+                    .put("stepText", "正在美团后台比价中…")
+                    .put("backgroundAppActive", true)
+                    .put("appName", "美团");
+
+            HttpResp unauth = httpCall("POST", base + "/companion/progress", null, payload.toString());
+            assertEquals(401, unauth.code);
+            assertEquals(0, count[0]);
+
+            HttpResp okResp = httpCall("POST", base + "/companion/progress", "tok_progress_324", payload.toString());
+            assertEquals(200, okResp.code);
+            JSONObject respJson = new JSONObject(okResp.body);
+            assertTrue(respJson.getBoolean("ok"));
+
+            assertEquals(1, count[0]);
+            assertEquals("req-prog-1", captured[0]);
+            assertEquals("s_prog_1", captured[1]);
+            assertEquals("正在美团后台比价中…", captured[2]);
+            assertTrue(capturedBg[0]);
+            assertEquals("美团", captured[3]);
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    public void escalationSanitizerDropsBoilerplateAckDrafts() {
+        String original = "帮我找附近4.8分以上且能停车的火锅店";
+
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, null));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "   "));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "✅ 桌面外骨骼已接收指令：\nOK"));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "已把你的话转达给电脑端"));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "❌ 网络连接超时，请稍后重试"));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "⏳ 电脑端正在思考中…"));
+        assertEquals(original, CommandCoordinator.buildEscalatedPrompt(original, "⚠ 暂时受阻：上次任务未完成"));
+
+        String realDraft = "初步筛选出海底捞（人民广场店）和凑凑火锅，均支持地下停车场。";
+        String escalatedWithDraft = CommandCoordinator.buildEscalatedPrompt(original, realDraft);
+        assertTrue(escalatedWithDraft.contains("[机主原话]\n" + original));
+        assertTrue(escalatedWithDraft.contains("[前序参考草稿（供主脑审视甄别）]\n" + realDraft));
+    }
+
+    @Test
+    public void failureCardPersistenceAndRecoveryFlagsSerializeCleanly() throws Exception {
+        Path tempDir = Files.createTempDirectory("shellmind-v324-failure-");
+        try {
+            File rootDir = tempDir.toFile();
+            HarnessSessionStore.SessionMeta session =
+                    HarnessSessionStore.createNewSession(rootDir, "恢复卡片持久化测试");
+
+            assertEquals(0, HarnessSessionStore.getTimelineCount(rootDir, session.id));
+            assertEquals(0L, HarnessSessionStore.getLastEventTs(rootDir, session.id));
+
+            HarnessSessionStore.FailureMeta meta = new HarnessSessionStore.FailureMeta(
+                    "handoff_human",
+                    "第 3 步：打开淘宝搜索商品",
+                    "遇到登录滑块验证，需本人顺手完成验证",
+                    "帮我查淘宝上这款降噪耳机的最低到手价",
+                    "com.taobao.taobao",
+                    "apr-991",
+                    "req-fail-324"
+            );
+            HarnessSessionStore.appendFailureCardEvent(rootDir, session.id, meta);
+
+            assertEquals(1, HarnessSessionStore.getTimelineCount(rootDir, session.id));
+            assertTrue(HarnessSessionStore.getLastEventTs(rootDir, session.id) > 0L);
+
+            List<HarnessSessionStore.TimelineEvent> loaded =
+                    HarnessSessionStore.loadTimelineEvents(rootDir, session.id);
+            assertEquals(1, loaded.size());
+            HarnessSessionStore.TimelineEvent ev = loaded.get(0);
+            assertEquals(HarnessSessionStore.TYPE_FAILURE_CARD, ev.type);
+            assertFalse(ev.ok);
+
+            HarnessSessionStore.FailureMeta restored = ev.getFailureMeta();
+            assertNotNull(restored);
+            assertEquals("handoff_human", restored.failureKind);
+            assertEquals("第 3 步：打开淘宝搜索商品", restored.stepReached);
+            assertEquals("遇到登录滑块验证，需本人顺手完成验证", restored.humanReason);
+            assertEquals("帮我查淘宝上这款降噪耳机的最低到手价", restored.originalPrompt);
+            assertEquals("com.taobao.taobao", restored.handoffPackage);
+            assertEquals("apr-991", restored.approvalId);
+            assertEquals("req-fail-324", restored.requestId);
+
+            ExoRemoteClient.DelegateOptions defaultOpts = new ExoRemoteClient.DelegateOptions();
+            JSONObject plainPayload = ExoRemoteClient.buildContractV2CommandPayload(
+                    "测试命令", "life", "auto", false, false, "idem-1", false,
+                    "req-1", session.id, "会话", 10000, defaultOpts);
+            assertFalse(plainPayload.has("preferFallbackFlash"));
+            assertFalse(plainPayload.has("skipMobileTools"));
+            assertFalse(plainPayload.has("userApprovedOnce"));
+            assertFalse(plainPayload.has("resumeAfterHandoff"));
+
+            ExoRemoteClient.DelegateOptions recoveryOpts = new ExoRemoteClient.DelegateOptions();
+            recoveryOpts.preferFallbackFlash = true;
+            recoveryOpts.skipMobileTools = true;
+            recoveryOpts.userApprovedOnce = true;
+            recoveryOpts.resumeAfterHandoff = true;
+            JSONObject recoveryPayload = ExoRemoteClient.buildContractV2CommandPayload(
+                    "测试恢复", "life", "flash", false, false, "idem-2", false,
+                    "req-2", session.id, "会话", 10000, recoveryOpts);
+            assertTrue(recoveryPayload.getBoolean("preferFallbackFlash"));
+            assertTrue(recoveryPayload.getBoolean("skipMobileTools"));
+            assertTrue(recoveryPayload.getBoolean("userApprovedOnce"));
+            assertTrue(recoveryPayload.getBoolean("resumeAfterHandoff"));
+        } finally {
+            try (Stream<Path> walk = Files.walk(tempDir)) {
+                walk.sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
         }
     }
 

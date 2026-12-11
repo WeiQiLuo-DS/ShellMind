@@ -105,6 +105,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     };
 
     private LinearLayout rootContainer, topBar, tabBar, harnessSessionBar, bottomBar, layoutMessages, layoutTabPanel;
+    private LinearLayout bgProgressBanner, handoffResumeBanner;
+    private TextView tvBgProgressPill, activePendingStatusView;
+    private Button btnHandoffContinue;
     private HorizontalScrollView tabScroll;
     private View accentBar, accentDivider;
     private Spinner spinnerModel;
@@ -112,6 +115,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private TextView tvSessionTitle;
     private ScrollView scrollView;
     private EditText etInput;
+
+    private static volatile boolean sChatForegroundVisible = false;
+
+    public static boolean isChatForegroundVisible() {
+        return sChatForegroundVisible;
+    }
 
     private PrivilegeExecutor.Mode currentMode = PrivilegeExecutor.Mode.SHIZUKU;
     private ThemeManager theme;
@@ -140,8 +149,11 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private String lastRenderedSessionId = null;
     private long lastRenderedUpdatedAt = -1L;
     private int lastRenderedMsgCount = -1;
+    private int lastRenderedTimelineCount = -1;
+    private long lastRenderedLastEventTs = -1L;
     private String lastRenderedStatus = null;
     private String lastTrackedUserPrompt = "";
+    private String pendingHandoffResumePrompt = "";
     private String exoDialogueFeedCache = "点击「🔄 刷新对话流」拉取电脑端角色协作消息…";
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
@@ -205,6 +217,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         layoutMessages = findViewById(R.id.layoutMessages);
         layoutTabPanel = findViewById(R.id.layoutTabPanel);
         etInput = findViewById(R.id.etInput);
+
+        setupChatOverlayBanners();
 
         if (btnSessionList != null) btnSessionList.setOnClickListener(v -> showSessionManagerDialog());
         if (tvSessionTitle != null) tvSessionTitle.setOnClickListener(v -> showSessionManagerDialog());
@@ -306,23 +320,21 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         }
     }
 
+    private void updateChatForegroundVisible() {
+        sChatForegroundVisible = activityVisible && "chat".equals(activeTab);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         activityVisible = true;
+        updateChatForegroundVisible();
         UiLayoutInspector.registerForeground(this);
         CommandCoordinator.attachSink(this);
         PrivilegeExecutor.ensureUserServiceAsync();
         ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
         updateModeButton();
-        HarnessSessionStore.SessionMeta latest = HarnessSessionStore.ensureActiveSession(this);
-        if (!latest.id.equals(lastRenderedSessionId)
-                || latest.updatedAt != lastRenderedUpdatedAt
-                || latest.messageCount != lastRenderedMsgCount
-                || !Objects.equals(latest.status, lastRenderedStatus)) {
-            CommandCoordinator.reloadActiveSessionIntoMemory(this);
-            renderActiveHarnessTimeline();
-        }
+        refreshTimelineFromDiskIfStale();
         if (!"chat".equals(activeTab)) {
             renderActiveTabPanel();
         }
@@ -331,11 +343,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     protected void onPause() {
         activityVisible = false;
+        updateChatForegroundVisible();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        activityVisible = false;
+        updateChatForegroundVisible();
         for (CountDownLatch l : pendingLatches) {
             l.countDown();
         }
@@ -373,14 +388,17 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     private void switchTab(String tabId) {
         activeTab = tabId;
+        updateChatForegroundVisible();
         rebuildTabStrip();
         if ("chat".equals(activeTab)) {
             if (harnessSessionBar != null) harnessSessionBar.setVisibility(View.VISIBLE);
             layoutTabPanel.setVisibility(View.GONE);
             layoutMessages.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.VISIBLE);
+            refreshTimelineFromDiskIfStale();
         } else {
             if (harnessSessionBar != null) harnessSessionBar.setVisibility(View.GONE);
+            if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
             layoutMessages.setVisibility(View.GONE);
             layoutTabPanel.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.GONE);
@@ -3250,6 +3268,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         runOnUiThread(() -> {
             if (!"chat".equals(activeTab)) switchTab("chat");
             removeWelcomeCardIfPresent();
+            activePendingStatusView = null;
+            if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
             trackUserPrompt(text);
             addBubble("你", text, true);
             syncSessionBarFromDiskQuietly();
@@ -3260,6 +3280,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     public void onFastReflexHit(FastNluEngine.FastResult result) {
         recordAudit(true, "本地秒执行", result.badge, "已自动备份操作前状态", result.summary);
         runOnUiThread(() -> {
+            activePendingStatusView = null;
+            if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
             addBubble("⚡ 本地秒执行", "**" + result.badge + "**\n" + result.summary, false);
             syncSessionBarFromDiskQuietly();
         });
@@ -3268,7 +3290,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     public void onSystemNote(String note) {
         runOnUiThread(() -> {
-            addSystemNote(note);
+            TextView tv = addSystemNote(note);
+            if (note != null && (note.contains("⏳") || note.contains("思考中") || note.contains("电脑端"))) {
+                activePendingStatusView = tv;
+            }
             syncSessionBarFromDiskQuietly();
         });
     }
@@ -3284,7 +3309,46 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     @Override
     public void onAssistantMessage(String markdown, String modelTag) {
         runOnUiThread(() -> {
+            activePendingStatusView = null;
+            if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
             addBubble("ShellMind · " + modelTag, markdown, false);
+            syncSessionBarFromDiskQuietly();
+        });
+    }
+
+    @Override
+    public void onDesktopProgressUpdate(
+            String requestId, String stepText, boolean backgroundAppActive, String appName) {
+        runOnUiThread(() -> {
+            if (bgProgressBanner != null && tvBgProgressPill != null) {
+                if (backgroundAppActive) {
+                    String extra = (stepText != null && !stepText.trim().isEmpty())
+                            ? (" · " + stepText.trim())
+                            : ((appName != null && !appName.trim().isEmpty()) ? (" · " + appName.trim()) : "");
+                    tvBgProgressPill.setText("🖥 电脑正在后台副屏帮你查信息（不影响当前屏幕）" + extra);
+                    bgProgressBanner.setVisibility("chat".equals(activeTab) ? View.VISIBLE : View.GONE);
+                } else {
+                    bgProgressBanner.setVisibility(View.GONE);
+                }
+            }
+            if (stepText != null && !stepText.trim().isEmpty() && layoutMessages != null) {
+                String line = (backgroundAppActive ? "🖥 " : "⏳ ") + stepText.trim();
+                if (activePendingStatusView != null && activePendingStatusView.getParent() == layoutMessages) {
+                    activePendingStatusView.setText(line);
+                } else if ("chat".equals(activeTab)) {
+                    activePendingStatusView = addSystemNote(line, true);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onStructuredFailureCard(HarnessSessionStore.FailureMeta meta) {
+        runOnUiThread(() -> {
+            if (!"chat".equals(activeTab)) switchTab("chat");
+            activePendingStatusView = null;
+            if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
+            renderFailureRecoveryCard(meta, true);
             syncSessionBarFromDiskQuietly();
         });
     }
@@ -3345,6 +3409,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         this.busy = isBusy;
         runOnUiThread(() -> {
             btnSend.setText(isBusy ? "插话" : "执行");
+            if (!isBusy) {
+                activePendingStatusView = null;
+                if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
+            }
             syncSessionBarFromDiskQuietly();
         });
     }
@@ -3831,6 +3899,95 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         lastRenderedStatus = meta.status;
     }
 
+    private void setupChatOverlayBanners() {
+        if (rootContainer == null || scrollView == null) return;
+        int insertIdx = rootContainer.indexOfChild(scrollView);
+        if (insertIdx < 0) insertIdx = rootContainer.getChildCount();
+
+        bgProgressBanner = new LinearLayout(this);
+        bgProgressBanner.setOrientation(LinearLayout.HORIZONTAL);
+        bgProgressBanner.setGravity(Gravity.CENTER_VERTICAL);
+        bgProgressBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable bgPill = new GradientDrawable();
+        bgPill.setColor(Color.parseColor("#0F2338"));
+        bgPill.setStroke(dp(1), Color.parseColor("#38BDF8"));
+        bgPill.setCornerRadius(dp(10));
+        bgProgressBanner.setBackground(bgPill);
+        LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bgLp.setMargins(dp(12), dp(6), dp(12), dp(2));
+        bgProgressBanner.setLayoutParams(bgLp);
+        bgProgressBanner.setVisibility(View.GONE);
+
+        tvBgProgressPill = new TextView(this);
+        tvBgProgressPill.setText("🖥 电脑正在后台副屏帮你查信息（不影响当前屏幕）");
+        tvBgProgressPill.setTextColor(Color.parseColor("#BAE6FD"));
+        tvBgProgressPill.setTextSize(12f);
+        tvBgProgressPill.setTypeface(null, Typeface.BOLD);
+        bgProgressBanner.addView(tvBgProgressPill);
+        rootContainer.addView(bgProgressBanner, insertIdx);
+
+        handoffResumeBanner = new LinearLayout(this);
+        handoffResumeBanner.setOrientation(LinearLayout.HORIZONTAL);
+        handoffResumeBanner.setGravity(Gravity.CENTER_VERTICAL);
+        handoffResumeBanner.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable hPill = new GradientDrawable();
+        hPill.setColor(Color.parseColor("#1D190C"));
+        hPill.setStroke(dp(1), Color.parseColor("#F59E0B"));
+        hPill.setCornerRadius(dp(10));
+        handoffResumeBanner.setBackground(hPill);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hLp.setMargins(dp(12), dp(6), dp(12), dp(2));
+        handoffResumeBanner.setLayoutParams(hLp);
+        handoffResumeBanner.setVisibility(View.GONE);
+
+        TextView tvHandoffHint = new TextView(this);
+        tvHandoffHint.setText("👋 正在等待你登录或验证");
+        tvHandoffHint.setTextColor(Color.parseColor("#FDE68A"));
+        tvHandoffHint.setTextSize(12f);
+        tvHandoffHint.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        handoffResumeBanner.addView(tvHandoffHint);
+
+        btnHandoffContinue = makeActionBtn("✅ 我已弄好，让电脑继续", "#F59E0B", "#0B0F19");
+        btnHandoffContinue.setTextSize(11.5f);
+        btnHandoffContinue.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btnHandoffContinue.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)));
+        btnHandoffContinue.setOnClickListener(v -> {
+            handoffResumeBanner.setVisibility(View.GONE);
+            String promptToResume = !pendingHandoffResumePrompt.isEmpty()
+                    ? pendingHandoffResumePrompt
+                    : lastTrackedUserPrompt;
+            CommandCoordinator.dispatchRecoveryToExoAsync(
+                    MainActivity.this,
+                    promptToResume,
+                    "✅ 我已弄好，让电脑继续",
+                    false,
+                    false,
+                    false,
+                    true);
+        });
+        handoffResumeBanner.addView(btnHandoffContinue);
+        rootContainer.addView(handoffResumeBanner, insertIdx + 1);
+    }
+
+    private void refreshTimelineFromDiskIfStale() {
+        HarnessSessionStore.SessionMeta latest = HarnessSessionStore.ensureActiveSession(this);
+        int diskCount = HarnessSessionStore.getTimelineCount(this, latest.id);
+        long diskLastTs = HarnessSessionStore.getLastEventTs(this, latest.id);
+        if (!latest.id.equals(lastRenderedSessionId)
+                || latest.updatedAt != lastRenderedUpdatedAt
+                || latest.messageCount != lastRenderedMsgCount
+                || diskCount != lastRenderedTimelineCount
+                || diskLastTs != lastRenderedLastEventTs
+                || !Objects.equals(latest.status, lastRenderedStatus)) {
+            CommandCoordinator.reloadActiveSessionIntoMemory(this);
+            renderActiveHarnessTimeline();
+        }
+    }
+
     private void syncSessionBarFromDiskQuietly() {
         HarnessSessionStore.SessionMeta meta = HarnessSessionStore.ensureActiveSession(this);
         updateHarnessSessionBar(meta);
@@ -3841,9 +3998,13 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         updateHarnessSessionBar(meta);
         if (layoutMessages == null) return;
         layoutMessages.removeAllViews();
+        activePendingStatusView = null;
+        if (bgProgressBanner != null) bgProgressBanner.setVisibility(View.GONE);
         lastTrackedUserPrompt = "";
 
         List<HarnessSessionStore.TimelineEvent> events = HarnessSessionStore.loadTimelineEvents(this, meta.id);
+        lastRenderedTimelineCount = events.size();
+        lastRenderedLastEventTs = events.isEmpty() ? 0L : events.get(events.size() - 1).ts;
         if (events.isEmpty()) {
             addWelcomeCard();
             return;
@@ -3874,6 +4035,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                     } catch (Throwable ignored) {}
                 }
                 addCheckpointCard(cp, false);
+            } else if (HarnessSessionStore.TYPE_FAILURE_CARD.equals(t)) {
+                renderFailureRecoveryCard(ev.getFailureMeta(), false);
             } else {
                 addSystemNote(ev.body, false);
             }
@@ -4101,6 +4264,185 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnResume.setLayoutParams(lp);
         btnResume.setOnClickListener(v -> runCommandWithCurrentContext(finalPrompt));
         card.addView(btnResume);
+
+        layoutMessages.addView(card);
+        if (scroll) scrollToBottom();
+    }
+
+    private void renderFailureRecoveryCard(HarnessSessionStore.FailureMeta meta) {
+        renderFailureRecoveryCard(meta, true);
+    }
+
+    private void renderFailureRecoveryCard(HarnessSessionStore.FailureMeta meta, boolean scroll) {
+        if (layoutMessages == null) return;
+        final HarnessSessionStore.FailureMeta safe = meta != null ? meta : new HarnessSessionStore.FailureMeta();
+        final String kind = safe.failureKind != null ? safe.failureKind.trim() : "";
+        final String stepReached = safe.stepReached != null ? safe.stepReached.trim() : "";
+        final String reason = (safe.humanReason != null && !safe.humanReason.trim().isEmpty())
+                ? safe.humanReason.trim()
+                : "电脑端本次未能完整走完";
+        final String effectivePrompt = (safe.originalPrompt != null && !safe.originalPrompt.trim().isEmpty())
+                ? safe.originalPrompt.trim()
+                : lastTrackedUserPrompt;
+        final String handoffPkg = safe.handoffPackage != null ? safe.handoffPackage.trim() : "";
+        final String approvalId = safe.approvalId != null ? safe.approvalId.trim() : "";
+
+        boolean isActionPause = "handoff_human".equals(kind)
+                || "permission_or_approval".equals(kind)
+                || "input_required".equals(kind)
+                || !approvalId.isEmpty()
+                || !handoffPkg.isEmpty();
+
+        LinearLayout card = makeCard(
+                isActionPause ? "#21190F" : "#241317",
+                isActionPause ? "#F59E0B" : "#EF4444",
+                theme.cornerRadiusDp);
+
+        TextView header = new TextView(this);
+        header.setText("⚠ 电脑端本次未走完");
+        header.setTextColor(Color.parseColor(isActionPause ? "#FBBF24" : "#F87171"));
+        header.setTextSize(13f);
+        header.setTypeface(null, Typeface.BOLD);
+        card.addView(header);
+
+        if (!stepReached.isEmpty()) {
+            TextView tvStep = new TextView(this);
+            tvStep.setText("已执行到：" + stepReached);
+            tvStep.setTextColor(Color.parseColor("#CBD5E1"));
+            tvStep.setTextSize(12f);
+            tvStep.setPadding(0, dp(4), 0, 0);
+            card.addView(tvStep);
+        }
+
+        TextView tvReason = new TextView(this);
+        tvReason.setText("卡住原因：" + reason);
+        tvReason.setTextColor(Color.parseColor("#F1F5F9"));
+        tvReason.setTextSize(12.5f);
+        tvReason.setPadding(0, dp(4), 0, dp(8));
+        card.addView(tvReason);
+
+        Button b1Local = makeActionBtn(
+                "📱 改由手机本机后台查", "#162A3A", "#38BDF8");
+        b1Local.setOnClickListener(v -> {
+            if (!"chat".equals(activeTab)) switchTab("chat");
+            CommandCoordinator.dispatchLocalOnlyOverrideAsync(MainActivity.this, effectivePrompt);
+        });
+
+        Button b2Approve = makeActionBtn(
+                "✅ 允许电脑本次执行",
+                !approvalId.isEmpty() || "permission_or_approval".equals(kind) ? "#166534" : "#1B2A22",
+                !approvalId.isEmpty() || "permission_or_approval".equals(kind) ? "#FFFFFF" : "#4ADE80");
+        b2Approve.setOnClickListener(v -> {
+            if (!approvalId.isEmpty()) {
+                ExoRemoteClient.approveRemoteActionAsync(MainActivity.this, approvalId, true);
+                addSystemNote("✅ 已发送授权批准，等待电脑端继续执行…");
+            } else {
+                CommandCoordinator.dispatchRecoveryToExoAsync(
+                        MainActivity.this, effectivePrompt, "✅ 允许电脑本次执行",
+                        false, false, true, false);
+            }
+        });
+
+        Button b3Handoff = makeActionBtn(
+                "👋 切前台我来登录/验证",
+                "handoff_human".equals(kind) || !handoffPkg.isEmpty() ? "#B45309" : "#292014",
+                "handoff_human".equals(kind) || !handoffPkg.isEmpty() ? "#FFFFFF" : "#FBBF24");
+        b3Handoff.setOnClickListener(v -> {
+            pendingHandoffResumePrompt = effectivePrompt;
+            if (handoffResumeBanner != null) {
+                handoffResumeBanner.setVisibility(View.VISIBLE);
+            }
+            boolean launched = false;
+            if (!handoffPkg.isEmpty()) {
+                try {
+                    Intent launch = getPackageManager().getLaunchIntentForPackage(handoffPkg);
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(launch);
+                        launched = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            Toast.makeText(
+                    MainActivity.this,
+                    launched
+                            ? "已为你打开应用，完成后点顶部「我已弄好，让电脑继续」"
+                            : "请切到目标应用完成登录/验证，回来后点顶部「我已弄好，让电脑继续」",
+                    Toast.LENGTH_LONG).show();
+        });
+
+        Button b4Flash = makeActionBtn(
+                "🔄 换备用轻量模型重跑",
+                "model_error".equals(kind) || "timeout".equals(kind) || "rate_limit".equals(kind) ? "#312E81" : "#1E2235",
+                "model_error".equals(kind) || "timeout".equals(kind) || "rate_limit".equals(kind) ? "#FFFFFF" : "#A5B4FC");
+        b4Flash.setOnClickListener(v ->
+                CommandCoordinator.dispatchRecoveryToExoAsync(
+                        MainActivity.this, effectivePrompt, "🔄 换备用轻量模型重跑",
+                        true, false, false, false));
+
+        Button b5SkipApp = makeActionBtn(
+                "💬 跳过翻 App 直接推荐", "#1F2433", "#E2E8F0");
+        b5SkipApp.setOnClickListener(v ->
+                CommandCoordinator.dispatchRecoveryToExoAsync(
+                        MainActivity.this, effectivePrompt, "💬 跳过翻 App 直接推荐",
+                        false, true, false, false));
+
+        List<Button> ordered = new ArrayList<>();
+        if ("permission_or_approval".equals(kind) || !approvalId.isEmpty()) {
+            ordered.add(b2Approve);
+            ordered.add(b1Local);
+            ordered.add(b3Handoff);
+            ordered.add(b4Flash);
+            ordered.add(b5SkipApp);
+        } else if ("handoff_human".equals(kind) || !handoffPkg.isEmpty()) {
+            ordered.add(b3Handoff);
+            ordered.add(b1Local);
+            ordered.add(b2Approve);
+            ordered.add(b4Flash);
+            ordered.add(b5SkipApp);
+        } else if ("model_error".equals(kind) || "timeout".equals(kind) || "rate_limit".equals(kind)) {
+            ordered.add(b4Flash);
+            ordered.add(b1Local);
+            ordered.add(b5SkipApp);
+            ordered.add(b2Approve);
+            ordered.add(b3Handoff);
+        } else {
+            ordered.add(b1Local);
+            ordered.add(b5SkipApp);
+            ordered.add(b4Flash);
+            ordered.add(b2Approve);
+            ordered.add(b3Handoff);
+        }
+
+        for (int i = 0; i < ordered.size(); i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0, dp(3), 0, dp(3));
+            row.setLayoutParams(rlp);
+
+            Button left = ordered.get(i);
+            left.setTextSize(11.5f);
+            left.setPadding(dp(8), dp(6), dp(8), dp(6));
+            if (i + 1 < ordered.size()) {
+                LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                lLp.setMarginEnd(dp(6));
+                left.setLayoutParams(lLp);
+                row.addView(left);
+
+                Button right = ordered.get(i + 1);
+                right.setTextSize(11.5f);
+                right.setPadding(dp(8), dp(6), dp(8), dp(6));
+                right.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
+                row.addView(right);
+            } else {
+                left.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(36)));
+                row.addView(left);
+            }
+            card.addView(row);
+        }
 
         layoutMessages.addView(card);
         if (scroll) scrollToBottom();

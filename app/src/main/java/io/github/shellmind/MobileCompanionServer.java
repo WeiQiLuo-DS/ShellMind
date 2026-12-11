@@ -83,6 +83,14 @@ public class MobileCompanionServer {
             savePairing(primary != null ? primary : "", hubToken, desktopName);
         }
 
+        default void onDesktopProgress(
+                String requestId,
+                String mobileSessionId,
+                String stepText,
+                boolean backgroundAppActive,
+                String appName
+        ) {}
+
         default void onDesktopAsyncReply(
                 String requestId,
                 String mobileSessionId,
@@ -93,6 +101,24 @@ public class MobileCompanionServer {
                 String sessionScope,
                 String error
         ) {}
+
+        default void onDesktopAsyncReply(
+                String requestId,
+                String mobileSessionId,
+                boolean ok,
+                String reply,
+                String model,
+                String tier,
+                String sessionScope,
+                String error,
+                String failureKind,
+                String stepReached,
+                String humanReason,
+                String handoffPackage,
+                String approvalId
+        ) {
+            onDesktopAsyncReply(requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error);
+        }
     }
 
     private static final class PendingRequest {
@@ -628,6 +654,35 @@ public class MobileCompanionServer {
             return;
         }
 
+        if ("POST".equals(method) && "/companion/progress".equals(path)) {
+            if (!isAuthorized(authToken)) {
+                SelfDiagnostics.log("COMPANION", "progress failed: unauthorized");
+                writeJsonResponse(out, 401, errorJson("unauthorized"));
+                return;
+            }
+            JSONObject req = parseJsonObjectSafe(bodyStr);
+            if (req == null) {
+                SelfDiagnostics.log("COMPANION", "progress failed: invalid_json");
+                writeJsonResponse(out, 400, errorJson("invalid_json"));
+                return;
+            }
+            String requestId = safeTrim(req.optString("requestId", ""));
+            String mobileSessionId = safeTrim(req.optString("mobileSessionId", ""));
+            String stepText = safeTrim(req.optString("stepText",
+                    req.optString("progressText", req.optString("step", req.optString("message", "")))));
+            boolean backgroundAppActive = req.optBoolean("backgroundAppActive", false);
+            String appName = safeTrim(req.optString("appName", req.optString("app", "")));
+
+            bridge.onDesktopProgress(requestId, mobileSessionId, stepText, backgroundAppActive, appName);
+
+            JSONObject resp = new JSONObject();
+            try {
+                resp.put("ok", true);
+            } catch (Throwable ignored) {}
+            writeJsonResponse(out, 200, resp);
+            return;
+        }
+
         if ("POST".equals(method) && "/companion/reply".equals(path)) {
             if (!isAuthorized(authToken)) {
                 SelfDiagnostics.log("COMPANION", "reply failed: unauthorized");
@@ -648,11 +703,18 @@ public class MobileCompanionServer {
             String tier = safeTrim(req.optString("tier", req.optString("effectiveTier", "")));
             String sessionScope = safeTrim(req.optString("sessionScope", ""));
             String error = safeTrim(req.optString("error", ""));
+            String failureKind = safeTrim(req.optString("failureKind", ""));
+            String stepReached = safeTrim(req.optString("stepReached", ""));
+            String humanReason = safeTrim(req.optString("humanReason", ""));
+            String handoffPackage = safeTrim(req.optString("handoffPackage", ""));
+            String approvalId = safeTrim(req.optString("approvalId", ""));
 
             SelfDiagnostics.log("COMPANION", "reply push requestId="
                     + (requestId.isEmpty() ? "-" : requestId)
                     + " ok=" + ok + " scope=" + (sessionScope.isEmpty() ? "-" : sessionScope));
-            bridge.onDesktopAsyncReply(requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error);
+            bridge.onDesktopAsyncReply(
+                    requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error,
+                    failureKind, stepReached, humanReason, handoffPackage, approvalId);
 
             JSONObject resp = new JSONObject();
             try {
@@ -1338,6 +1400,20 @@ public class MobileCompanionServer {
         }
 
         @Override
+        public void onDesktopProgress(
+                String requestId,
+                String mobileSessionId,
+                String stepText,
+                boolean backgroundAppActive,
+                String appName
+        ) {
+            if (appCtx != null) {
+                CommandCoordinator.onDesktopProgress(
+                        appCtx, requestId, mobileSessionId, stepText, backgroundAppActive, appName);
+            }
+        }
+
+        @Override
         public void onDesktopAsyncReply(
                 String requestId,
                 String mobileSessionId,
@@ -1348,9 +1424,31 @@ public class MobileCompanionServer {
                 String sessionScope,
                 String error
         ) {
+            onDesktopAsyncReply(
+                    requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error,
+                    "", "", "", "", "");
+        }
+
+        @Override
+        public void onDesktopAsyncReply(
+                String requestId,
+                String mobileSessionId,
+                boolean ok,
+                String reply,
+                String model,
+                String tier,
+                String sessionScope,
+                String error,
+                String failureKind,
+                String stepReached,
+                String humanReason,
+                String handoffPackage,
+                String approvalId
+        ) {
             if (appCtx != null) {
                 CommandCoordinator.onDesktopAsyncReply(
-                        appCtx, requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error);
+                        appCtx, requestId, mobileSessionId, ok, reply, model, tier, sessionScope, error,
+                        failureKind, stepReached, humanReason, handoffPackage, approvalId);
             }
         }
     }

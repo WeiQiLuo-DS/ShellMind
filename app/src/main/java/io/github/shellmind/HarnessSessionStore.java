@@ -44,6 +44,7 @@ public class HarnessSessionStore {
     public static final String TYPE_ASSISTANT = "assistant";
     public static final String TYPE_SYSTEM = "system";
     public static final String TYPE_CHECKPOINT = "checkpoint";
+    public static final String TYPE_FAILURE_CARD = "failure_card";
 
     public static final int MAX_TIMELINE_EVENTS = 250;
     public static final int INLINE_DATA_SCRUB_THRESHOLD = 256;
@@ -118,6 +119,63 @@ public class HarnessSessionStore {
         }
     }
 
+    public static class FailureMeta {
+        public String failureKind;
+        public String stepReached;
+        public String humanReason;
+        public String originalPrompt;
+        public String handoffPackage;
+        public String approvalId;
+        public String requestId;
+
+        public FailureMeta() {}
+
+        public FailureMeta(
+                String failureKind,
+                String stepReached,
+                String humanReason,
+                String originalPrompt,
+                String handoffPackage,
+                String approvalId,
+                String requestId
+        ) {
+            this.failureKind = failureKind != null ? failureKind.trim() : "";
+            this.stepReached = stepReached != null ? stepReached.trim() : "";
+            this.humanReason = humanReason != null ? humanReason.trim() : "";
+            this.originalPrompt = originalPrompt != null ? originalPrompt.trim() : "";
+            this.handoffPackage = handoffPackage != null ? handoffPackage.trim() : "";
+            this.approvalId = approvalId != null ? approvalId.trim() : "";
+            this.requestId = requestId != null ? requestId.trim() : "";
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("failureKind", failureKind != null ? failureKind : "");
+                obj.put("stepReached", stepReached != null ? stepReached : "");
+                obj.put("humanReason", humanReason != null ? humanReason : "");
+                obj.put("originalPrompt", originalPrompt != null ? originalPrompt : "");
+                obj.put("handoffPackage", handoffPackage != null ? handoffPackage : "");
+                obj.put("approvalId", approvalId != null ? approvalId : "");
+                obj.put("requestId", requestId != null ? requestId : "");
+            } catch (Throwable ignored) {}
+            return obj;
+        }
+
+        public static FailureMeta fromJson(JSONObject obj) {
+            if (obj == null) return null;
+            return new FailureMeta(
+                    obj.optString("failureKind", ""),
+                    obj.optString("stepReached", ""),
+                    obj.optString("humanReason", ""),
+                    obj.optString("originalPrompt", ""),
+                    obj.optString("handoffPackage", ""),
+                    obj.optString("approvalId", ""),
+                    obj.optString("requestId", "")
+            );
+        }
+    }
+
     public static class TimelineEvent {
         public String type;
         public long ts;
@@ -125,16 +183,28 @@ public class HarnessSessionStore {
         public String body;
         public boolean ok;
         public JSONObject checkpoint;
+        public JSONObject metaJson;
 
         public TimelineEvent() {}
 
         public TimelineEvent(String type, long ts, String title, String body, boolean ok, JSONObject checkpoint) {
+            this(type, ts, title, body, ok, checkpoint, null);
+        }
+
+        public TimelineEvent(String type, long ts, String title, String body, boolean ok, JSONObject checkpoint, JSONObject metaJson) {
             this.type = type != null ? type : TYPE_SYSTEM;
             this.ts = ts;
             this.title = title != null ? title : "";
             this.body = body != null ? body : "";
             this.ok = ok;
             this.checkpoint = checkpoint;
+            this.metaJson = metaJson;
+        }
+
+        public FailureMeta getFailureMeta() {
+            FailureMeta m = FailureMeta.fromJson(metaJson);
+            if (m != null) return m;
+            return new FailureMeta("", "", body, "", "", "", "");
         }
 
         public JSONObject toJson() {
@@ -147,6 +217,9 @@ public class HarnessSessionStore {
                 obj.put("ok", ok);
                 if (checkpoint != null) {
                     obj.put("checkpoint", checkpoint);
+                }
+                if (metaJson != null) {
+                    obj.put("metaJson", metaJson);
                 }
             } catch (Throwable ignored) {}
             return obj;
@@ -161,6 +234,16 @@ public class HarnessSessionStore {
             ev.body = obj.optString("body", "");
             ev.ok = obj.optBoolean("ok", true);
             ev.checkpoint = obj.isNull("checkpoint") ? null : obj.optJSONObject("checkpoint");
+            if (!obj.isNull("metaJson")) {
+                Object rawMeta = obj.opt("metaJson");
+                if (rawMeta instanceof JSONObject) {
+                    ev.metaJson = (JSONObject) rawMeta;
+                } else if (rawMeta instanceof String && !((String) rawMeta).trim().isEmpty()) {
+                    try {
+                        ev.metaJson = new JSONObject(((String) rawMeta).trim());
+                    } catch (Throwable ignored) {}
+                }
+            }
             return ev;
         }
     }
@@ -220,7 +303,25 @@ public class HarnessSessionStore {
     }
 
     public static void appendTimelineEvent(Context ctx, String sessionId, String type, String title, String body, boolean ok, JSONObject checkpoint) {
-        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint);
+        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, null);
+    }
+
+    public static void appendTimelineEvent(Context ctx, String sessionId, String type, String title, String body, boolean ok, JSONObject checkpoint, JSONObject metaJson) {
+        appendTimelineEvent(getDefaultRootDir(ctx), sessionId, type, title, body, ok, checkpoint, metaJson);
+    }
+
+    public static void appendFailureCardEvent(Context ctx, String sessionId, FailureMeta meta) {
+        appendFailureCardEvent(getDefaultRootDir(ctx), sessionId, meta);
+    }
+
+    public static int getTimelineCount(Context ctx, String sessionId) {
+        if (ctx == null) return 0;
+        return getTimelineCount(getDefaultRootDir(ctx), sessionId);
+    }
+
+    public static long getLastEventTs(Context ctx, String sessionId) {
+        if (ctx == null) return 0L;
+        return getLastEventTs(getDefaultRootDir(ctx), sessionId);
     }
 
     public static List<TimelineEvent> loadTimelineEvents(Context ctx, String sessionId) {
@@ -337,6 +438,19 @@ public class HarnessSessionStore {
             boolean ok,
             JSONObject checkpoint
     ) {
+        appendTimelineEvent(rootDir, sessionId, type, title, body, ok, checkpoint, null);
+    }
+
+    public static synchronized void appendTimelineEvent(
+            File rootDir,
+            String sessionId,
+            String type,
+            String title,
+            String body,
+            boolean ok,
+            JSONObject checkpoint,
+            JSONObject metaJson
+    ) {
         ensureDir(rootDir);
         IndexState state = loadIndex(rootDir);
         SessionMeta meta = findSession(state, sessionId);
@@ -345,7 +459,7 @@ public class HarnessSessionStore {
         }
 
         long now = System.currentTimeMillis();
-        TimelineEvent ev = new TimelineEvent(type, now, title, body, ok, checkpoint);
+        TimelineEvent ev = new TimelineEvent(type, now, title, body, ok, checkpoint, metaJson);
         File sessionDir = new File(rootDir, meta.id);
         ensureDir(sessionDir);
         File timelineFile = new File(sessionDir, TIMELINE_FILE);
@@ -365,6 +479,59 @@ public class HarnessSessionStore {
         }
 
         saveIndex(rootDir, state);
+    }
+
+    public static synchronized void appendFailureCardEvent(File rootDir, String sessionId, FailureMeta failureMeta) {
+        FailureMeta safe = failureMeta != null ? failureMeta : new FailureMeta();
+        String body = (safe.humanReason != null && !safe.humanReason.isEmpty())
+                ? safe.humanReason
+                : "电脑端本次未能完整执行";
+        appendTimelineEvent(
+                rootDir,
+                sessionId,
+                TYPE_FAILURE_CARD,
+                "⚠ 电脑端本次未走完",
+                body,
+                false,
+                null,
+                safe.toJson()
+        );
+    }
+
+    public static synchronized int getTimelineCount(File rootDir, String sessionId) {
+        if (rootDir == null || sessionId == null || sessionId.trim().isEmpty()) return 0;
+        File timelineFile = new File(new File(rootDir, sessionId.trim()), TIMELINE_FILE);
+        if (!timelineFile.exists()) return 0;
+        int count = 0;
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(timelineFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (!line.trim().isEmpty()) count++;
+            }
+        } catch (Throwable ignored) {}
+        return count;
+    }
+
+    public static synchronized long getLastEventTs(File rootDir, String sessionId) {
+        if (rootDir == null || sessionId == null || sessionId.trim().isEmpty()) return 0L;
+        File timelineFile = new File(new File(rootDir, sessionId.trim()), TIMELINE_FILE);
+        if (!timelineFile.exists()) return 0L;
+        String lastLine = "";
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(timelineFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String t = line.trim();
+                if (!t.isEmpty()) lastLine = t;
+            }
+        } catch (Throwable ignored) {}
+        if (lastLine.isEmpty()) return 0L;
+        try {
+            return new JSONObject(lastLine).optLong("ts", 0L);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 
     public static synchronized List<TimelineEvent> loadTimelineEvents(File rootDir, String sessionId) {
@@ -576,6 +743,8 @@ public class HarnessSessionStore {
                 heading = "### 🤖 助手" + formatEventTitleSuffix(ev.title, "");
             } else if (TYPE_CHECKPOINT.equals(type)) {
                 heading = "### ⏸ 人工接手断点" + formatEventTitleSuffix(ev.title, "⏸ 待人工接手");
+            } else if (TYPE_FAILURE_CARD.equals(type)) {
+                heading = "### ⚠ 执行未走完 / 恢复通道" + formatEventTitleSuffix(ev.title, "⚠ 电脑端本次未走完");
             } else {
                 heading = "### ℹ 系统提示" + formatEventTitleSuffix(ev.title, "系统提示");
             }
