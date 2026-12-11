@@ -27,7 +27,9 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.Proxy;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -100,11 +102,17 @@ public class ExoRemoteClient {
         public final boolean accepted;
         public final String replyMarkdown;
         public final String tierUsed;
+        public final int httpCode;
 
         public DelegateResult(boolean accepted, String replyMarkdown, String tierUsed) {
+            this(accepted, replyMarkdown, tierUsed, 0);
+        }
+
+        public DelegateResult(boolean accepted, String replyMarkdown, String tierUsed, int httpCode) {
             this.accepted = accepted;
             this.replyMarkdown = replyMarkdown;
             this.tierUsed = tierUsed;
+            this.httpCode = httpCode;
         }
     }
 
@@ -248,7 +256,7 @@ public class ExoRemoteClient {
                                 if (la == null || !(la.getAddress() instanceof Inet4Address)) continue;
                                 String ifaceIp = la.getAddress().getHostAddress();
                                 if (ipv4InCidr(host, ifaceIp, la.getPrefixLength())) {
-                                    return (HttpURLConnection) net.openConnection(url);
+                                    return (HttpURLConnection) net.openConnection(url, Proxy.NO_PROXY);
                                 }
                             }
                         }
@@ -256,7 +264,7 @@ public class ExoRemoteClient {
                 }
             } catch (Throwable ignored) {}
         }
-        return (HttpURLConnection) url.openConnection();
+        return (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
     }
 
     static List<String> parseNeighborIpsFromArpAndIpNeigh(String procArpText, String ipNeighText) {
@@ -316,6 +324,7 @@ public class ExoRemoteClient {
         JSONObject payload = new JSONObject();
         try {
             String cmd = text != null ? text.trim() : "";
+            payload.put("path", "/remote/command");
             payload.put("text", cmd);
             payload.put("command", cmd);
             payload.put("channel", "shellmind");
@@ -791,10 +800,19 @@ public class ExoRemoteClient {
         String token = ConfigManager.getHubToken(ctx);
         String ws = ConfigManager.getHubWorkspace(ctx);
 
+        ProbeStatus first = fetchRemoteStateOnce(ctx, base, token, ws);
+        if (first.httpCode == 404 && !ws.isEmpty()) {
+            ConfigManager.saveHubConfig(ctx, null, null, "", null);
+            return fetchRemoteStateOnce(ctx, base, token, "");
+        }
+        return first;
+    }
+
+    private static ProbeStatus fetchRemoteStateOnce(Context ctx, String base, String token, String ws) {
         StringBuilder urlSb = new StringBuilder(base)
                 .append("/remote/state?sinceSeq=").append(lastSeq);
-        if (!ws.isEmpty()) {
-            urlSb.append("&workspaceDir=").append(Uri.encode(ws));
+        if (ws != null && !ws.isEmpty()) {
+            urlSb.append("&workspaceDir=").append(encodeQueryParam(ws));
         }
 
         HttpURLConnection conn = null;
@@ -834,6 +852,19 @@ public class ExoRemoteClient {
                     "未连上桌面外骨骼 (" + base + ": " + e.getMessage() + ")", null);
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String encodeQueryParam(String val) {
+        if (val == null) return "";
+        try {
+            String androidEncoded = Uri.encode(val);
+            if (androidEncoded != null) return androidEncoded;
+        } catch (Throwable ignored) {}
+        try {
+            return URLEncoder.encode(val, "UTF-8").replace("+", "%20");
+        } catch (Throwable ignored) {
+            return val;
         }
     }
 
@@ -902,18 +933,29 @@ public class ExoRemoteClient {
         String token = ConfigManager.getHubToken(ctx);
         String ws = ConfigManager.getHubWorkspace(ctx);
 
-        DelegateResult firstAttempt = postCommandToBase(base, token, ws, command,
+        DelegateResult firstAttempt = postCommandToBase(ctx, base, token, ws, command,
                 contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
         if (firstAttempt.accepted) {
             return firstAttempt;
         }
-        if (firstAttempt.replyMarkdown.startsWith("❌")) {
+        boolean shouldDiscoverOrRelay = firstAttempt.replyMarkdown.startsWith("❌")
+                || firstAttempt.httpCode >= 500
+                || firstAttempt.httpCode == 408
+                || firstAttempt.httpCode == 404
+                || firstAttempt.replyMarkdown.contains("HTTP 5")
+                || firstAttempt.replyMarkdown.contains("HTTP 408")
+                || firstAttempt.replyMarkdown.contains("HTTP 404");
+        if (shouldDiscoverOrRelay) {
             String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
                 String newBase = trimSlash(ConfigManager.getHubUrl(ctx));
-                DelegateResult retry = postCommandToBase(newBase, token, ws, command,
-                        contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, true);
-                return retry;
+                String freshWs = ConfigManager.getHubWorkspace(ctx);
+                DelegateResult retry = postCommandToBase(ctx, newBase, token, freshWs, command,
+                        contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, false);
+                if (retry.accepted) {
+                    return retry;
+                }
+                firstAttempt = retry;
             }
             if (MobileCompanionServer.isRunning()) {
                 JSONObject payload = buildContractV2CommandPayload(
@@ -925,6 +967,32 @@ public class ExoRemoteClient {
             }
         }
         return firstAttempt;
+    }
+
+    static String summarizeCommandPreview(String command) {
+        if (command == null) return "";
+        String s = command.trim();
+        if (s.isEmpty()) return "";
+        boolean hadAudioHint = s.contains("语音") || s.contains("audio/wav") || s.contains("录音");
+        boolean hadImageHint = s.contains("图片") || s.contains("image/jpeg");
+        // Strip internal bracketed upload wrappers and artifact reference lines
+        int bracketIdx = s.indexOf("\n\n[");
+        if (bracketIdx >= 0) {
+            s = s.substring(0, bracketIdx).trim();
+        }
+        s = s.replaceAll("(?m)^\\s*(artifactPath|previewUrl|artifactId):.*$", "").trim();
+        s = s.replaceAll("(?s)\\[手机已上传[^\\]]*\\]", "").trim();
+        s = s.replaceAll("请结合本机资产卡[^。\\n]*[。.]?", "").trim();
+        s = s.replaceAll("\\s+", " ").trim();
+        if (s.isEmpty()) {
+            if (hadAudioHint) return "语音指令";
+            if (hadImageHint) return "图片指令";
+            return "";
+        }
+        if (s.length() > 36) {
+            return s.substring(0, 35) + "…";
+        }
+        return s;
     }
 
     private static DelegateResult formatCommandSuccess(
@@ -945,10 +1013,13 @@ public class ExoRemoteClient {
                     obj.optString("summary", obj.optString("message", ""))));
             if (!txt.isEmpty()) shown = txt;
         }
+        String preview = summarizeCommandPreview(command);
         String prefix = escalateToMainBrain
                 ? "✅ 已升维并发送至桌面外骨骼高智商主脑：\n"
-                : "✅ 桌面外骨骼已接收 `" + command.trim() + "`：\n";
-        return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier);
+                : (!preview.isEmpty()
+                        ? ("✅ 桌面外骨骼已接收 `" + preview + "`：\n")
+                        : "✅ 桌面外骨骼已接收指令：\n");
+        return new DelegateResult(true, shown.isEmpty() ? prefix + "OK" : (prefix + shown), respTier, 200);
     }
 
     private static DelegateResult tryReverseRelay(
@@ -964,7 +1035,7 @@ public class ExoRemoteClient {
                 || "error".equalsIgnoreCase(status) || "failed".equalsIgnoreCase(status)) {
             String detail = !err.isEmpty() ? err : revResp.optString("reply", status);
             return new DelegateResult(false,
-                    "⚠ 桌面外骨骼反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier);
+                    "⚠ 桌面外骨骼反向通道返回错误: " + (detail.isEmpty() ? "unknown" : detail), tier, httpStatus);
         }
         return formatCommandSuccess(command, tier, escalateToMainBrain, revResp, "");
     }
@@ -981,9 +1052,51 @@ public class ExoRemoteClient {
             String idempotencyKey,
             boolean allowReverseRelay
     ) {
+        return postCommandToBase(sAppContext, base, token, ws, command, contextMode, tier,
+                escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, allowReverseRelay);
+    }
+
+    private static DelegateResult postCommandToBase(
+            Context ctx,
+            String base,
+            String token,
+            String ws,
+            String command,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey,
+            boolean allowReverseRelay
+    ) {
+        String cleanWs = ws != null ? ws.trim() : "";
+        DelegateResult first = postCommandToBaseOnce(base, token, cleanWs, command,
+                contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, allowReverseRelay);
+        if (!first.accepted && first.httpCode == 404 && !cleanWs.isEmpty()) {
+            if (ctx != null) {
+                ConfigManager.saveHubConfig(ctx, null, null, "", null);
+            }
+            return postCommandToBaseOnce(base, token, "", command,
+                    contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey, allowReverseRelay);
+        }
+        return first;
+    }
+
+    private static DelegateResult postCommandToBaseOnce(
+            String base,
+            String token,
+            String ws,
+            String command,
+            String contextMode,
+            String tier,
+            boolean escalateToMainBrain,
+            boolean stripL1DraftAdvice,
+            String idempotencyKey,
+            boolean allowReverseRelay
+    ) {
         StringBuilder urlSb = new StringBuilder(base).append("/remote/command");
-        if (!ws.isEmpty()) {
-            urlSb.append("?workspaceDir=").append(Uri.encode(ws));
+        if (ws != null && !ws.isEmpty()) {
+            urlSb.append("?workspaceDir=").append(encodeQueryParam(ws));
         }
 
         JSONObject payload = buildContractV2CommandPayload(
@@ -1014,15 +1127,15 @@ public class ExoRemoteClient {
                 } catch (Throwable ignored) {}
                 return formatCommandSuccess(command, tier, escalateToMainBrain, obj, body);
             }
-            return new DelegateResult(false, "⚠ 桌面外骨骼返回 HTTP " + code + ": " + body, tier);
+            return new DelegateResult(false, "⚠ 桌面外骨骼返回 HTTP " + code + ": " + body, tier, code);
         } catch (IOException ioe) {
             if (allowReverseRelay && MobileCompanionServer.isRunning()) {
                 DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
                 if (rev != null) return rev;
             }
-            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + ioe.getMessage(), tier);
+            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + ioe.getMessage(), tier, -1);
         } catch (Throwable e) {
-            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + e.getMessage(), tier);
+            return new DelegateResult(false, "❌ 桌面外骨骼连接失败: " + e.getMessage(), tier, -1);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -1302,21 +1415,38 @@ public class ExoRemoteClient {
             }
         }
         if (base.isEmpty()) {
+            JSONObject rev = tryReverseArtifactRelay(body);
+            if (rev != null) {
+                return rev;
+            }
             return buildDialogueErrorJson("not_paired_with_desktop");
         }
         String token = ConfigManager.getHubToken(ctx);
+        String ws = ConfigManager.getHubWorkspace(ctx);
         try {
-            return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
+            return postArtifactOnceWithWorkspaceHeal(ctx, base, token, ws, body);
         } catch (IOException firstIoErr) {
             String disc = discoverDesktopExoUrl(ctx);
             if (disc.startsWith("✅")) {
                 String newBase = trimSlash(ConfigManager.getHubUrl(ctx));
+                String freshWs = ConfigManager.getHubWorkspace(ctx);
                 try {
-                    return postJsonWithHeaders(newBase + "/remote/mobile/artifact", token, body, 2500, 12000);
+                    return postArtifactOnceWithWorkspaceHeal(ctx, newBase, token, freshWs, body);
+                } catch (IOException retryIoErr) {
+                    JSONObject rev = tryReverseArtifactRelay(body);
+                    if (rev != null) {
+                        return rev;
+                    }
+                    String errMsg = retryIoErr.getMessage() != null ? retryIoErr.getMessage() : retryIoErr.getClass().getSimpleName();
+                    return buildDialogueErrorJson(errMsg);
                 } catch (Throwable retryErr) {
                     String errMsg = retryErr.getMessage() != null ? retryErr.getMessage() : retryErr.getClass().getSimpleName();
                     return buildDialogueErrorJson(errMsg);
                 }
+            }
+            JSONObject rev = tryReverseArtifactRelay(body);
+            if (rev != null) {
+                return rev;
             }
             String errMsg = firstIoErr.getMessage() != null ? firstIoErr.getMessage() : firstIoErr.getClass().getSimpleName();
             return buildDialogueErrorJson(errMsg);
@@ -1324,6 +1454,32 @@ public class ExoRemoteClient {
             String errMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
             return buildDialogueErrorJson(errMsg);
         }
+    }
+
+    private static JSONObject postArtifactOnceWithWorkspaceHeal(
+            Context ctx, String base, String token, String ws, JSONObject body) throws Exception {
+        String urlStr = base + "/remote/mobile/artifact"
+                + (ws != null && !ws.isEmpty() ? ("?workspaceDir=" + encodeQueryParam(ws)) : "");
+        JSONObject res = postJsonWithHeaders(urlStr, token, body, 2500, 12000);
+        if (ws != null && !ws.isEmpty() && res.optInt("httpCode", 0) == 404) {
+            if (ctx != null) {
+                ConfigManager.saveHubConfig(ctx, null, null, "", null);
+            }
+            return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
+        }
+        return res;
+    }
+
+    private static JSONObject tryReverseArtifactRelay(JSONObject body) {
+        if (!MobileCompanionServer.isRunning() || body == null) return null;
+        JSONObject relayPayload = new JSONObject();
+        try {
+            relayPayload.put("path", "/remote/mobile/artifact");
+            relayPayload.put("method", "POST");
+            relayPayload.put("body", body);
+        } catch (Throwable ignored) {}
+        JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 12000L);
+        return normalizeReverseDialogueResponse(revResp);
     }
 
     private static JSONObject postJsonWithHeaders(
@@ -1519,6 +1675,11 @@ public class ExoRemoteClient {
             out.put("viaReverseRelay", true);
             if (revResp.has("reply") && !out.has("reply")) {
                 out.put("reply", revResp.optString("reply", ""));
+            }
+            for (String k : new String[]{"artifactPath", "path", "previewUrl", "url", "id", "assetId", "entryFile", "imageFile", "audioFile"}) {
+                if (revResp.has(k) && !out.has(k)) {
+                    out.put(k, revResp.get(k));
+                }
             }
             if (!ok && !out.has("error")) {
                 String errTxt = revResp.optString("error", revResp.optString("reply", "HTTP " + status));

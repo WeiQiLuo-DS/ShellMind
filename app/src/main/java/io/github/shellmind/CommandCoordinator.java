@@ -730,15 +730,26 @@ public class CommandCoordinator {
                         && exoEnabled
                         && !"local_only".equals(routeMode)
                         && ConfigManager.isExoPaired(app);
+                String exoFailNote = "";
                 if (canFailoverToExo) {
                     try {
                         OverlayHudManager.updateStatus(app, "⚡ 正在切由电脑端接力...", text);
-                        String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
+                        String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes, true);
                         ExoRemoteClient.DelegateResult dr =
                                 ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
                         if (dr.accepted) {
-                            String failoverReply = "⚡ 手机直连模型受当前网络节点限制，已自动交由已连接的电脑端接力完成：\n\n"
+                            String conciseReason = summarizeHumanErrorForFailover(e);
+                            String failoverReply = "⚡ 手机直连模型暂时受阻（" + conciseReason + "），已自动交由已连接的电脑端接力处理：\n\n"
                                     + (dr.replyMarkdown != null ? dr.replyMarkdown : "已完成");
+                            boolean hasAudioInput = audioWavBytes != null && audioWavBytes.length > 0;
+                            boolean hasTranscriptOrArtifact = exoPrompt.contains("[由手机本地语音转写提供]")
+                                    || exoPrompt.contains("artifactPath:")
+                                    || exoPrompt.contains("previewUrl:")
+                                    || exoPrompt.contains("artifactId:");
+                            if (hasAudioInput && !hasTranscriptOrArtifact) {
+                                failoverReply = failoverReply
+                                        + "\n\n（本次录音未能先转为文字，如需语音操控电脑，建议点输入框使用讯飞/搜狗输入法语音键直接转文字）";
+                            }
                             String modelTag = formatExoModelTag(dr.tierUsed, forceEscalateMainBrain);
                             scrubBinaryInlineDataFromHistory();
                             appendSingleTurnToHistory("model", failoverReply);
@@ -748,11 +759,18 @@ public class CommandCoordinator {
                             maybeSpeakAndScheduleContinuousTurn(app, failoverReply, fromVoiceWake, false);
                             return;
                         }
-                    } catch (Throwable ignored) {}
+                        String rawReason = dr.replyMarkdown != null ? dr.replyMarkdown : "电脑端暂未受理";
+                        SelfDiagnostics.log("EXO_FAILOVER", "accepted=false reason=" + rawReason);
+                        exoFailNote = "\n\nℹ 同时尝试切由电脑端接力未成功：" + simplifyFailoverReason(rawReason);
+                    } catch (Throwable exoErr) {
+                        String rawReason = exoErr.getMessage() != null ? exoErr.getMessage() : exoErr.getClass().getSimpleName();
+                        SelfDiagnostics.log("EXO_FAILOVER", "exception=" + rawReason);
+                        exoFailNote = "\n\nℹ 同时尝试切由电脑端接力未成功：" + simplifyFailoverReason(rawReason);
+                    }
                 }
                 String humanMsg = AiRouterClient.humanizeApiError(e);
                 OverlayHudManager.updateStatus(app, "❌ 请求受阻", humanMsg);
-                emitSystemNote(app, sessionId, "❌ " + humanMsg);
+                emitSystemNote(app, sessionId, "❌ " + humanMsg + exoFailNote);
             } finally {
                 scrubBinaryInlineDataFromHistory();
                 HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
@@ -1325,18 +1343,50 @@ public class CommandCoordinator {
         return true;
     }
 
+    private static String summarizeHumanErrorForFailover(Throwable err) {
+        String h = AiRouterClient.humanizeApiError(err);
+        if (h == null) return "连接受阻";
+        String clean = h.replace("\r", " ").replace("\n", " ").trim();
+        while (clean.endsWith("。") || clean.endsWith(".")) {
+            clean = clean.substring(0, clean.length() - 1).trim();
+        }
+        return clean.isEmpty() ? "连接受阻" : clean;
+    }
+
+    private static String simplifyFailoverReason(String raw) {
+        if (raw == null) return "电脑端连接不可用";
+        String s = raw.replace("❌", "").replace("⚠", "").trim();
+        int braceIdx = s.indexOf('{');
+        if (braceIdx >= 0) {
+            s = s.substring(0, braceIdx).trim();
+        }
+        s = s.replaceAll("\\s+", " ").trim();
+        if (s.isEmpty()) return "电脑端连接不可用";
+        if (s.length() > 72) {
+            return s.substring(0, 71) + "…";
+        }
+        return s;
+    }
+
     private static String buildExoPromptWithAttachments(
             Context app, String text, String imageJpegB64, byte[] audioWavBytes) {
+        return buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes, false);
+    }
+
+    private static String buildExoPromptWithAttachments(
+            Context app, String text, String imageJpegB64, byte[] audioWavBytes, boolean skipLocalModelAsr) {
         String exoPrompt = text != null ? text : "";
         boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
         boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
         if (hasAudio) {
-            String voiceText = "";
-            try {
-                voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
-            } catch (Throwable ignored) {}
-            if (voiceText != null && !voiceText.trim().isEmpty()) {
-                return voiceText.trim() + " [由手机本地语音转写提供]";
+            if (!skipLocalModelAsr) {
+                String voiceText = "";
+                try {
+                    voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
+                } catch (Throwable ignored) {}
+                if (voiceText != null && !voiceText.trim().isEmpty()) {
+                    return voiceText.trim() + " [由手机本地语音转写提供]";
+                }
             }
             long ts = System.currentTimeMillis();
             String wavB64 = android.util.Base64.encodeToString(
@@ -1372,7 +1422,10 @@ public class CommandCoordinator {
         if (art != null && art.optBoolean("ok", false)) {
             String artifactPath = firstNonEmptyStr(
                     art.optString("artifactPath", ""),
-                    art.optString("path", ""));
+                    art.optString("path", ""),
+                    art.optString("entryFile", ""),
+                    art.optString("imageFile", ""),
+                    art.optString("audioFile", ""));
             String previewUrl = firstNonEmptyStr(
                     art.optString("previewUrl", ""),
                     art.optString("url", ""));

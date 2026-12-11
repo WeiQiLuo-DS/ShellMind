@@ -1,16 +1,25 @@
 package io.github.shellmind;
 
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -19,9 +28,16 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -208,7 +224,7 @@ public class ShellMindV32Test {
 
     @Test
     public void visionFallbackAndDynamicVersionInPingAndMcp() throws Exception {
-        assertEquals("3.2.1", BuildConfig.VERSION_NAME);
+        assertEquals("3.2.2", BuildConfig.VERSION_NAME);
 
         // 0-node snapshot triggers visionFallback
         JSONObject zeroNodeOut = new JSONObject();
@@ -496,6 +512,241 @@ public class ShellMindV32Test {
         assertTrue(codeResult.ok);
         assertEquals("pairing_code", codeResult.kind);
         assertEquals("654321", codeResult.pairingCode);
+    }
+
+    @Test
+    public void humanizeApiErrorDistinguishes404And503AndTransportTimeout() {
+        String msg404 = AiRouterClient.humanizeApiError(new RuntimeException(
+                "HTTP 404: {\"error\":{\"message\":\"models/old-model is not found\",\"status\":\"NOT_FOUND\"}}"));
+        assertTrue("Expected model offline message for 404, got: " + msg404,
+                msg404.contains("下线") || msg404.contains("不可用"));
+        assertTrue(msg404.contains("切换"));
+        assertFalse(msg404.contains("网络连接超时"));
+
+        String msg503 = AiRouterClient.humanizeApiError(new RuntimeException(
+                "HTTP 503: {\"error\":{\"message\":\"The model is overloaded\",\"status\":\"UNAVAILABLE\"}}"));
+        assertTrue("Expected busy/unavailable message for 503, got: " + msg503,
+                msg503.contains("繁忙") || msg503.contains("不可用"));
+        assertFalse(msg503.contains("网络连接超时"));
+
+        String msgLoc = AiRouterClient.humanizeApiError(new RuntimeException(
+                "HTTP 400: {\"error\":{\"message\":\"User location is not supported for the API use.\",\"status\":\"FAILED_PRECONDITION\"}}"));
+        assertTrue(msgLoc.contains("节点") || msgLoc.contains("地区"));
+
+        String msgTimeout = AiRouterClient.humanizeApiError(new IOException("Read timed out"));
+        assertTrue("Expected timeout message for IOException, got: " + msgTimeout,
+                msgTimeout.contains("网络连接超时"));
+
+        String ioWrappedHttp = AiRouterClient.humanizeApiError(new IOException("HTTP 404: NOT_FOUND"));
+        assertFalse("HTTP IOException must not falsely report timeout: " + ioWrappedHttp,
+                ioWrappedHttp.contains("网络连接超时"));
+
+        assertFalse(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 400: INVALID_ARGUMENT")));
+        assertFalse(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 401: UNAUTHENTICATED")));
+        assertFalse(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 403: PERMISSION_DENIED")));
+        assertFalse(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 404: NOT_FOUND")));
+        assertFalse(AiRouterClient.isRetryableModelError(new RuntimeException("FAILED_PRECONDITION")));
+
+        assertTrue(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 429: RESOURCE_EXHAUSTED")));
+        assertTrue(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 500: internal")));
+        assertTrue(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 502: bad gateway")));
+        assertTrue(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 503: UNAVAILABLE")));
+        assertTrue(AiRouterClient.isRetryableModelError(new RuntimeException("HTTP 504: gateway timeout")));
+        assertTrue(AiRouterClient.isRetryableModelError(new IOException("SocketTimeoutException: connect timed out")));
+        assertFalse(AiRouterClient.isRetryableModelError(new IOException("HTTP 404: NOT_FOUND")));
+    }
+
+    @Test
+    public void configManagerIgnoresHostnameSavedAsHubWorkspace() {
+        Context ctx = createInMemoryPrefsContext();
+        ConfigManager.prefs(ctx).edit()
+                .putString("hub_desktop_name", "MyWorkstation-PC")
+                .putString("hub_workspace", "myworkstation-pc")
+                .apply();
+        assertEquals("", ConfigManager.getHubWorkspace(ctx));
+
+        ConfigManager.saveHubConfig(ctx, null, null, "C:/work/proj", "MyWorkstation-PC");
+        assertEquals("C:/work/proj", ConfigManager.getHubWorkspace(ctx));
+
+        ConfigManager.saveHubConfig(ctx, null, null, "MyWorkstation-PC", "MyWorkstation-PC");
+        assertEquals("", ConfigManager.getHubWorkspace(ctx));
+        assertEquals("", ConfigManager.prefs(ctx).getString("hub_workspace", "unexpected"));
+    }
+
+    @Test
+    public void exoRemoteClearsStaleWorkspaceAndRetriesOn404() throws Exception {
+        Context ctx = createInMemoryPrefsContext();
+        AtomicInteger callCount = new AtomicInteger(0);
+        List<String> queries = java.util.Collections.synchronizedList(new ArrayList<>());
+
+        try (ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            Thread acceptThread = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try (Socket sock = server.accept()) {
+                        sock.setSoTimeout(3000);
+                        InputStream is = sock.getInputStream();
+                        java.io.ByteArrayOutputStream hdrBuf = new java.io.ByteArrayOutputStream();
+                        int prev3 = 0, prev2 = 0, prev1 = 0, b;
+                        while ((b = is.read()) != -1) {
+                            hdrBuf.write(b);
+                            if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                                break;
+                            }
+                            prev3 = prev2;
+                            prev2 = prev1;
+                            prev1 = b;
+                        }
+                        String rawHeaders = new String(hdrBuf.toByteArray(), StandardCharsets.US_ASCII);
+                        String[] headerLines = rawHeaders.split("\\r\\n");
+                        String requestLine = headerLines.length > 0 ? headerLines[0] : "";
+                        if (requestLine.isEmpty()) continue;
+                        int contentLen = 0;
+                        for (int i = 1; i < headerLines.length; i++) {
+                            String low = headerLines[i].toLowerCase(Locale.ROOT);
+                            if (low.startsWith("content-length:")) {
+                                contentLen = Integer.parseInt(headerLines[i].substring("content-length:".length()).trim());
+                            }
+                        }
+                        if (contentLen > 0) {
+                            byte[] bodyBuf = new byte[contentLen];
+                            int readTotal = 0;
+                            while (readTotal < contentLen) {
+                                int n = is.read(bodyBuf, readTotal, contentLen - readTotal);
+                                if (n < 0) break;
+                                readTotal += n;
+                            }
+                        }
+                        String[] parts = requestLine.split(" ");
+                        String target = parts.length >= 2 ? parts[1] : "";
+                        int qIdx = target.indexOf('?');
+                        String q = qIdx >= 0 ? target.substring(qIdx + 1) : "";
+                        callCount.incrementAndGet();
+                        queries.add(q);
+
+                        int status;
+                        String reason;
+                        byte[] respBytes;
+                        if (q.contains("workspaceDir=")) {
+                            status = 404;
+                            reason = "Not Found";
+                            respBytes = "{\"error\":\"未找到目标工作区\"}".getBytes(StandardCharsets.UTF_8);
+                        } else {
+                            status = 200;
+                            reason = "OK";
+                            respBytes = "{\"ok\":true,\"reply\":\"已在桌面端执行\",\"tier\":\"l2_fast\"}"
+                                    .getBytes(StandardCharsets.UTF_8);
+                        }
+                        OutputStream os = sock.getOutputStream();
+                        String hdr = "HTTP/1.1 " + status + " " + reason + "\r\n"
+                                + "Content-Type: application/json; charset=UTF-8\r\n"
+                                + "Content-Length: " + respBytes.length + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                        os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                        os.write(respBytes);
+                        os.flush();
+                    } catch (Throwable ignored) {
+                        if (server.isClosed()) break;
+                    }
+                }
+            }, "test-exo-loopback");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            String hubUrl = "http://127.0.0.1:" + server.getLocalPort() + "/api/workbench-v2";
+            ConfigManager.saveHubConfig(ctx, hubUrl, "tok_v322_test", "C:/stale/workspace", "DeskPC");
+            assertEquals("C:/stale/workspace", ConfigManager.getHubWorkspace(ctx));
+
+            ExoRemoteClient.DelegateResult res =
+                    ExoRemoteClient.delegatePromptToExo(ctx, "整理今天待办", false);
+            assertTrue("Expected accepted==true after 404 retry without workspaceDir, got: " + res.replyMarkdown,
+                    res.accepted);
+            assertEquals("", ConfigManager.getHubWorkspace(ctx));
+            assertEquals(2, callCount.get());
+            assertTrue(queries.get(0).contains("workspaceDir="));
+            assertFalse(queries.get(1).contains("workspaceDir="));
+        }
+    }
+
+    private static Context createInMemoryPrefsContext() {
+        final Map<String, Object> store = new ConcurrentHashMap<>();
+        final SharedPreferences sp = (SharedPreferences) Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getString".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof String ? (String) v : (String) args[1];
+                    } else if ("getBoolean".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof Boolean ? (Boolean) v : (Boolean) args[1];
+                    } else if ("getInt".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof Integer ? (Integer) v : (Integer) args[1];
+                    } else if ("getLong".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof Long ? (Long) v : (Long) args[1];
+                    } else if ("getFloat".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof Float ? (Float) v : (Float) args[1];
+                    } else if ("getStringSet".equals(name)) {
+                        Object v = store.get(args[0]);
+                        return v instanceof Set ? (Set<?>) v : (Set<?>) args[1];
+                    } else if ("contains".equals(name)) {
+                        return store.containsKey(args[0]);
+                    } else if ("getAll".equals(name)) {
+                        return new HashMap<>(store);
+                    } else if ("edit".equals(name)) {
+                        final Map<String, Object> pending = new HashMap<>();
+                        final Set<String> removals = new HashSet<>();
+                        final boolean[] clearFlag = {false};
+                        return Proxy.newProxyInstance(
+                                SharedPreferences.Editor.class.getClassLoader(),
+                                new Class<?>[]{SharedPreferences.Editor.class},
+                                (ep, em, ea) -> {
+                                    String en = em.getName();
+                                    if ("putString".equals(en) || "putBoolean".equals(en)
+                                            || "putInt".equals(en) || "putLong".equals(en)
+                                            || "putFloat".equals(en) || "putStringSet".equals(en)) {
+                                        if (ea[1] == null) {
+                                            removals.add((String) ea[0]);
+                                            pending.remove(ea[0]);
+                                        } else {
+                                            pending.put((String) ea[0], ea[1]);
+                                            removals.remove(ea[0]);
+                                        }
+                                        return ep;
+                                    } else if ("remove".equals(en)) {
+                                        removals.add((String) ea[0]);
+                                        pending.remove(ea[0]);
+                                        return ep;
+                                    } else if ("clear".equals(en)) {
+                                        clearFlag[0] = true;
+                                        pending.clear();
+                                        removals.clear();
+                                        return ep;
+                                    } else if ("apply".equals(en) || "commit".equals(en)) {
+                                        if (clearFlag[0]) store.clear();
+                                        for (String r : removals) store.remove(r);
+                                        store.putAll(pending);
+                                        return "commit".equals(en) ? Boolean.TRUE : null;
+                                    }
+                                    return null;
+                                });
+                    }
+                    return null;
+                });
+        return new ContextWrapper(null) {
+            @Override
+            public Context getApplicationContext() {
+                return this;
+            }
+
+            @Override
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+                return sp;
+            }
+        };
     }
 
     private static final class HttpResp {

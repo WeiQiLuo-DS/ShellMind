@@ -144,7 +144,10 @@ public class AiRouterClient {
         if (low.contains("http 400") || low.contains("invalid_argument")) {
             return "当前请求参数或附件格式不被该模型支持，请简化内容或切换模型后重试。";
         }
-        if (err instanceof IOException
+        if (low.contains("http 404") || low.contains("not_found")) {
+            return "当前选用的模型名称已下线或暂不可用，请点右上角 ⚙ 刷新并切换其他模型。";
+        }
+        if ((err instanceof IOException && !low.contains("http "))
                 || low.contains("timeout") || low.contains("timed out")
                 || low.contains("failed to connect") || low.contains("unable to resolve host")
                 || low.contains("network is unreachable") || low.contains("connection reset")) {
@@ -277,7 +280,9 @@ public class AiRouterClient {
             models = orderCandidatesWithCooldown(models, primaryModel, preferredFailoverModel);
             coolingSkipped = true;
         }
+        boolean exoPaired = ConfigManager.isExoPaired(ctx);
         Exception lastErr = null;
+        int consecutiveTransportFailures = 0;
         for (int i = 0; i < models.size(); i++) {
             String candidateModel = models.get(i);
             boolean isPrimaryCandidate = candidateModel.equals(primaryModel);
@@ -288,6 +293,7 @@ public class AiRouterClient {
                 JSONObject resp = requestGeminiNative(
                         ctx, baseUrl, apiKey, candidateModel, slotRoute, effectiveThink, sysPrompt, toolDecls,
                         history, candidateModel.startsWith("gemini-4"), connTimeout, readTimeout);
+                consecutiveTransportFailures = 0;
                 ModelProfileManager.markCapabilitySupportedOn200(
                         ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
                 if (!coolingSkipped && !isPrimaryCandidate) {
@@ -302,6 +308,7 @@ public class AiRouterClient {
                         JSONObject resp = requestGeminiNative(
                                 ctx, baseUrl, apiKey, candidateModel, slotRoute, effectiveThink, sysPrompt, toolDecls,
                                 history, false, connTimeout, readTimeout);
+                        consecutiveTransportFailures = 0;
                         ModelProfileManager.markCapabilitySupportedOn200(
                                 ctx, "primary", mediaModality, ModelProfileManager.PROTO_GEMINI);
                         if (!coolingSkipped && !isPrimaryCandidate) {
@@ -317,17 +324,70 @@ public class AiRouterClient {
                     ModelProfileManager.markCapabilityUnsupportedOn400(ctx, "primary", mediaModality);
                     throw new UnsupportedModalityException(mediaModality, msg);
                 }
-                boolean retryable = (lastErr instanceof IOException)
-                        || msg.contains("HTTP 500") || msg.contains("HTTP 502")
-                        || msg.contains("HTTP 503") || msg.contains("HTTP 504")
-                        || msg.contains("HTTP 429")
-                        || msg.contains("UNAVAILABLE") || msg.contains("RESOURCE_EXHAUSTED");
-                if (!retryable) {
+                if (!isRetryableModelError(lastErr)) {
                     throw lastErr;
+                }
+                if (isPureTransportIoError(lastErr)) {
+                    consecutiveTransportFailures++;
+                    if (exoPaired && consecutiveTransportFailures > 1) {
+                        throw lastErr;
+                    }
+                } else {
+                    consecutiveTransportFailures = 0;
                 }
             }
         }
         throw lastErr != null ? lastErr : new RuntimeException("所有候选模型均不可用");
+    }
+
+    private static String collectErrorMessages(Throwable err) {
+        if (err == null) return "";
+        StringBuilder sb = new StringBuilder();
+        Throwable cur = err;
+        int depth = 0;
+        while (cur != null && depth++ < 4) {
+            if (cur.getMessage() != null) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(cur.getMessage());
+            }
+            cur = cur.getCause();
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasIoExceptionInChain(Throwable err) {
+        Throwable cur = err;
+        int depth = 0;
+        while (cur != null && depth++ < 4) {
+            if (cur instanceof IOException) return true;
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    static boolean isPureTransportIoError(Throwable err) {
+        if (err == null) return false;
+        String upper = collectErrorMessages(err).toUpperCase(Locale.ROOT);
+        return hasIoExceptionInChain(err) && !upper.contains("HTTP ");
+    }
+
+    static boolean isRetryableModelError(Throwable err) {
+        if (err == null) return false;
+        String upper = collectErrorMessages(err).toUpperCase(Locale.ROOT);
+        if (upper.contains("HTTP 400") || upper.contains("HTTP 401")
+                || upper.contains("HTTP 403") || upper.contains("HTTP 404")
+                || upper.contains("FAILED_PRECONDITION") || upper.contains("INVALID_ARGUMENT")
+                || upper.contains("PERMISSION_DENIED") || upper.contains("UNAUTHENTICATED")
+                || upper.contains("NOT_FOUND")) {
+            return false;
+        }
+        if (upper.contains("HTTP 429") || upper.contains("HTTP 500")
+                || upper.contains("HTTP 502") || upper.contains("HTTP 503")
+                || upper.contains("HTTP 504") || upper.contains("UNAVAILABLE")
+                || upper.contains("RESOURCE_EXHAUSTED")) {
+            return true;
+        }
+        return hasIoExceptionInChain(err) && !upper.contains("HTTP ");
     }
 
     private static boolean isModalityRejectedHttp(String msg) {
@@ -736,6 +796,31 @@ public class AiRouterClient {
         String cleanBase = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         URL url = new URL(cleanBase + "/models/" + model + ":generateContent");
         Proxy proxy = ModelProfileManager.resolveProxy(ctx, cleanBase, networkRoute);
+        try {
+            return executeGeminiNativeOnce(url, apiKey, thinkingLevel, sysPrompt, toolDecls,
+                    history, withThinking, connectTimeoutMs, readTimeoutMs, proxy);
+        } catch (IOException transportErr) {
+            if (proxy != Proxy.NO_PROXY) {
+                ModelProfileManager.invalidateHostRoute(cleanBase);
+                return executeGeminiNativeOnce(url, apiKey, thinkingLevel, sysPrompt, toolDecls,
+                        history, withThinking, connectTimeoutMs, readTimeoutMs, Proxy.NO_PROXY);
+            }
+            throw transportErr;
+        }
+    }
+
+    private static JSONObject executeGeminiNativeOnce(
+            URL url,
+            String apiKey,
+            String thinkingLevel,
+            String sysPrompt,
+            JSONArray toolDecls,
+            JSONArray history,
+            boolean withThinking,
+            int connectTimeoutMs,
+            int readTimeoutMs,
+            Proxy proxy
+    ) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) (proxy == Proxy.NO_PROXY ? url.openConnection() : url.openConnection(proxy));
         try {
             conn.setRequestMethod("POST");
@@ -913,9 +998,30 @@ public class AiRouterClient {
     ) throws Exception {
         String cleanBase = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         String endpoint = cleanBase.endsWith("/chat/completions") ? cleanBase : (cleanBase + "/chat/completions");
+        URL url = new URL(endpoint);
         Proxy proxy = ModelProfileManager.resolveProxy(ctx, cleanBase, networkRoute);
+        try {
+            return executeOpenAiCompatibleOnce(url, apiKey, model, sysPrompt, geminiDecls, geminiHistory, proxy);
+        } catch (IOException transportErr) {
+            if (proxy != Proxy.NO_PROXY) {
+                ModelProfileManager.invalidateHostRoute(cleanBase);
+                return executeOpenAiCompatibleOnce(url, apiKey, model, sysPrompt, geminiDecls, geminiHistory, Proxy.NO_PROXY);
+            }
+            throw transportErr;
+        }
+    }
+
+    private static JSONObject executeOpenAiCompatibleOnce(
+            URL url,
+            String apiKey,
+            String model,
+            String sysPrompt,
+            JSONArray geminiDecls,
+            JSONArray geminiHistory,
+            Proxy proxy
+    ) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) (proxy == Proxy.NO_PROXY
-                ? new URL(endpoint).openConnection() : new URL(endpoint).openConnection(proxy));
+                ? url.openConnection() : url.openConnection(proxy));
         try {
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(8000);

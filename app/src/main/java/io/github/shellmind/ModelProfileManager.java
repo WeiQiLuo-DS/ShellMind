@@ -2,6 +2,9 @@ package io.github.shellmind;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -429,8 +432,41 @@ public class ModelProfileManager {
 
     // ==================== 动态网络路由决策与实测能力探针 ====================
 
+    public static boolean isSystemVpnActive(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network[] networks = cm.getAllNetworks();
+            if (networks == null) return false;
+            for (Network net : networks) {
+                if (net == null) continue;
+                NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static void invalidateHostRoute(String baseUrl) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return;
+        try {
+            String host = new URL(baseUrl.trim()).getHost();
+            if (host != null && !host.isEmpty()) {
+                HOST_ROUTE_CACHE.remove(host);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static Proxy resolveProxy(Context ctx, String baseUrl, String configuredRoute) {
         if ("direct".equalsIgnoreCase(configuredRoute)) {
+            return Proxy.NO_PROXY;
+        }
+        boolean isAutoRoute = configuredRoute == null || configuredRoute.trim().isEmpty()
+                || "auto".equalsIgnoreCase(configuredRoute.trim());
+        if (isAutoRoute && isSystemVpnActive(ctx)) {
             return Proxy.NO_PROXY;
         }
         Proxy localProxy = findListeningLocalProxy(ctx);
@@ -456,6 +492,9 @@ public class ModelProfileManager {
                 HOST_ROUTE_CACHE.put(host, "direct");
                 return Proxy.NO_PROXY;
             }
+            if (!isHttpProxyResponsive(localProxy, host, port)) {
+                return Proxy.NO_PROXY;
+            }
             HOST_ROUTE_CACHE.put(host, "local_proxy");
             return localProxy;
         } catch (Throwable t) {
@@ -463,10 +502,40 @@ public class ModelProfileManager {
         }
     }
 
+    private static boolean isHttpProxyResponsive(Proxy proxy, String targetHost, int targetPort) {
+        if (proxy == null || proxy == Proxy.NO_PROXY || !(proxy.address() instanceof InetSocketAddress)) {
+            return false;
+        }
+        InetSocketAddress addr = (InetSocketAddress) proxy.address();
+        String proxyHost = addr.getHostString();
+        int proxyPort = addr.getPort();
+        if (proxyHost == null || proxyHost.isEmpty() || proxyPort <= 0) {
+            return false;
+        }
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(proxyHost, proxyPort), 800);
+            s.setSoTimeout(1200);
+            String hostHeader = (targetHost != null && !targetHost.isEmpty())
+                    ? (targetHost + ":" + (targetPort > 0 ? targetPort : 443))
+                    : "localhost:80";
+            OutputStream os = s.getOutputStream();
+            String req = (targetHost != null && !targetHost.isEmpty())
+                    ? ("CONNECT " + hostHeader + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nConnection: close\r\n\r\n")
+                    : "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            os.write(req.getBytes(StandardCharsets.US_ASCII));
+            os.flush();
+            BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+            String statusLine = br.readLine();
+            return statusLine != null && statusLine.trim().toUpperCase(Locale.ROOT).startsWith("HTTP/");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static boolean probeDirectConnectOrTls(String host, int port, boolean useTls) {
         if (!useTls) {
             try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), 1400);
+                s.connect(new InetSocketAddress(host, port), 2800);
                 return true;
             } catch (Throwable t) {
                 return false;
@@ -476,10 +545,10 @@ public class ModelProfileManager {
         SSLSocket ssl = null;
         try {
             raw = new Socket();
-            raw.connect(new InetSocketAddress(host, port), 1400);
+            raw.connect(new InetSocketAddress(host, port), 2800);
             SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             ssl = (SSLSocket) factory.createSocket(raw, host, port, true);
-            ssl.setSoTimeout(1800);
+            ssl.setSoTimeout(3500);
             ssl.startHandshake();
             return true;
         } catch (Throwable t) {

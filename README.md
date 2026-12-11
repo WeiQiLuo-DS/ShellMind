@@ -23,7 +23,7 @@
 ## 3 步装进手机
 
 > [!TIP]
-> **千万别点绿色的 Code -> Download ZIP**（那是给程序员看的源码压缩包，手机上装不了）！请前往 **[Releases 发布页](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest)** 下载 **ShellMind-v3.2.1.apk**；以后升级直接**覆盖安装**，对话和设置都会完整保留。
+> **千万别点绿色的 Code -> Download ZIP**（那是给程序员看的源码压缩包，手机上装不了）！请前往 **[Releases 发布页](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest)** 下载 **ShellMind-v3.2.2.apk**；以后升级直接**覆盖安装**，对话和设置都会完整保留。
 
 1. 装好后点「打开手电筒」秒测基础能力，并按提示开启悬浮窗和麦克风权限；
 2. 填自己的模型密钥，或切到第 2 个标签「**🖥 电脑联动**」用 6 位配对码 / 引导卡 10 秒无线连上电脑（支持躺床上遥控电脑、📷 拍照飞进电脑窗口、语音直传及网络受限时自动借电脑大脑兜底）；
@@ -31,7 +31,7 @@
 
 ## 更多指南与配套项目
 
-- 📚 [纯小白安装与上手教程](./docs/BEGINNER_GUIDE_ZH.md) ｜ [完整更新日志 (v3.2.1)](./CHANGELOG.md) ｜ [电脑与多 AI 接入说明](./AI_SETUP.md) ｜ [社区机型适配示例](./examples/oem-recipes/README.md) ｜ [离线演示源文件](./docs/demo/index.html) *（提示：下载后本地双击打开；在线直接体验请点顶部链接）*
+- 📚 [纯小白安装与上手教程](./docs/BEGINNER_GUIDE_ZH.md) ｜ [完整更新日志 (v3.2.2)](./CHANGELOG.md) ｜ [电脑与多 AI 接入说明](./AI_SETUP.md) ｜ [社区机型适配示例](./examples/oem-recipes/README.md) ｜ [离线演示源文件](./docs/demo/index.html) *（提示：下载后本地双击打开；在线直接体验请点顶部链接）*
 - 🖥 配套电脑端拍档：**[DSH 外骨骼工作台](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton)**（[网页演示](https://weiqiluo-hias.github.io/dsh-exoskeleton/)）
 
 ---

@@ -216,9 +216,22 @@ public class ConfigManager {
         return prefs(ctx).getString("hub_token", "").trim();
     }
 
+    static String sanitizeHubWorkspace(String workspace, String desktopName) {
+        String ws = workspace != null ? workspace.trim() : "";
+        String dn = desktopName != null ? desktopName.trim() : "";
+        if (!ws.isEmpty() && !dn.isEmpty() && ws.equalsIgnoreCase(dn)
+                && !ws.contains("/") && !ws.contains("\\")) {
+            return "";
+        }
+        return ws;
+    }
+
     public static String getHubWorkspace(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString("hub_workspace", "").trim();
+        SharedPreferences sp = prefs(ctx);
+        String ws = sp.getString("hub_workspace", "").trim();
+        String dn = sp.getString("hub_desktop_name", "").trim();
+        return sanitizeHubWorkspace(ws, dn);
     }
 
     public static boolean isExoPaired(Context ctx) {
@@ -230,13 +243,31 @@ public class ConfigManager {
         return !getHubToken(ctx).isEmpty() || !getHubUrl(ctx).isEmpty() || MobileCompanionServer.isRunning();
     }
 
-    public static void saveExoPairing(Context ctx, String url, String token, String workspace) {
+    public static void saveHubConfig(
+            Context ctx, String url, String token, String workspace, String desktopName) {
         if (ctx == null) return;
-        SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (url != null && !url.trim().isEmpty()) ed.putString("hub_url", url.trim());
-        if (token != null) ed.putString("hub_token", token.trim());
-        if (workspace != null) ed.putString("hub_workspace", workspace.trim());
+        SharedPreferences sp = prefs(ctx);
+        SharedPreferences.Editor ed = sp.edit();
+        if (url != null && !url.trim().isEmpty()) {
+            ed.putString("hub_url", url.trim());
+        }
+        if (token != null) {
+            ed.putString("hub_token", token.trim());
+        }
+        String effectiveDesktopName = desktopName != null
+                ? desktopName.trim()
+                : sp.getString("hub_desktop_name", "").trim();
+        if (desktopName != null) {
+            ed.putString("hub_desktop_name", effectiveDesktopName);
+        }
+        if (workspace != null) {
+            ed.putString("hub_workspace", sanitizeHubWorkspace(workspace, effectiveDesktopName));
+        }
         ed.apply();
+    }
+
+    public static void saveExoPairing(Context ctx, String url, String token, String workspace) {
+        saveHubConfig(ctx, url, token, workspace, null);
     }
 
     public static String getHubCandidates(Context ctx) {
@@ -316,7 +347,10 @@ public class ConfigManager {
         if (patch.has("api_protocol")) ed.putString("api_protocol", patch.optString("api_protocol", "AUTO").toUpperCase());
         if (patch.has("privacy_blacklist")) ed.putString("privacy_blacklist", patch.optString("privacy_blacklist"));
         if (patch.has("hub_url")) ed.putString("hub_url", patch.optString("hub_url"));
-        if (patch.has("hub_workspace")) ed.putString("hub_workspace", patch.optString("hub_workspace"));
+        if (patch.has("hub_workspace")) {
+            String dn = prefs(ctx).getString("hub_desktop_name", "").trim();
+            ed.putString("hub_workspace", sanitizeHubWorkspace(patch.optString("hub_workspace"), dn));
+        }
 
         JSONObject partsObj = patch.optJSONObject("parts");
         if (partsObj != null) {

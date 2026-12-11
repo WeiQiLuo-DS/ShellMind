@@ -134,8 +134,9 @@ public class UniversalVoiceEngine {
         String defaultIme = Settings.Secure.getString(app.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         boolean iflyAvailable = hasIflytekSpeechService(app);
         ComponentName extRec = findExternalRecognitionService(app, defaultIme);
-        boolean hasApiKey = !ModelProfileManager.getApiKeyForSlot(app, "primary").isEmpty()
-                || !ModelProfileManager.getApiKeyForSlot(app, "helper").isEmpty();
+        String primaryKey = ModelProfileManager.getApiKeyForSlot(app, "primary");
+        String helperKey = ModelProfileManager.getApiKeyForSlot(app, "helper");
+        boolean hasApiKey = !primaryKey.isEmpty() || !helperKey.isEmpty();
         boolean exoReady = ConfigManager.isExoPaired(app) || ConfigManager.hasUsableHubConfig(app);
         boolean canUseVad = hasApiKey || exoReady;
 
@@ -167,24 +168,35 @@ public class UniversalVoiceEngine {
             return;
         }
 
-        // AUTO 零抢焦直听策略（严禁在可静默收音时弹出输入法遮挡画面）：
+        // AUTO 直听策略：
         // 1. 优先不弹键盘的系统级 RecognitionService（如部分厂商自带系统语音服务）
-        final Runnable vadOrImeFallback = canUseVad
-                ? () -> startCloudMicVad(app, cb)
-                : () -> triggerImeAutoVoicePanel(app, cb, null);
+        // 2. 前台且优先电脑端协同或无本地模型 Key 时，在无感直连失败后优先唤醒输入法语音转文字面板，找不到语音键再自动回落原生 VAD
+        boolean foregroundForIme = !keyguardLocked && !screenOff && !headsetEyesFree;
+        boolean preferImeOverVad = foregroundForIme
+                && ("prefer_exo".equals(ConfigManager.getExoRouteMode(app))
+                        || (primaryKey.isEmpty() && helperKey.isEmpty()));
+        final Runnable afterDirectAsrFallback = preferImeOverVad
+                ? () -> triggerImeAutoVoicePanel(app, cb, () -> { if (canUseVad) startCloudMicVad(app, cb); })
+                : (canUseVad ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
+
         if (extRec != null) {
             Runnable extFallback = iflyAvailable
-                    ? () -> startIflytekDirectBinder(app, cb, vadOrImeFallback)
-                    : vadOrImeFallback;
+                    ? () -> startIflytekDirectBinder(app, cb, afterDirectAsrFallback)
+                    : afterDirectAsrFallback;
             startExternalSystemRecognizer(app, extRec, cb, extFallback);
             return;
         }
         // 2. 优先本机讯飞直连 ASR（0.2s 本地/端云直出中文文本，不走海外模型节点）
         if (iflyAvailable) {
-            startIflytekDirectBinder(app, cb, vadOrImeFallback);
+            startIflytekDirectBinder(app, cb, afterDirectAsrFallback);
             return;
         }
-        // 3. 有本地 API Key 或已配对电脑联动时，0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听
+        // 3. 前台无 Key 或 prefer_exo 时优先输入法语音面板直转中文，找不到语音键再自动回落 VAD
+        if (preferImeOverVad) {
+            triggerImeAutoVoicePanel(app, cb, () -> { if (canUseVad) startCloudMicVad(app, cb); });
+            return;
+        }
+        // 4. 有本地 API Key 或已配对电脑联动时，0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听
         if (canUseVad) {
             startCloudMicVad(app, cb);
             return;
@@ -425,7 +437,7 @@ public class UniversalVoiceEngine {
             }
             ComponentName fallback = null;
             for (ResolveInfo ri : list) {
-                if (ri == null || ri.serviceInfo == null) continue;
+                if (ri == null || ri.serviceInfo == null || !ri.serviceInfo.enabled || !ri.serviceInfo.exported) continue;
                 String pkg = ri.serviceInfo.packageName;
                 if (ctx.getPackageName().equals(pkg)) continue;
                 ComponentName cn = new ComponentName(pkg, ri.serviceInfo.name);
@@ -446,6 +458,29 @@ public class UniversalVoiceEngine {
             VoiceCallback cb,
             Runnable onFallback
     ) {
+        userCancelled = false;
+        final AtomicBoolean readyOrFinished = new AtomicBoolean(false);
+        final AtomicBoolean fallbackFired = new AtomicBoolean(false);
+        final Runnable fireFallbackOnce = () -> {
+            if (userCancelled) return;
+            if (fallbackFired.compareAndSet(false, true)) {
+                readyOrFinished.set(true);
+                listening = false;
+                MAIN.post(() -> {
+                    if (sysRecognizer != null) {
+                        try {
+                            sysRecognizer.cancel();
+                            sysRecognizer.destroy();
+                        } catch (Throwable ignored) {}
+                        sysRecognizer = null;
+                    }
+                    if (!userCancelled && onFallback != null) {
+                        onFallback.run();
+                    }
+                });
+            }
+        };
+
         MAIN.post(() -> {
             try {
                 if (sysRecognizer != null) {
@@ -455,11 +490,14 @@ public class UniversalVoiceEngine {
                 final String badge = shortPkgLabel(serviceComp.getPackageName()) + "直听";
                 sysRecognizer.setRecognitionListener(new RecognitionListener() {
                     @Override public void onReadyForSpeech(Bundle params) {
+                        readyOrFinished.set(true);
                         listening = true;
                         SelfDiagnostics.log("VOICE", "External RecognitionService ready: " + serviceComp);
                         cb.onListeningStarted(badge);
                     }
-                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onBeginningOfSpeech() {
+                        readyOrFinished.set(true);
+                    }
                     @Override public void onRmsChanged(float rmsdB) {
                         int lvl = Math.max(5, Math.min(100, Math.round((rmsdB + 2f) * 8f)));
                         cb.onVolumeLevel(lvl);
@@ -467,11 +505,13 @@ public class UniversalVoiceEngine {
                     @Override public void onBufferReceived(byte[] buffer) {}
                     @Override public void onEndOfSpeech() {}
                     @Override public void onError(int error) {
+                        readyOrFinished.set(true);
                         listening = false;
                         SelfDiagnostics.log("VOICE", "External RecognitionService err=" + error);
-                        if (!userCancelled) onFallback.run();
+                        fireFallbackOnce.run();
                     }
                     @Override public void onResults(Bundle results) {
+                        readyOrFinished.set(true);
                         listening = false;
                         ArrayList<String> matches = results != null
                                 ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
@@ -482,6 +522,7 @@ public class UniversalVoiceEngine {
                         }
                     }
                     @Override public void onPartialResults(Bundle partialResults) {
+                        readyOrFinished.set(true);
                         ArrayList<String> matches = partialResults != null
                                 ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
                         if (matches != null && !matches.isEmpty() && !matches.get(0).trim().isEmpty()) {
@@ -496,9 +537,15 @@ public class UniversalVoiceEngine {
                 recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
                 sysRecognizer.startListening(recIntent);
+                MAIN.postDelayed(() -> {
+                    if (!userCancelled && !readyOrFinished.get()) {
+                        SelfDiagnostics.log("VOICE", "External RecognitionService 1500ms ready-watchdog -> fallback");
+                        fireFallbackOnce.run();
+                    }
+                }, 1500);
             } catch (Throwable t) {
                 SelfDiagnostics.log("VOICE", "External RecognitionService exception: " + t.getMessage());
-                onFallback.run();
+                fireFallbackOnce.run();
             }
         });
     }
