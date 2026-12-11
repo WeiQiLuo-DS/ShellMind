@@ -18,7 +18,7 @@ import java.util.List;
  * Seam 3 [privilege-seed]   : 永久过户火种权限 (WRITE_SECURE_SETTINGS/DUMP/USAGE_STATS) + 脉冲无障碍开合实测
  * Seam 4 [stock-assistant]  : 原厂语音助手识别 (动态探测/自学习) + 本机资产卡与硬件开关索引
  * Seam 5 [notif-listener]   : 实时通知感知与免解锁 RemoteInput 回复通道 + 双账本 SQLite FTS5
- * Seam 6 [luban-bridge]     : 桌面端 dsh-luban (:8952) 网络可达性与契约状态
+ * Seam 6 [luban-bridge]     : 桌面端 dsh-luban 协同通道网络可达性与契约状态
  */
 public class ShellMindDoctor {
 
@@ -97,7 +97,7 @@ public class ShellMindDoctor {
                 canOverlay ? "PASS" : "FAIL",
                 canOverlay
                         ? "悬浮窗权限已就绪，可在其他应用上方安全展示语音小窗"
-                        : "尚未授予悬浮窗权限 (cmd appops set io.github.shellmind SYSTEM_ALERT_WINDOW allow)"
+                        : "尚未开启悬浮窗权限（请点上方按钮打开『显示在其他应用上层』开关）"
         ));
 
         // 检查 2: 输入法与语音识别
@@ -168,14 +168,9 @@ public class ShellMindDoctor {
         ));
 
         // 检查 6: 桌面鲁班联动
+        String configuredLubanUrl = ConfigManager.getLubanUrl(ctx);
         LubanRemoteClient.ProbeStatus luban = LubanRemoteClient.probeAndFetchState(ctx, false);
-        String s6Status = luban.authorized ? "PASS" : "WARN";
-        list.add(new SeamResult(
-                "seam-6:luban-bridge",
-                "检查 6 · 桌面鲁班 (dsh-luban :8952) 远程联动",
-                s6Status,
-                luban.message
-        ));
+        list.add(buildLubanBridgeSeam(configuredLubanUrl, luban));
 
         int pass = 0;
         int warn = 0;
@@ -191,5 +186,27 @@ public class ShellMindDoctor {
             fos.write(report.toJson().toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Throwable ignored) {}
         return report;
+    }
+
+    static String formatLubanSeamTitle(String configuredUrl) {
+        String clean = configuredUrl != null ? configuredUrl.trim() : "";
+        if (clean.isEmpty()) {
+            return "检查 6 · 桌面端协同通道";
+        }
+        String label = ConfigManager.describeLubanUrlLabel(clean, false);
+        return "检查 6 · 桌面端协同通道 (" + label + ")";
+    }
+
+    static SeamResult buildLubanBridgeSeam(String configuredUrl, LubanRemoteClient.ProbeStatus luban) {
+        boolean authorized = luban != null && luban.authorized;
+        String detail = (luban != null && luban.message != null && !luban.message.isEmpty())
+                ? luban.message
+                : "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）";
+        return new SeamResult(
+                "seam-6:luban-bridge",
+                formatLubanSeamTitle(configuredUrl),
+                authorized ? "PASS" : "WARN",
+                detail
+        );
     }
 }

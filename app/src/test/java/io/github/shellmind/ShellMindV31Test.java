@@ -315,6 +315,59 @@ public class ShellMindV31Test {
         List<String> parsed = LubanRemoteClient.parseHubDiscoveryReply(hubJson, "192.168.10.20");
         assertTrue(parsed.contains("http://192.168.10.20:8955/api/workbench-v2"));
         assertTrue(parsed.contains("http://10.0.0.8:8955/api/workbench-v2"));
+
+        assertEquals("", LubanRemoteClient.normalizeLubanBaseUrl(""));
+        assertEquals("", LubanRemoteClient.normalizeLubanBaseUrl(null));
+    }
+
+    @Test
+    public void lubanFallbackPortsCoverDynamicRolloverRangeAndLearnedCandidates() {
+        List<Integer> defaults = LubanRemoteClient.collectFallbackProbePorts("", "");
+        assertTrue(defaults.contains(8952));
+        for (int port = 8955; port <= 8962; port++) {
+            assertTrue("Fallback ports must include " + port, defaults.contains(port));
+        }
+
+        List<Integer> withLearned = LubanRemoteClient.collectFallbackProbePorts(
+                "http://127.0.0.1:43210/api/workbench-v2",
+                "http://192.168.50.10:8959/api/workbench-v2,http://10.0.0.2:55123/api/workbench-v2");
+        assertEquals(Integer.valueOf(43210), withLearned.get(0));
+        assertTrue(withLearned.contains(8959));
+        assertTrue(withLearned.contains(55123));
+        for (int port = 8955; port <= 8962; port++) {
+            assertTrue(withLearned.contains(port));
+        }
+    }
+
+    @Test
+    public void unconfiguredDoctorAndStatusLabelsHaveNoHardcodedLegacyPorts() {
+        LubanRemoteClient.ProbeStatus unconfiguredProbe = LubanRemoteClient.probeAndFetchState(null, false);
+        assertFalse(unconfiguredProbe.reachable);
+        assertFalse(unconfiguredProbe.authorized);
+        assertFalse(unconfiguredProbe.message.contains(":8952"));
+        assertFalse(unconfiguredProbe.message.contains(":8953"));
+
+        ShellMindDoctor.SeamResult seam6 = ShellMindDoctor.buildLubanBridgeSeam("", unconfiguredProbe);
+        assertEquals("检查 6 · 桌面端协同通道", seam6.title);
+        assertFalse(seam6.title.contains(":8952"));
+        assertFalse(seam6.title.contains(":8953"));
+        assertFalse(seam6.detail.contains(":8952"));
+        assertFalse(seam6.detail.contains(":8953"));
+
+        ShellMindDoctor.DoctorReport report = new ShellMindDoctor.DoctorReport(
+                Arrays.asList(seam6), 0, 1, "0/1 项通过");
+        String md = report.toMarkdown();
+        assertFalse(md.contains(":8952"));
+        assertFalse(md.contains(":8953"));
+
+        assertEquals("检查 6 · 桌面端协同通道 (192.168.10.20:8957)",
+                ShellMindDoctor.formatLubanSeamTitle("http://192.168.10.20:8957/api/workbench-v2"));
+        assertEquals("尚未配对桌面端", ConfigManager.describeLubanUrlLabel("", false));
+        assertEquals("桌面端（自动协商动态端口）", ConfigManager.describeLubanUrlLabel("", true));
+        assertEquals("📡 手机伴侣服务（启动中）", ConfigManager.formatCompanionServiceBanner(0));
+        assertEquals("📡 手机伴侣服务（当前端口 45123 · 自动分配）",
+                ConfigManager.formatCompanionServiceBanner(45123));
+        assertFalse(ConfigManager.formatCompanionServiceBanner(0).contains(":8953"));
     }
 
     @Test

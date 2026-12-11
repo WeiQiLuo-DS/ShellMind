@@ -1,5 +1,6 @@
 package io.github.shellmind;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -14,6 +15,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -60,7 +62,7 @@ import rikka.shizuku.Shizuku;
  * 1. 💬 执行台面（<1ms 快反射 + 多模型容灾 Agent 时间轴 + [↩ 撤回] + [✋ 插话]）
  * 2. 🗂 本机资产卡（通用硬件与系统直控面板 + 深链传送门 + 原厂助手 3 秒自学习）
  * 3. 📒 双账本记忆（一本多相瞬态跑腿账本 PocketLedger + SQLite FTS5 秒搜 + USER.md 编辑）
- * 4. 🖥 桌面鲁班（直连电脑 dsh-luban :8952 实时状态、剪贴板一键配对与拍板决策）
+ * 4. 🖥 桌面鲁班（直连电脑 dsh-luban 动态端口实时状态、剪贴板一键配对与拍板决策）
  * 5. 🧩 12零件&体检（ShellMind Doctor 6 缝体检 + 脉冲无障碍实测 + 三档预设 + 12零件独立开关 + 脱敏导出）
  */
 public class MainActivity extends Activity implements CommandCoordinator.UiSink {
@@ -68,6 +70,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private static final String DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
     private static final String LUBAN_SPINNER_ITEM = "🖥 桌面鲁班接力";
     private static final int REQ_PICK_IMAGE = 2001;
+    private static final int REQ_RECORD_AUDIO = 2002;
     private static final String[] THINK_LEVELS = {"LOW", "HIGH", "XHIGH"};
     private static final String[] TTS_MODES = {
             ConfigManager.TTS_OFF,
@@ -236,8 +239,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         });
 
         btnHudToggle.setOnClickListener(v -> {
-            if (!PrivilegeSeedManager.canDrawOverlays(this)) {
-                Toast.makeText(this, "请先授予悬浮窗权限 (SYSTEM_ALERT_WINDOW)", Toast.LENGTH_LONG).show();
+            if (!Settings.canDrawOverlays(this)) {
+                openOverlayPermissionSettings();
                 return;
             }
             OverlayHudManager.toggleHud(this);
@@ -923,7 +926,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     /**
-     * Tab 4: 🖥 桌面鲁班 (dsh-luban :8952) 双向远控面板
+     * Tab 4: 🖥 桌面鲁班 (dsh-luban 动态端口) 双向远控面板
      */
     private void renderLubanTab() {
         LinearLayout card = makeCard(theme.card, theme.accent, theme.cornerRadiusDp);
@@ -942,7 +945,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         glp.setMargins(0, 0, 0, dp(8));
         btnGetLuban.setLayoutParams(glp);
         btnGetLuban.setOnClickListener(v -> {
-            String url = "https://github.com/WeiQiLuo-DS/dsh-luban";
+            String url = "https://github.com/WeiQiLuo-HIAS/dsh-luban";
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Throwable t) {
@@ -981,9 +984,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
         final TextView tvCompanion = new TextView(this);
         int activeCompanionPort = MobileCompanionServer.getActivePort();
-        String companionPortLabel = activeCompanionPort > 0 ? (":" + activeCompanionPort) : "待命";
         String pairCode = ConfigManager.getOrCreateLubanPairCode(this);
-        tvCompanion.setText("📡 手机伴侣服务（" + companionPortLabel + "） · 🔑 6位配对码: " + pairCode);
+        tvCompanion.setText(formatCompanionBanner(activeCompanionPort, pairCode));
         tvCompanion.setTextColor(Color.parseColor(MobileCompanionServer.isRunning() ? "#38BDF8" : "#94A3B8"));
         tvCompanion.setTextSize(12f);
         tvCompanion.setTypeface(null, Typeface.BOLD);
@@ -997,8 +999,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         btnRefreshCode.setOnClickListener(v -> {
             String nextCode = ConfigManager.regenerateLubanPairCode(MainActivity.this);
             int curPort = MobileCompanionServer.getActivePort();
-            String portStr = curPort > 0 ? (":" + curPort) : "待命";
-            tvCompanion.setText("📡 手机伴侣服务（" + portStr + "） · 🔑 6位配对码: " + nextCode);
+            tvCompanion.setText(formatCompanionBanner(curPort, nextCode));
             Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
         });
         companionRow.addView(tvCompanion);
@@ -1025,8 +1026,8 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         });
         card.addView(btnCopyAiCard);
 
-        card.addView(makeFieldLabel("桌面端 API Base URL（插线 adb reverse 默认 127.0.0.1:8952，无线填电脑局域网 IP）"));
-        EditText etUrl = makeStyledEdit(ConfigManager.getLubanUrl(this), "http://127.0.0.1:8952/api/workbench-v2", false);
+        card.addView(makeFieldLabel("桌面端 API Base URL（留空点下方「自动搜寻」或剪贴板导入，自动协商动态端口）"));
+        EditText etUrl = makeStyledEdit(ConfigManager.getLubanUrl(this), "尚未配对桌面端（点下方自动搜寻或粘贴配对 JSON）", false);
         card.addView(etUrl);
 
         card.addView(makeFieldLabel("Bearer Token（保存在本地沙箱，脱敏导出时自动剥离）"));
@@ -1475,20 +1476,20 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 + "挂载后直接用自然应用名和紧凑参数安全操作手机，并返回精简摘要或截图。" + workbenchNote;
     }
 
+    private static String formatCompanionBanner(int activePort, String pairCode) {
+        return ConfigManager.formatCompanionServiceBanner(activePort) + " · 🔑 6位配对码: " + pairCode;
+    }
+
     private String formatLubanLiveStateSummary(LubanRemoteClient.ProbeStatus ps) {
         String url = ConfigManager.getLubanUrl(this);
-        String hostLabel = url;
-        try {
-            java.net.URI u = java.net.URI.create(url);
-            if (u.getHost() != null) {
-                hostLabel = u.getHost() + (u.getPort() > 0 ? (":" + u.getPort()) : "");
-            }
-        } catch (Throwable ignored) {}
+        boolean hasDiscoveryHints = !ConfigManager.getLubanToken(this).isEmpty()
+                || !ConfigManager.getLubanCandidates(this).isEmpty();
+        String hostLabel = ConfigManager.describeLubanUrlLabel(url, hasDiscoveryHints);
         String desktopName = ConfigManager.prefs(this).getString("luban_desktop_name", "").trim();
         int activePort = MobileCompanionServer.getActivePort();
-        String bridgeState = MobileCompanionServer.isRunning()
-                ? "运行中 (:" + activePort + ")"
-                : "待命";
+        String bridgeState = (MobileCompanionServer.isRunning() && activePort > 0)
+                ? ("当前端口 " + activePort + " · 自动分配")
+                : "启动中";
         JSONArray companionUrls = activePort > 0
                 ? MobileCompanionServer.collectCompanionUrls(activePort)
                 : new JSONArray();
@@ -1578,6 +1579,26 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         // 1. 一键体检面板
         LinearLayout docCard = makeCard(theme.card, theme.accent, theme.cornerRadiusDp);
         docCard.addView(makeSectionHeader("🩺 一键体检 · 6 项核心能力检查"));
+
+        LinearLayout permGuideBox = new LinearLayout(this);
+        permGuideBox.setOrientation(LinearLayout.VERTICAL);
+        permGuideBox.setPadding(0, dp(8), 0, dp(4));
+
+        LinearLayout permRow1 = new LinearLayout(this);
+        permRow1.setOrientation(LinearLayout.HORIZONTAL);
+        addPermHelperBtn(permRow1, "👉 去开启悬浮窗权限（侧边悬浮球）", v -> openOverlayPermissionSettings());
+        addPermHelperBtn(permRow1, "👉 去允许麦克风权限（语音对话）", v -> requestMicrophonePermission());
+        permGuideBox.addView(permRow1);
+
+        LinearLayout permRow2 = new LinearLayout(this);
+        permRow2.setOrientation(LinearLayout.HORIZONTAL);
+        permRow2.setPadding(0, dp(6), 0, 0);
+        addPermHelperBtn(permRow2, "👉 去开启通知读取（可选，读验证码/通知）",
+                v -> launchSettingsIntentWithFallback(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        addPermHelperBtn(permRow2, "👉 去打开开发者选项（进阶可选）",
+                v -> launchSettingsIntentWithFallback(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+        permGuideBox.addView(permRow2);
+        docCard.addView(permGuideBox);
 
         final LinearLayout reportBox = new LinearLayout(this);
         reportBox.setOrientation(LinearLayout.VERTICAL);
@@ -1783,6 +1804,53 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         CommandCoordinator.dispatchAsync(this, phrase, false);
     }
 
+    private void addPermHelperBtn(LinearLayout row, String label, View.OnClickListener listener) {
+        Button b = makeActionBtn(label, "#172536", "#38BDF8");
+        b.setTextSize(11.5f);
+        b.setPadding(dp(8), dp(6), dp(8), dp(6));
+        b.setMinimumHeight(dp(38));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) lp.setMarginStart(dp(6));
+        b.setLayoutParams(lp);
+        b.setOnClickListener(listener);
+        row.addView(b);
+    }
+
+    private void openOverlayPermissionSettings() {
+        Toast.makeText(this, "首次使用悬浮球请先打开系统的『显示在其他应用上层』开关，已为你打开设置页", Toast.LENGTH_LONG).show();
+        Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        launchSettingsIntentWithFallback(intent);
+    }
+
+    private void requestMicrophonePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "✅ 麦克风权限已开启，可以直接语音对话了", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean askedBefore = prefs().getBoolean("asked_record_audio_perm", false);
+        if (askedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            Toast.makeText(this, "麦克风权限已被系统拦截，请在应用权限页开启『麦克风』", Toast.LENGTH_LONG).show();
+            Intent appSettings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            launchSettingsIntentWithFallback(appSettings);
+            return;
+        }
+        prefs().edit().putBoolean("asked_record_audio_perm", true).apply();
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+    }
+
+    private void launchSettingsIntentWithFallback(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private void addFlexBtn(LinearLayout row, String label, String bgHex, String fgHex, View.OnClickListener listener) {
         Button b = makeActionBtn(label, bgHex, fgHex);
         b.setTextSize(11.5f);
@@ -1808,7 +1876,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
         card.setTag("welcome_card");
         TextView title = new TextView(this);
-        title.setText("ShellMind v3.0 · 你的免 Root 安卓随身 AI 助手");
+        title.setText("ShellMind v" + BuildConfig.VERSION_NAME + " · 你的免 Root 安卓随身 AI 助手");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(14f * theme.fontScale);
         title.setTypeface(null, Typeface.BOLD);
@@ -1843,6 +1911,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                         refreshModelSpinner();
                     });
                 } else if ("__TOGGLE_HUD__".equals(item[1])) {
+                    if (!Settings.canDrawOverlays(this)) {
+                        openOverlayPermissionSettings();
+                        return;
+                    }
                     OverlayHudManager.showCapsule(this);
                     Toast.makeText(this, "已开启侧边悬浮球（点一下即可说话或打字）", Toast.LENGTH_LONG).show();
                 } else {
@@ -1999,6 +2071,25 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             }).start();
         } else if (requestCode == REQ_PICK_IMAGE) {
             pendingSandboxUploadAfterPick = false;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_RECORD_AUDIO) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                Toast.makeText(this, "✅ 已允许麦克风权限，现在可以语音对话了", Toast.LENGTH_SHORT).show();
+                if ("doctor".equals(activeTab)) {
+                    renderActiveTabPanel();
+                }
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                Toast.makeText(this, "麦克风权限未开启，可再次点击按钮前往系统权限页开启", Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "未允许麦克风权限，语音对话暂不可用", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -2489,7 +2580,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         scroll.addView(box);
 
         TextView title = new TextView(this);
-        title.setText("⚙ ShellMind v3.0 模型与外观设置");
+        title.setText("⚙ ShellMind v" + BuildConfig.VERSION_NAME + " 模型与外观设置");
         title.setTextColor(Color.parseColor("#F3F4F6"));
         title.setTextSize(15.5f);
         title.setTypeface(null, Typeface.BOLD);

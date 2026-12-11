@@ -1,19 +1,19 @@
 # ShellMind · AI 接入与一次性授权剧本
 
-> **给人类用户看**：不管你用的是 **[🖥 桌面鲁班 (`dsh-luban`)](https://github.com/WeiQiLuo-DS/dsh-luban)**，还是电脑上任意支持 MCP / Skill 的 AI 助手，都可以用两句话让它帮你自动完成配置：
+> **给人类用户看**：不管你用的是 **[🖥 桌面鲁班 (`dsh-luban`)](https://github.com/WeiQiLuo-HIAS/dsh-luban)**，还是电脑上任意支持 MCP / Skill 的 AI 助手，都可以用两句话让它帮你自动完成配置：
 > - **已有手机安装包想直接连 AI 操控手机**：打开手机 ShellMind 的 **「🖥 桌面鲁班」** 标签页，点一下 **`📋 复制 AI 接入引导卡`** 发给你的电脑 AI 助手即可；
 > - **还没装到手机上，想让电脑 AI 帮你下载安装并授权**：把下面这句话发给你的电脑端 AI 助手：
 >
-> `请帮我把 https://github.com/WeiQiLuo-DS/ShellMind 这个安卓应用装到连着电脑的手机上，完成一次性永久权限授权并体检确认。`
+> `请帮我把 https://github.com/WeiQiLuo-HIAS/ShellMind 这个安卓应用装到连着电脑的手机上，完成一次性永久权限授权并体检确认。`
 
 ---
 
 ## 一、通用 MCP 接入流程（任意 MCP 兼容 AI 客户端适用）
 
-`ShellMind v3.1.0` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定 IDE 插件即可直接接入：
+`ShellMind v3.1.1` 内置了标准 **Streamable-HTTP MCP 服务端 (`/mcp`)** 与自描述动态能力文档，无需额外安装特定 IDE 插件即可直接接入，且每台手机自动分配空闲端口（无需固定端口配置）：
 
 ### 1. 获取手机端引导卡（推荐）
-1. 在手机打开 **ShellMind → 🖥 桌面鲁班**，确认伴侣网关已运行（默认 `:8953`，端口占用时会自动切换到系统可用空闲端口，界面顶部会实时显示 `MCP:` 与 `Skill:` 地址）。
+1. 在手机打开 **ShellMind → 🖥 桌面鲁班**，确认伴侣网关已运行（系统会自动绑定可用空闲端口，界面顶部会实时显示当前实际端口及 `MCP:` / `Skill:` 地址）。
 2. 点击 **`📋 复制 AI 接入引导卡`** 并粘贴发给你的电脑端 AI 助手。
 3. AI 助手会按引导卡自动执行以下步骤：
    - 若尚未配对：通过屏幕上的 **6 位配对码**调用 `POST <baseUrl>/companion/pair` 换取或校验访问 Token；
@@ -21,8 +21,8 @@
    - **先征得机主确认**，再把 **`<baseUrl>/mcp`** 挂载到该 AI 客户端自己的原生 MCP / Skill 配置中（不使用任何硬编码外部路径）。
 
 ### 2. 手动配置标准 Streamable-HTTP MCP 客户端
-如果你的 MCP 客户端支持直接填写远程 HTTP 端点，使用以下参数即可接入：
-- **Endpoint URL**：`http://<手机局域网IP或127.0.0.1>:<伴侣实际端口>/mcp`（若使用 USB 插线，可执行 `adb forward tcp:<端口> tcp:<端口>` 转发到本地）
+如果你的 MCP 客户端支持直接填写远程 HTTP 端点，使用引导卡或界面中显示的实时地址即可接入：
+- **Endpoint URL**：`http://<手机局域网IP或127.0.0.1>:<动态端口>/mcp`（若使用 USB 插线，可执行 `adb forward tcp:<动态端口> tcp:<动态端口>` 转发到本地）
 - **Transport**：Streamable-HTTP (`GET /mcp` 返回服务元数据，`POST /mcp` 处理 JSON-RPC 2.0 `initialize` / `tools/list` / `tools/call`)
 - **Authentication（三选一即可）**：
   - `Authorization: Bearer <token>`
@@ -43,7 +43,7 @@
 ## 二、给执行装机的 AI 助手的标准流程
 
 ### 1. 判断获取 APK 的方式（二选一）
-- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.1.0.apk`**（https://github.com/WeiQiLuo-DS/ShellMind/releases）。
+- **优先方案**：直接引导或下载项目 GitHub Releases 的最新签名正式包 **`ShellMind-v3.1.1.apk`**（<https://github.com/WeiQiLuo-HIAS/ShellMind/releases>）。
 - **本地源码编译（仅当本机已有 JDK 17 与 Android SDK）**：
   ```bash
   gradle testDebugUnitTest assembleDebug
@@ -55,7 +55,7 @@
 
 ```bash
 adb devices -l
-adb install -r ShellMind-v3.1.0.apk
+adb install -r ShellMind-v3.1.1.apk
 ```
 *(若首次安装与旧测试包签名不同提示 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先征得用户同意再处理，不可擅自删数据。)*
 
@@ -79,10 +79,9 @@ adb shell cmd notification allow_listener io.github.shellmind/io.github.shellmin
 ```
 
 ### 5. 可选：联动电脑端「🖥 桌面鲁班 (`dsh-luban`)」
-如果用户电脑安装了开源项目 **[dsh-luban (DSH 鲁班工作台)](https://github.com/WeiQiLuo-DS/dsh-luban)**：
-- **插线模式**：`adb reverse tcp:8952 tcp:8952`（手机默认填 `http://127.0.0.1:8952/api/workbench-v2` 即可直接互通）；
-- **同 Wi-Fi / 热点反向免防火墙自动发现与配对（推荐）**：手机伴侣服务（默认 `:8953`，冲突时自动分配空闲端口）会通过 `:8954` UDP 与 `_shellmind._tcp.` mDNS 广播真实地址；同时手机也通过 `_dsh-luban._tcp.` mDNS 与 `:8954` UDP 自动发现桌面端。在 `dsh-luban` 输入手机屏幕上的 **6 位随机配对码**即可 via `POST /companion/pair` 完成 `lubanUrls` 多候选地址与 Token 互信交换，**完全绕过电脑入站防火墙**。
-- **同 Wi-Fi / 热点直连模式**：手机「🖥 桌面鲁班」标签页也可一键扫描桌面端并实现手机 **0 本地 API Key** 下的四级算力路由、**`⚡ 发急单`** / **`📝 记草稿`** / **`🖼 截屏送沙盘`** 与 `@coordinator` 角色直聊。
+如果用户电脑安装了开源项目 **[dsh-luban (DSH 鲁班工作台)](https://github.com/WeiQiLuo-HIAS/dsh-luban)**：
+- **同 Wi-Fi / 热点反向免防火墙自动发现与配对（推荐）**：手机伴侣服务会自动分配空闲动态端口，并通过 UDP 发现广播与 `_shellmind._tcp.` mDNS 广播真实地址；同时手机也通过 `_dsh-luban._tcp.` mDNS 与 UDP 广播自动发现桌面端真实动态端口。在 `dsh-luban` 输入手机屏幕上的 **6 位随机配对码**，或点击手机上的 **`📡 自动搜寻同 Wi-Fi / 手机热点电脑`**，即可 via `POST /companion/pair` 完成 `lubanUrls` 多候选地址与 Token 互信交换，**完全绕过电脑入站防火墙、零固定端口依赖**。
+- **插线兜底模式**：若设备间无法走局域网，可按桌面端实际监听端口执行 `adb reverse tcp:<桌面动态端口> tcp:<桌面动态端口>`，并在配对框填入 `http://127.0.0.1:<桌面动态端口>/api/workbench-v2`。
 - **ADB 静默无界面唤醒伴侣（不亮屏、不弹出界面）**：已授 `DUMP` 权限且经由 ADB (`uid=2000`) 可发送受 `android.permission.DUMP` 保护的广播静默拉起伴侣网关与远控 Worker：
   ```bash
   adb shell am broadcast -n io.github.shellmind/.LubanBridgeReceiver --es cmd ensure_companion
@@ -95,4 +94,4 @@ adb shell "dumpsys package io.github.shellmind | grep -E 'WRITE_SECURE_SETTINGS|
 adb shell "appops get io.github.shellmind SYSTEM_ALERT_WINDOW"
 ```
 
-确认上述权限均为 `granted=true` / `allow` 后，通知用户拔掉数据线，打开手机上的 **ShellMind -> 🩺 体检与开关** 点一次「重新体检」即可收工。
+确认上述权限均为 `granted=true` / `allow` 后，通知用户拔掉数据线，打开手机上的 **ShellMind -> 🩺 体检与开关** 点一次「🩺 重新体检」即可收工。

@@ -48,14 +48,17 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 桌面端鲁班工作台 (dsh-luban :8952/api/workbench-v2) 双向无线联动客户端 (Joint Contract v2)：
- * 1. 支持同 Wi-Fi / 手机开热点免数据线自动发现（ARP 邻居表秒级探测 + 子网并发扫活 + candidateUrls）；
+ * 桌面端鲁班工作台 (dsh-luban /api/workbench-v2) 双向无线联动客户端 (Joint Contract v2)：
+ * 1. 支持同 Wi-Fi / 手机开热点免数据线自动发现（UDP 广播 + mDNS + ARP 邻居表 + 动态端口回退探测 + candidateUrls）；
  * 2. 支持手机端 0 付费 API 委托桌面端「四级算力调度（L1 网页 / L2 氢快反 / L3 主脑）」及「🧠 升维去草稿」；
  * 3. 支持后台长轮询拉取桌面氢外勤工单，调用 BgVirtualDisplayManager 在隐身副屏跑原生 App 并回传结果。
  */
 public class LubanRemoteClient {
 
     private static final int DEFAULT_PORT = 8952;
+    static final int[] FALLBACK_LUBAN_PORTS = {
+            8952, 8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962
+    };
     private static final int HUB_UDP_DISCOVERY_PORT = 8954;
     private static final String HUB_NSD_SERVICE_TYPE = "_dsh-luban._tcp.";
     private static final int POLL_OK_HANDLED = 1;
@@ -332,14 +335,16 @@ public class LubanRemoteClient {
         Set<String> merged = new LinkedHashSet<>();
         for (String u : newUrls) {
             if (u != null && !u.trim().isEmpty()) {
-                merged.add(normalizeLubanBaseUrl(u));
+                String norm = normalizeLubanBaseUrl(u);
+                if (!norm.isEmpty()) merged.add(norm);
             }
         }
         String existing = ConfigManager.getLubanCandidates(ctx);
         if (!existing.isEmpty()) {
             for (String u : existing.split(",")) {
                 if (u != null && !u.trim().isEmpty()) {
-                    merged.add(normalizeLubanBaseUrl(u));
+                    String norm = normalizeLubanBaseUrl(u);
+                    if (!norm.isEmpty()) merged.add(norm);
                 }
             }
         }
@@ -351,6 +356,36 @@ public class LubanRemoteClient {
             }
             ConfigManager.saveLubanCandidates(ctx, csv.toString());
         }
+    }
+
+    static List<Integer> collectFallbackProbePorts(String savedUrl, String savedCandidatesCsv) {
+        Set<Integer> ports = new LinkedHashSet<>();
+        List<String> rawUrls = new ArrayList<>();
+        if (savedUrl != null && !savedUrl.trim().isEmpty()) {
+            rawUrls.add(savedUrl.trim());
+        }
+        if (savedCandidatesCsv != null && !savedCandidatesCsv.trim().isEmpty()) {
+            for (String u : savedCandidatesCsv.split(",")) {
+                if (u != null && !u.trim().isEmpty()) {
+                    rawUrls.add(u.trim());
+                }
+            }
+        }
+        for (String raw : rawUrls) {
+            try {
+                String norm = normalizeLubanBaseUrl(raw);
+                if (!norm.isEmpty()) {
+                    int p = new URL(norm).getPort();
+                    if (p > 0 && p <= 65535) {
+                        ports.add(p);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (int p : FALLBACK_LUBAN_PORTS) {
+            ports.add(p);
+        }
+        return new ArrayList<>(ports);
     }
 
     private static void bindDatagramSocketToPhysicalLan(Context ctx, DatagramSocket ds) {
@@ -488,7 +523,7 @@ public class LubanRemoteClient {
     public static String discoverDesktopLubanUrl(Context ctx) {
         if (ctx == null) return "未找到有效上下文";
         captureAppContext(ctx);
-        Set<String> candidateBases = new LinkedHashSet<>();
+        Set<String> fastCandidates = new LinkedHashSet<>();
         Set<String> explicitSavedBases = new LinkedHashSet<>();
 
         // 0. 优先动态探测：Wi-Fi 物理网卡 UDP 广播 + mDNS (_dsh-luban._tcp.) 自动发现动态端口
@@ -500,15 +535,16 @@ public class LubanRemoteClient {
             for (String u : dynamicDiscovered) {
                 String clean = trimSlash(u);
                 if (!clean.isEmpty()) {
-                    candidateBases.add(clean);
+                    fastCandidates.add(clean);
                     explicitSavedBases.add(clean);
                 }
             }
         }
 
-        String saved = trimSlash(ConfigManager.getLubanUrl(ctx));
+        String rawSaved = ConfigManager.getLubanUrl(ctx);
+        String saved = trimSlash(rawSaved);
         if (!saved.isEmpty()) {
-            candidateBases.add(saved);
+            fastCandidates.add(saved);
             explicitSavedBases.add(saved);
         }
 
@@ -517,13 +553,20 @@ public class LubanRemoteClient {
             for (String u : savedCandidates.split(",")) {
                 String clean = trimSlash(u.trim());
                 if (!clean.isEmpty()) {
-                    candidateBases.add(clean);
+                    fastCandidates.add(clean);
                     explicitSavedBases.add(clean);
                 }
             }
         }
 
-        // 1. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（优先 via uid=2000 突破非 root 应用对 ip neigh 的权限限制）
+        List<Integer> fallbackPorts = collectFallbackProbePorts(rawSaved, savedCandidates);
+
+        // 1. USB adb reverse 回环地址全端口组快速探测（覆盖动态滚动端口 8952 + 8955..8962 + 已学端口）
+        for (int port : fallbackPorts) {
+            fastCandidates.add("http://127.0.0.1:" + port + "/api/workbench-v2");
+        }
+
+        // 2. 手机热点/Wi-Fi 邻居 ARP 秒级扫描（优先 via uid=2000 突破非 root 应用对 ip neigh 的权限限制）
         String arpProc = readFileTextQuietly("/proc/net/arp");
         PrivilegeExecutor.Mode m = PrivilegeExecutor.detectBestMode();
         String ipNeighOut = (m == PrivilegeExecutor.Mode.SHIZUKU || m == PrivilegeExecutor.Mode.ROOT)
@@ -531,19 +574,28 @@ public class LubanRemoteClient {
                 : ShellUserService.runLocalProcess(new String[]{"/system/bin/sh", "-c", "ip neigh 2>/dev/null"}, 2);
         List<String> neighborIps = parseNeighborIpsFromArpAndIpNeigh(arpProc, ipNeighOut);
         for (String ip : neighborIps) {
-            candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
+            for (int port : fallbackPorts) {
+                fastCandidates.add("http://" + ip + ":" + port + "/api/workbench-v2");
+            }
         }
 
-        // 2. USB adb reverse 默认回环地址 + 当前局域网/热点全网段分层探测
-        candidateBases.add("http://127.0.0.1:" + DEFAULT_PORT + "/api/workbench-v2");
-        List<String> subnetIps = enumerateLocalSubnetCandidates(260);
-        for (String ip : subnetIps) {
-            candidateBases.add("http://" + ip + ":" + DEFAULT_PORT + "/api/workbench-v2");
+        String winner = probeFirstReachableBase(new ArrayList<>(fastCandidates), explicitSavedBases, 1800L);
+
+        // 3. 若直连/ARP 均未命中，再对当前局域网/热点子网做分层探测
+        if (winner == null || winner.isEmpty()) {
+            Set<String> subnetCandidates = new LinkedHashSet<>();
+            List<String> subnetIps = enumerateLocalSubnetCandidates(260);
+            for (int port : fallbackPorts) {
+                for (String ip : subnetIps) {
+                    subnetCandidates.add("http://" + ip + ":" + port + "/api/workbench-v2");
+                }
+            }
+            winner = probeFirstReachableBase(new ArrayList<>(subnetCandidates), explicitSavedBases, 2500L);
         }
 
-        String winner = probeFirstReachableBase(new ArrayList<>(candidateBases), explicitSavedBases);
         if (winner != null && !winner.isEmpty()) {
             ConfigManager.saveLubanPairing(ctx, winner, null, null);
+            mergeAndSaveCandidateUrls(ctx, Collections.singletonList(winner));
             startOrEnsureMobileWorkerLoop(ctx);
             return "✅ 已自动发现桌面鲁班并切换至: " + winner;
         }
@@ -551,10 +603,10 @@ public class LubanRemoteClient {
     }
 
     private static String probeFirstReachableBase(List<String> bases) {
-        return probeFirstReachableBase(bases, Collections.emptySet());
+        return probeFirstReachableBase(bases, Collections.emptySet(), 3500L);
     }
 
-    private static String probeFirstReachableBase(List<String> bases, Set<String> explicitSavedBases) {
+    private static String probeFirstReachableBase(List<String> bases, Set<String> explicitSavedBases, long budgetMs) {
         if (bases == null || bases.isEmpty()) return null;
         int poolSize = Math.max(1, Math.min(36, bases.size()));
         ExecutorService pool = Executors.newFixedThreadPool(poolSize);
@@ -564,7 +616,7 @@ public class LubanRemoteClient {
                 final boolean allowAny = explicitSavedBases != null && explicitSavedBases.contains(base);
                 ecs.submit(() -> checkLubanPingOrState(base, allowAny) ? base : null);
             }
-            long deadline = System.currentTimeMillis() + 3500L;
+            long deadline = System.currentTimeMillis() + Math.max(500L, budgetMs);
             int remaining = bases.size();
             while (remaining > 0) {
                 long remain = deadline - System.currentTimeMillis();
@@ -616,8 +668,8 @@ public class LubanRemoteClient {
             }
             conn = openLanAwareConnection(u);
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(320);
-            conn.setReadTimeout(450);
+            conn.setConnectTimeout(280);
+            conn.setReadTimeout(380);
             int code = conn.getResponseCode();
             if (code == 200) {
                 String body = readStream(conn.getInputStream());
@@ -680,11 +732,19 @@ public class LubanRemoteClient {
 
     public static ProbeStatus probeAndFetchState(Context ctx, boolean resetSeq) {
         captureAppContext(ctx);
+        if (ctx == null) {
+            return new ProbeStatus(false, false, 0,
+                    "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）", null);
+        }
         if (!ConfigManager.isPartEnabled(ctx, "luban-remote")) {
             return new ProbeStatus(false, false, 0, "桌面鲁班远控开关已关闭", null);
         }
         if (resetSeq) lastSeq = 0;
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        if (base.isEmpty()) {
+            return new ProbeStatus(false, false, 0,
+                    "尚未配对桌面端（可在「桌面鲁班」自动搜寻动态端口或导入配对）", null);
+        }
         String token = ConfigManager.getLubanToken(ctx);
         String ws = ConfigManager.getLubanWorkspace(ctx);
 
@@ -779,6 +839,23 @@ public class LubanRemoteClient {
             return new DelegateResult(false, "空远控命令", tier);
         }
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        if (base.isEmpty()) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+            }
+        }
+        if (base.isEmpty()) {
+            if (MobileCompanionServer.isRunning()) {
+                JSONObject payload = buildContractV2CommandPayload(
+                        command, contextMode, tier, escalateToMainBrain, stripL1DraftAdvice, idempotencyKey);
+                DelegateResult rev = tryReverseRelay(payload, command, tier, escalateToMainBrain);
+                if (rev != null) {
+                    return rev;
+                }
+            }
+            return new DelegateResult(false, "❌ 尚未配对桌面端（请先自动搜寻或导入桌面鲁班配对信息）", tier);
+        }
         String token = ConfigManager.getLubanToken(ctx);
         String ws = ConfigManager.getLubanWorkspace(ctx);
 
@@ -969,6 +1046,9 @@ public class LubanRemoteClient {
 
     private static int pollAndExecuteOnce(Context app) throws Exception {
         String base = trimSlash(ConfigManager.getLubanUrl(app));
+        if (base.isEmpty()) {
+            return POLL_HTTP_ERR;
+        }
         String token = ConfigManager.getLubanToken(app);
         String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
                 ? android.os.Build.MODEL.trim() : "Android-Phone";
@@ -1112,6 +1192,15 @@ public class LubanRemoteClient {
         } catch (Throwable ignored) {}
 
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        if (base.isEmpty()) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+            }
+        }
+        if (base.isEmpty()) {
+            return buildDialogueErrorJson("not_paired_with_desktop");
+        }
         String token = ConfigManager.getLubanToken(ctx);
         try {
             return postJsonWithHeaders(base + "/remote/mobile/artifact", token, body, 2500, 12000);
@@ -1236,6 +1325,22 @@ public class LubanRemoteClient {
             JSONObject relayPayload
     ) {
         String base = trimSlash(ConfigManager.getLubanUrl(ctx));
+        if (base.isEmpty()) {
+            String disc = discoverDesktopLubanUrl(ctx);
+            if (disc.startsWith("✅")) {
+                base = trimSlash(ConfigManager.getLubanUrl(ctx));
+            }
+        }
+        if (base.isEmpty()) {
+            if (MobileCompanionServer.isRunning() && relayPayload != null) {
+                JSONObject revResp = MobileCompanionServer.enqueueReverseCommandAndAwait(relayPayload, 10000L);
+                JSONObject normalized = normalizeReverseDialogueResponse(revResp);
+                if (normalized != null) {
+                    return normalized;
+                }
+            }
+            return buildDialogueErrorJson("not_paired_with_desktop");
+        }
         String token = ConfigManager.getLubanToken(ctx);
         try {
             return requestDialogueOnce(base + relPath, method, token, postBody);
@@ -1379,9 +1484,9 @@ public class LubanRemoteClient {
     }
 
     static String normalizeLubanBaseUrl(String url) {
-        if (url == null) return "http://127.0.0.1:8952/api/workbench-v2";
+        if (url == null) return "";
         String trimmed = url.trim();
-        if (trimmed.isEmpty()) return "http://127.0.0.1:8952/api/workbench-v2";
+        if (trimmed.isEmpty()) return "";
         if (!trimmed.contains("://")) {
             trimmed = "http://" + trimmed;
         }
@@ -1398,11 +1503,11 @@ public class LubanRemoteClient {
             URL u = new URL(trimmed);
             String proto = u.getProtocol().toLowerCase(java.util.Locale.ROOT);
             if (!"http".equals(proto) && !"https".equals(proto)) {
-                return "http://127.0.0.1:8952/api/workbench-v2";
+                return "";
             }
             String host = u.getHost();
             if (host == null || host.isEmpty()) {
-                return "http://127.0.0.1:8952/api/workbench-v2";
+                return "";
             }
             int port = u.getPort();
             String path = u.getPath();
@@ -1417,7 +1522,7 @@ public class LubanRemoteClient {
             sb.append(path);
             return sb.toString();
         } catch (Throwable ignored) {
-            return trimmed.isEmpty() ? "http://127.0.0.1:8952/api/workbench-v2" : trimmed;
+            return "";
         }
     }
 

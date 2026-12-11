@@ -1,6 +1,21 @@
 # 更新日志 (CHANGELOG)
 
-本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.1.0` 的完整演进历程。
+本文件记录 **ShellMind（随身鲁班）** 从 `v2.5.0` 到 `v3.1.1` 的完整演进历程。
+
+---
+
+## [v3.1.1] - 2026-12-10
+
+### 优化与修复
+- **消除固定端口硬编码假定与动态配对体验升级**：
+  - `ConfigManager.getLubanUrl` 首次安装默认留空，不再预设假固定地址；新增 `describeLubanUrlLabel` 与 `formatCompanionServiceBanner` 实时展示当前自动分配的伴侣端口与桌面端动态地址状态。
+  - `LubanRemoteClient` 与 `ShellMindDoctor` 优化未配对状态下的检测提示与空配置自适应发现 (`buildLubanBridgeSeam` / `formatLubanSeamTitle`)，新增 `ShellMindV31Test` 对应回归单测；`SelfDiagnostics` 动态读取 `BuildConfig.VERSION_NAME`。
+- **零门槛小白体检与授权直达按钮**：
+  - `MainActivity`「🩺 体检与开关」页新增 4 颗权限直达按钮（`👉 去开启悬浮窗权限（侧边悬浮球）`、`👉 去允许麦克风权限（语音对话）`、`👉 去开启通知读取`、`👉 去打开开发者选项`），并在 `ShellMindDoctor` 中把硬编码命令行提示改为清晰的大白话操作提示。
+- **GitHub Pages 在线交互演示上线 & 全文零硬编码重构**：
+  - 新增 `.github/workflows/pages.yml` 自动部署交互演示页至 GitHub Pages（`https://weiqiluo-hias.github.io/ShellMind/`）。
+  - 升级 `docs/demo/index.html` 至 `v3.1.1`：彻底移除所有硬编码端口，开屏随机生成手机/桌面动态端口，并新增 **「🎲 模拟换台电脑/手机（随机动态端口）」** 演示按钮。
+  - 彻底重写面向纯小白的 `docs/BEGINNER_GUIDE_ZH.md`、`README.md`、`README_EN.md`、`AI_SETUP.md` 与 `DESIGN_BLUEPRINT.md`，消除首屏开发黑话与固定端口假定。
 
 ---
 
@@ -52,7 +67,7 @@
   - 补全 `normalizeActionStep` 动作参数规范化（兼容 `tap`/`click`/`click_xy` 与 `x`/`cx`、`y`/`cy`）、专属 `displayId` 无障碍手势与剪贴板粘贴兜底。
   - 在「🗂 功能清单 → 🧩 应用配方」上线可视化应用配方增删改查 UI。
 - **零防火墙无线伴侣网关 (`MobileCompanionServer :8953` & `:8954`) & 脱机自唤醒 (`SelfAdbReviver`)**：
-  - 支持手机端主动监听 `:8953` HTTP + `:8954` UDP + `_shellmind._tcp.` mDNS 广播与 **6 位随机配对码**，方便电脑端 `[dsh-luban](https://github.com/WeiQiLuo-DS/dsh-luban)` 主动反连并绕过入站防火墙。
+  - 支持手机端主动监听 `:8953` HTTP + `:8954` UDP + `_shellmind._tcp.` mDNS 广播与 **6 位随机配对码**，方便电脑端 `[dsh-luban](https://github.com/WeiQiLuo-HIAS/dsh-luban)` 主动反连并绕过入站防火墙。
   - `SelfAdbReviver` 支持 RSA-2048 + TLS 1.3 本地无线 ADB 握手按需自唤醒 `uid=2000` 权限共享服务。
 - **桌面鲁班 (`dsh-luban`) 四级算力联动、`🧠 升维交主脑` 与 `/dialogue` 角色直聊**：
   - 支持手机零本地 API Key 切换算力路由（`auto` / `prefer_luban` / `local_only`）与四级档位（`自动分级` / `L1 免费草稿` / `L2 外勤快查` / `L3 主脑精思`）。

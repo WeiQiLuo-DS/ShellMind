@@ -288,7 +288,7 @@ public class AiRouterClient {
             boolean sensitiveConfinement
     ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是手机版鲁班工作台 (ShellMind v3.0) 的混合型 AI 大管家。\n")
+        sb.append("你是手机版鲁班工作台 (ShellMind v").append(BuildConfig.VERSION_NAME).append(") 的混合型 AI 大管家。\n")
                 .append("## 混合型大管家核心准则（隐身优先 · 扁平直调 · 诚实可靠）\n")
                 .append("0. **自身状态与自省**：本应用自带免电脑长期授权 (`SEED✓`)，无需原版 Shizuku；排查自身运行故障时先调 `inspect_self_diagnostics`。\n")
                 .append("1. **隐身后台优先，严禁抢屏幕**：查价格/查房态/比价/读取小红书等分享短链或第三方 App 内容，必须优先用 `read_share_link` 和 `bg_app_session(op=\"search\"|\"open\")` 在后台隐身副屏静默完成，严禁前台 `am start` 抢屏幕；只有机主明确要求“帮我打开某个 App/跳到某页面给我看”时才走前台直达！\n")
@@ -635,7 +635,7 @@ public class AiRouterClient {
     static JSONObject buildLubanRemoteToolDeclaration() throws Exception {
         return new JSONObject()
                 .put("name", "luban_remote")
-                .put("description", "联动桌面端鲁班工作台 (dsh-luban :8952)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
+                .put("description", "联动桌面端鲁班工作台 (dsh-luban)：查状态、发指令、拍板、跨角色对话及原型沙盘图文上传")
                 .put("parameters", new JSONObject().put("type", "OBJECT")
                         .put("properties", new JSONObject()
                                 .put("action", prop("STRING", "state | command | decide | dialogue_send | dialogue_list | artifact_upload"))

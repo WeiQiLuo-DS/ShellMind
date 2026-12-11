@@ -31,7 +31,7 @@ public class ConfigManager {
             {"parallel-runner", "分步协同与剪贴板安全写入", "按步骤控制界面操作与安全填写文字"},
             {"notif-responder", "通知读取与锁屏快捷回复", "自动记下取件码并支持在通知里直接回复消息"},
             {"dual-memory", "临时备忘与长期偏好记忆", "自动清理临时待办，分开记录个人长期偏好"},
-            {"luban-remote", "桌面鲁班远程联动", "连接电脑端 DSH 鲁班工作台 (dsh-luban :8952)，支持免手机 API 协同与远程拍板"},
+            {"luban-remote", "桌面鲁班远程联动", "连接电脑端 DSH 鲁班工作台，支持免手机 API 协同与远程拍板（自动发现动态端口）"},
             {"dropin-skills", "动态配置与脱敏导入导出", "支持随时修改设置/外观，并在导入导出时自动剥离密钥"}
     };
 
@@ -49,6 +49,7 @@ public class ConfigManager {
     }
 
     public static boolean isPartEnabled(Context ctx, String partId) {
+        if (ctx == null) return true;
         return prefs(ctx).getBoolean("part_" + partId, true);
     }
 
@@ -196,18 +197,22 @@ public class ConfigManager {
     }
 
     public static String getLubanUrl(Context ctx) {
-        return prefs(ctx).getString("luban_url", "http://127.0.0.1:8952/api/workbench-v2").trim();
+        if (ctx == null) return "";
+        return prefs(ctx).getString("luban_url", "").trim();
     }
 
     public static String getLubanToken(Context ctx) {
+        if (ctx == null) return "";
         return prefs(ctx).getString("luban_token", "").trim();
     }
 
     public static String getLubanWorkspace(Context ctx) {
+        if (ctx == null) return "";
         return prefs(ctx).getString("luban_workspace", "").trim();
     }
 
     public static void saveLubanPairing(Context ctx, String url, String token, String workspace) {
+        if (ctx == null) return;
         SharedPreferences.Editor ed = prefs(ctx).edit();
         if (url != null && !url.trim().isEmpty()) ed.putString("luban_url", url.trim());
         if (token != null) ed.putString("luban_token", token.trim());
@@ -216,7 +221,28 @@ public class ConfigManager {
     }
 
     public static String getLubanCandidates(Context ctx) {
+        if (ctx == null) return "";
         return prefs(ctx).getString("luban_candidates", "").trim();
+    }
+
+    static String describeLubanUrlLabel(String rawUrl, boolean hasDiscoveryHints) {
+        String clean = rawUrl != null ? rawUrl.trim() : "";
+        if (clean.isEmpty()) {
+            return hasDiscoveryHints ? "桌面端（自动协商动态端口）" : "尚未配对桌面端";
+        }
+        try {
+            java.net.URI u = java.net.URI.create(clean);
+            if (u.getHost() != null && !u.getHost().isEmpty()) {
+                return u.getHost() + (u.getPort() > 0 ? (":" + u.getPort()) : "");
+            }
+        } catch (Throwable ignored) {}
+        return clean;
+    }
+
+    static String formatCompanionServiceBanner(int activePort) {
+        return activePort > 0
+                ? ("📡 手机伴侣服务（当前端口 " + activePort + " · 自动分配）")
+                : "📡 手机伴侣服务（启动中）";
     }
 
     public static void saveLubanCandidates(Context ctx, String csvUrls) {

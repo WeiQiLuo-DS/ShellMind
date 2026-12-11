@@ -155,8 +155,8 @@ jobs:
           - **怎么装**：在下方 Assets 直接点击 `.apk` 文件下载并安装到 Android 8.0+ 手机（不用登录 GitHub，也不用解压）。
           - **升级不丢配置**：由固定正式签名证书在 GitHub Actions 自动编译并验签生成，后续新版本直接点开覆盖安装，API Key、备忘记忆和电脑授权全部保留（**千万别先卸载或清数据**）。
           - **新手帮助**：
-            - [纯小白安装与避坑指南](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
-            - [AI 自动装机与一次性授权剧本](https://github.com/WeiQiLuo-DS/ShellMind/blob/main/AI_SETUP.md)
+            - [纯小白安装与避坑指南](https://github.com/WeiQiLuo-HIAS/ShellMind/blob/main/docs/BEGINNER_GUIDE_ZH.md)
+            - [AI 自动装机与一次性授权剧本](https://github.com/WeiQiLuo-HIAS/ShellMind/blob/main/AI_SETUP.md)
 
           ### 校验信息
           ```text

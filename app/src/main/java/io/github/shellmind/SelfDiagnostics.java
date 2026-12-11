@@ -43,7 +43,7 @@ public class SelfDiagnostics {
         JSONObject self = new JSONObject();
         try {
             self.put("appId", ctx.getPackageName());
-            String dynamicVer = "3.0.0";
+            String dynamicVer = BuildConfig.VERSION_NAME;
             try {
                 dynamicVer = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
             } catch (Throwable ignored) {}
@@ -84,7 +84,7 @@ public class SelfDiagnostics {
                     .put("PrivilegeSeedManager + PrivilegeExecutor: 进程内ContentResolver直写Settings(Global/Secure/System) + 35ms零驻留临时无障碍读屏 + DUMP直读")
                     .put("FastNluEngine + StateSnapshotManager: <1ms AC多模自动机本地秒执行 + 5ms状态快照栈一键撤回")
                     .put("ShizukuCompatHub + StealthShizukuServer: 免原版Shizuku给Key Mapper/AppOps等白名单应用按需投递IShizukuService Binder")
-                    .put("DualMemoryVault + LubanRemoteClient: 临时跑腿待办 + SQLite FTS4全文记忆库 + 桌面端dsh-luban(:8952)双向远控");
+                    .put("DualMemoryVault + LubanRemoteClient: 临时跑腿待办 + SQLite FTS4全文记忆库 + 桌面端dsh-luban动态端口双向远控");
             self.put("internalSubsystems", modules);
         } catch (Throwable ignored) {}
         return self;

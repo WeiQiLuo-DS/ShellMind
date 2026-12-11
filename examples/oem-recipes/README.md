@@ -4,7 +4,7 @@
 
 > [!TIP]
 > **纯小白不用自己改 JSON！**  
-> 如果你只是刚装好 ShellMind（首次使用可先看 [纯小白避坑指南](../../docs/BEGINNER_GUIDE_ZH.md)），完全不需要看懂下面的文件结构：只要先在手机端配好任一大模型（或连上电脑端 [DSH 鲁班工作台](https://github.com/WeiQiLuo-DS/dsh-luban)），直接把你查到的机型开关或需求发给「💬 AI 助手」，让它先帮你测试一次并自动记住就行。
+> 如果你只是刚装好 ShellMind（首次使用可先看 [纯小白避坑指南](../../docs/BEGINNER_GUIDE_ZH.md)），完全不需要看懂下面的文件结构：只要先在手机端配好任一大模型（或连上电脑端 [DSH 鲁班工作台](https://github.com/WeiQiLuo-HIAS/dsh-luban)），直接把你查到的机型开关或需求发给「💬 AI 助手」，让它先帮你测试一次并自动记住就行。
 
 ---
 

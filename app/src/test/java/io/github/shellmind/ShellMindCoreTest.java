@@ -302,7 +302,7 @@ public class ShellMindCoreTest {
 
     @Test
     public void lubanVirtualLanHostsAndTier() {
-        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("192.168.70.22"));
+        assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("192.168.50.22"));
         assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("26.26.26.1"));
         assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("100.88.1.5"));
         assertTrue(LubanRemoteClient.isLocalOrVirtualLanHost("my-pc.local"));
@@ -613,7 +613,7 @@ public class ShellMindCoreTest {
         assertTrue(LubanRemoteClient.ipv4InCidr("192.168.50.10", "192.168.50.20", 24));
         assertFalse(LubanRemoteClient.ipv4InCidr("10.197.17.111", "192.168.50.20", 24));
         assertFalse(LubanRemoteClient.ipv4InCidr("100.88.1.5", "192.168.50.20", 24));
-        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.70.22", "192.168.70.242", 24));
+        assertTrue(LubanRemoteClient.ipv4InCidr("192.168.50.22", "192.168.50.242", 24));
     }
 
     @Test

@@ -7,7 +7,7 @@ import android.content.Intent;
 /**
  * 静默无界面伴侣唤醒接收器 (LubanBridgeReceiver)：
  * - 严格受 android.permission.DUMP 保护（仅限 system(1000) / shell(2000) / ADB 调用，第三方 App 无法触发）；
- * - 纯后台拉起 :8953 伴侣网关与远控长轮询，不唤醒任何 Activity、不亮屏、不震动、不发声；
+ * - 纯后台拉起动态端口伴侣网关与远控长轮询，不唤醒任何 Activity、不亮屏、不震动、不发声；
  * - extra "cmd" 仅允许空值、"ensure_companion" 或 "probe_state"，严禁任何任意命令执行。
  */
 public class LubanBridgeReceiver extends BroadcastReceiver {

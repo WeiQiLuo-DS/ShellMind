@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShellMind（随身鲁班）v3.1.0 · 离线可交互架构演示</title>
+  <title>ShellMind（随身鲁班）v3.1.1 · 在线交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -629,15 +629,16 @@
     <div class="brand">
       <div class="brand-badge">🛠</div>
       <div>
-        <h1>ShellMind（随身鲁班） <span>v3.1.0</span></h1>
+        <h1>ShellMind（随身鲁班） <span>v3.1.1</span></h1>
         <p id="subtitleText">免 Root 安卓原生 AI 管家 · 通用自描述 MCP 伴侣 &amp; 桌面鲁班工作台 (`dsh-luban`) 无线端 · 100% 离线单文件演示</p>
       </div>
     </div>
     <div class="top-actions">
       <button class="pill-btn active" id="btnLangZh" onclick="setLang('zh')">中文界面</button>
       <button class="pill-btn" id="btnLangEn" onclick="setLang('en')">English Labels</button>
-      <a class="pill-link" href="https://github.com/WeiQiLuo-DS/dsh-luban" target="_blank" rel="noopener">🖥 桌面鲁班 (`dsh-luban`) ↗</a>
-      <a class="pill-link" href="https://github.com/WeiQiLuo-DS/ShellMind" target="_blank" rel="noopener">📱 ShellMind 仓库 ↗</a>
+      <button class="pill-btn" id="btnRerollPorts" onclick="rerollDynamicPorts()" title="模拟换台电脑/手机时重新分配随机动态端口">🎲 模拟换台电脑/手机（随机动态端口）</button>
+      <a class="pill-link" href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener">🖥 桌面鲁班 (`dsh-luban`) ↗</a>
+      <a class="pill-link" href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener">📱 ShellMind 仓库 ↗</a>
     </div>
   </header>
 
@@ -651,8 +652,8 @@
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.1.0 设计哲学：零硬编码自描述 + 通用 MCP + 真红线</strong>
-        <span id="lblPhilosophyBody">100% 零商业包名硬编码：通过本机 PackageManager + AppRecipeVault + bg_catalog 动态解析任意应用。支持标准 Streamable-HTTP MCP (`/mcp`)、`/companion/manifest`、`/companion/skill.md`、`📋 复制 AI 接入引导卡`、动态空闲端口回退、mDNS/UDP `:8954` 发现与 `bg_snapshot` 默认 JPEG 截图；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结。</span>
+        <strong id="lblPhilosophyTitle">v3.1.1 设计哲学：零硬编码动态端口 + 通用 MCP + 真红线</strong>
+        <span id="lblPhilosophyBody">100% 零商业包名与零固定端口硬编码：通过本机 PackageManager + AppRecipeVault + bg_catalog 动态解析任意应用。支持标准 Streamable-HTTP MCP (`/mcp`)、`/companion/manifest`、`/companion/skill.md`、`📋 复制 AI 接入引导卡`、每台设备独立随机动态端口协商、mDNS / UDP 自动发现与 `bg_snapshot` 默认 JPEG 截图；仅在点击「立即支付/确认付款」或弹出密码键盘时物理冻结。</span>
       </div>
     </section>
 
@@ -664,7 +665,7 @@
         <div class="status-badges">
           <span class="badge-chip ok" id="badgeSeed">已授权✓</span>
           <span class="badge-chip ok" id="badgeBg">PUBLIC副屏</span>
-          <span class="badge-chip warn" id="badgeCompanion">:8953在线</span>
+          <span class="badge-chip warn" id="badgeCompanion">动态端口在线</span>
         </div>
       </div>
 
@@ -726,13 +727,13 @@
         <button class="mini-btn" onclick="replayCurrentScenario()">↻ 重放当前场景</button>
       </div>
       <div class="pipeline-log" id="pipelineLog"></div>
-      <div class="arch-strip">
-        <strong>核心模块映射 (`v3.1.0`)：</strong><br />
-        • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / 动态空闲端口回退 / `:8954` UDP + `_shellmind._tcp.` mDNS)<br />
+      <div class="arch-strip" id="archStrip">
+        <strong>核心模块映射 (`v3.1.1`)：</strong><br />
+        • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / 动态空闲端口分配 / UDP + `_shellmind._tcp.` mDNS 自动发现)<br />
         • <code>BgVirtualDisplayManager</code> (零商业包名硬编码 / `PackageManager` + `bg_catalog` / `bg_snapshot` 默认 JPEG / 付款红线) &amp; <code>AppRecipeVault</code><br />
         • <code>HarnessSessionStore</code> (`index.json` + `timeline.jsonl` + `/compact` + `/export`) &amp; <code>ShareLinkResolver</code><br />
         • <code>SelfAdbReviver</code> (RSA + TLS 1.3) &amp; <code>ShellUserService</code> (`PUBLIC` VirtualDisplay)<br />
-        • <code>LubanRemoteClient</code> (`dsh-luban` `_dsh-luban._tcp.` mDNS / `lubanUrls` 多路径配对 / 四级路由 / `/remote/mobile/artifact`) &amp; <code>LubanBridgeReceiver</code> (`DUMP`)
+        • <code>LubanRemoteClient</code> (`dsh-luban` `_dsh-luban._tcp.` mDNS / UDP 动态端口协商 / `lubanUrls` 多路径配对 / 四级路由 / `/remote/mobile/artifact`) &amp; <code>LubanBridgeReceiver</code> (`DUMP`)
       </div>
     </section>
   </main>
@@ -753,8 +754,8 @@
         tag: '场景 2 · 通用 MCP & 桌面鲁班',
         titleZh: '📋 复制 AI 接入引导卡 + /mcp 自描述 + 桌面鲁班协同',
         titleEn: 'AI Onboarding Card + /mcp Self-Describing Companion & Desktop Luban',
-        descZh: '切入「🖥 桌面鲁班」演练 v3.1.0 标准 /mcp、/companion/manifest、/companion/skill.md 自描述协议与「📋 复制 AI 接入引导卡」，并演示零 API 手机直连桌面鲁班与升维交主脑。',
-        descEn: 'Explore v3.1.0 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, and zero-API Desktop Luban pairing.',
+        descZh: '切入「🖥 桌面鲁班」演练 v3.1.1 标准 /mcp、/companion/manifest、/companion/skill.md 自描述协议与「📋 复制 AI 接入引导卡」，体验每台设备随机动态端口自动协商、零 API 直连桌面鲁班与升维交主脑。',
+        descEn: 'Explore v3.1.1 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, dynamic per-device port negotiation, and zero-API Desktop Luban pairing.',
         tab: 'luban'
       },
       {
@@ -776,6 +777,17 @@
         tab: 'console'
       }
     ];
+
+    function randomDynamicPort(excludePort) {
+      let port = 18000 + Math.floor(Math.random() * 31000);
+      while (port === excludePort) {
+        port = 18000 + Math.floor(Math.random() * 31000);
+      }
+      return port;
+    }
+
+    const initialCompanionPort = randomDynamicPort(0);
+    const initialDesktopHubPort = randomDynamicPort(initialCompanionPort);
 
     const state = {
       lang: 'zh',
@@ -809,8 +821,10 @@
         }
       ],
       activeSessionId: 'sess_hotel',
-      companionPort: 8953,
+      companionPort: initialCompanionPort,
       companionHost: '192.168.50.20',
+      desktopHubPort: initialDesktopHubPort,
+      desktopHubHost: '192.168.50.10',
       mcpTab: 'card',
       recipes: [
         {
@@ -892,10 +906,10 @@
         state.companionRunning = true;
         state.activeSessionId = 'sess_luban';
         state.activeTab = 'luban';
-        addLog('MobileCompanionServer (v3.1.0)', '优先绑定 :' + state.companionPort + '（冲突自动 port 0 回退），广播 :8954 UDP 与 _shellmind._tcp. mDNS', 'cyan');
+        addLog('MobileCompanionServer (v3.1.1)', '分配空闲动态端口 :' + state.companionPort + '，通过 UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
         addLog('Self-Describing /mcp & /companion/*', '暴露 GET /companion/manifest、GET /companion/skill.md 与标准 JSON-RPC 2.0 POST /mcp (8 个扁平工具)', 'green');
-        addLog('MainActivity.buildAiOnboardingCardText', '生成零硬编码「📋 复制 AI 接入引导卡」，支持任意兼容 MCP 的客户端或桌面鲁班接入', 'gold');
-        addLog('LubanRemoteClient', '支持 _dsh-luban._tcp. mDNS + lubanUrls 多候选配对、L1->L3 升维交主脑与 /dialogue 角色直聊', 'cyan');
+        addLog('MainActivity.buildAiOnboardingCardText', '生成零硬编码「📋 复制 AI 接入引导卡」，指向动态端口 :' + state.companionPort, 'gold');
+        addLog('LubanRemoteClient', '自动发现桌面端动态端口 :' + state.desktopHubPort + '（_dsh-luban._tcp. mDNS + UDP + lubanUrls 多路径配对）', 'cyan');
       } else if (id === 's3') {
         state.stealthMode = false;
         state.activeSessionId = 'sess_hotel';
@@ -949,10 +963,10 @@
       s.messages.push({
         role: 'assistant',
         meta: '09:41 · 桌面鲁班 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.1.0` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        text: '已剥离浅层 L1 草稿并由桌面主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.1.1` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
-      addLog('LubanRemoteClient', '优先尝试非 VPN 物理局域网 :8952，失败时自动经 :8953 /companion/outbox 中继', 'green');
+      addLog('LubanRemoteClient', '优先尝试非 VPN 物理局域网动态端口 :' + state.desktopHubPort + '，失败时自动经 :' + state.companionPort + ' /companion/outbox 中继', 'green');
       renderAll();
     }
 
@@ -1098,16 +1112,16 @@
       state.companionRunning = !enable;
       state.shizukuReady = !enable;
       if (enable) {
-        addLog('PrivilegeSeedManager + CleanShieldTileService', '0.1s 静默关闭无障碍、无线调试、隐藏系统开发者选项，并停止 :8953 伴侣网关与后台副屏', 'red');
+        addLog('PrivilegeSeedManager + CleanShieldTileService', '0.1s 静默关闭无障碍、无线调试、隐藏系统开发者选项，并停止 :' + state.companionPort + ' 伴侣网关与后台副屏', 'red');
       } else {
-        addLog('PrivilegeSeedManager (退出隐身恢复调试)', '使用持久化授权一键找回系统开发者选项、开启无线调试并按需拉起 :8953 伴侣端口', 'green');
+        addLog('PrivilegeSeedManager (退出隐身恢复调试)', '使用持久化授权一键找回系统开发者选项、开启无线调试并按需拉起 :' + state.companionPort + ' 伴侣动态端口', 'green');
       }
       if (!fromScenario) renderAll();
     }
 
     function refreshPairCode() {
       state.pairCode = String(Math.floor(100000 + Math.random() * 900000));
-      addLog('ConfigManager.regenerateLubanPairCode', '已刷新 :8953 六位随机配对码 -> ' + state.pairCode, 'gold');
+      addLog('ConfigManager.regenerateLubanPairCode', '已刷新 :' + state.companionPort + ' 六位随机配对码 -> ' + state.pairCode, 'gold');
       renderAll();
     }
 
@@ -1118,7 +1132,7 @@
       inp.value = '';
       state.dialogueFeed.push('[刚刚] human:mobile -> ' + state.lubanRole + ': ' + msg);
       state.dialogueFeed.push('[刚刚] ' + state.lubanRole + ' -> human:mobile: 已收到消息，正在桌面工作台上下文中协同推进。');
-      addLog('LubanRemoteClient.sendRoleDialogue', 'POST /dialogue target=' + state.lubanRole + ' (LAN优先 / :8953中继兜底)', 'green');
+      addLog('LubanRemoteClient.sendRoleDialogue', 'POST /dialogue target=' + state.lubanRole + ' (LAN :' + state.desktopHubPort + ' 优先 / :' + state.companionPort + ' 中继兜底)', 'green');
       renderAll();
     }
 
@@ -1239,7 +1253,7 @@
         body.innerHTML = `
           <div class="ui-card">
             <h4><span>🛡 防检测隐身模式</span><span style="font-size:11px;color:${state.stealthMode ? 'var(--cyan)' : 'var(--green)'};">${state.stealthMode ? '当前：已隐身' : '当前：正常待命'}</span></h4>
-            <div style="font-size:11.5px;color:var(--text-dim);">玩游戏或打开银行 App 前开启，自动关闭无障碍、无线调试、开发者选项与 :8953 伴侣服务。</div>
+            <div style="font-size:11.5px;color:var(--text-dim);">玩游戏或打开银行 App 前开启，自动关闭无障碍、无线调试、开发者选项与 :${state.companionPort} 伴侣服务。</div>
             <div class="chip-row">
               <button class="btn-gold" onclick="toggleStealthMode(true)">🛡 一键进入防检测隐身</button>
               <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="toggleStealthMode(false)">🔓 退出隐身恢复调试</button>
@@ -1274,28 +1288,33 @@
         `;
       } else if (state.activeTab === 'luban') {
         const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
+        const desktopBaseUrl = 'http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2';
         body.innerHTML = `
           <div class="ui-card">
             <h4>
               <span>📡 动态伴侣网关 &amp; 通用 MCP</span>
               <span style="display:flex;gap:4px;">
-                <button class="mini-btn" onclick="toggleDynamicPort()">切换端口</button>
                 <button class="mini-btn" onclick="refreshPairCode()">刷新短码</button>
               </span>
             </h4>
             <div style="font-size:12px;">
-              状态：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (:' + state.companionPort + ' HTTP / :8954 UDP / mDNS)' : '隐身停用'}</strong><br>
+              手机伴侣：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (动态端口 :' + state.companionPort + ' · UDP / mDNS 自动发现)' : '隐身停用'}</strong><br>
+              电脑桌面：<strong style="color:var(--green);">已自动协商动态端口 :${state.desktopHubPort}</strong><br>
               6 位配对码：<code style="font-size:15px;color:var(--gold-soft);font-weight:700;letter-spacing:2px;">${state.pairCode}</code>
             </div>
+            <div class="chip-row">
+              <button class="btn-gold" onclick="rerollDynamicPorts()">🎲 模拟换台电脑/手机（随机动态端口）</button>
+            </div>
             <div class="mono-box" style="font-size:10.5px;">MCP: ${baseUrl}/mcp
-Skill: ${baseUrl}/companion/skill.md</div>
+Skill: ${baseUrl}/companion/skill.md
+Desktop Hub: ${desktopBaseUrl}</div>
             <div class="chip-row">
               <button class="btn-gold" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
               <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="openMcpInspector('manifest')">/companion/manifest</button>
               <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="openMcpInspector('skill')">/companion/skill.md</button>
               <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="openMcpInspector('mcp')">POST /mcp 演练</button>
             </div>
-            <a href="https://github.com/WeiQiLuo-DS/dsh-luban" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 鲁班工作台 (dsh-luban)」↗</a>
+            <a href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 鲁班工作台 (dsh-luban)」↗</a>
           </div>
           <div class="ui-card">
             <h4><span>⚡ 零手机 API 四级算力路由</span></h4>
@@ -1333,13 +1352,16 @@ Skill: ${baseUrl}/companion/skill.md</div>
       body.scrollTop = body.scrollHeight;
     }
 
-    function toggleDynamicPort() {
-      state.companionPort = state.companionPort === 8953 ? 41827 : 8953;
+    function rerollDynamicPorts() {
+      const nextCompanion = randomDynamicPort(state.companionPort);
+      const nextDesktop = randomDynamicPort(nextCompanion);
+      state.companionPort = nextCompanion;
+      state.desktopHubPort = nextDesktop;
+      state.companionHost = '192.168.' + (10 + Math.floor(Math.random() * 80)) + '.' + (20 + Math.floor(Math.random() * 180));
+      state.desktopHubHost = state.companionHost.replace(/\.\d+$/, '.' + (2 + Math.floor(Math.random() * 15)));
       addLog(
-        'MobileCompanionServer.start',
-        state.companionPort === 8953
-          ? '首选默认端口 :8953 绑定成功，已广播 :8954 UDP 与 _shellmind._tcp. mDNS'
-          : '模拟 :8953 被占用 -> 自动回退系统空闲端口 :' + state.companionPort + ' 并通过 mDNS/UDP 广播真实端口',
+        'MobileCompanionServer + LubanRemoteClient',
+        '模拟换一台新电脑/手机：自动分配手机伴侣端口 :' + state.companionPort + '，mDNS/UDP 自动发现桌面端口 :' + state.desktopHubPort + ' 并完成零配置互连',
         'gold'
       );
       renderAll();
@@ -1359,9 +1381,10 @@ Skill: ${baseUrl}/companion/skill.md</div>
       return JSON.stringify({
         ok: true,
         name: 'ShellMind',
-        version: '3.1.0',
+        version: '3.1.1',
         contractVersion: 2,
         port: state.companionPort,
+        desktopHubPort: state.desktopHubPort,
         mcpPath: '/mcp',
         skillPath: '/companion/skill.md',
         virtualDisplayReady: state.shizukuReady,
@@ -1393,10 +1416,11 @@ Skill: ${baseUrl}/companion/skill.md</div>
         'description: Operate the user\'s paired Android device in an isolated offscreen virtual display via ShellMind\'s universal MCP and companion HTTP endpoints.',
         '---',
         '',
-        '# ShellMind Mobile Companion (v3.1.0)',
+        '# ShellMind Mobile Companion (v3.1.1)',
         '',
         '## Live Endpoints',
         '- Active HTTP Port: `' + state.companionPort + '`',
+        '- Discovered Desktop Hub Port: `' + state.desktopHubPort + '`',
         '- Streamable HTTP MCP: `' + baseUrl + '/mcp`',
         '- Dynamic Manifest: `' + baseUrl + '/companion/manifest`',
         '- Companion Exec RPC: `' + baseUrl + '/companion/exec`',
@@ -1419,10 +1443,12 @@ Skill: ${baseUrl}/companion/skill.md</div>
     }
 
     function buildMcpFlowPreview() {
+      const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
       return [
+        '// Target dynamic endpoint: ' + baseUrl + '/mcp',
         '// 1) POST /mcp  -> initialize',
         '--> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
-        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.1.0"}}}',
+        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.1.1"}}}',
         '',
         '// 2) POST /mcp  -> notifications/initialized',
         '--> {"jsonrpc":"2.0","method":"notifications/initialized"}',
