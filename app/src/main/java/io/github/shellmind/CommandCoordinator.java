@@ -463,34 +463,7 @@ public class CommandCoordinator {
             String exoFailDetail = "";
 
             if (shouldRouteExo && exoEnabled && hasExoPair) {
-                String exoPrompt = text;
-                if (hasAudio) {
-                    String voiceText = "";
-                    try {
-                        voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
-                    } catch (Throwable ignored) {}
-                    if (voiceText != null && !voiceText.trim().isEmpty()) {
-                        exoPrompt = voiceText.trim() + " [由手机本地语音转写提供]";
-                    } else {
-                        long ts = System.currentTimeMillis();
-                        String wavB64 = android.util.Base64.encodeToString(
-                                audioWavBytes, android.util.Base64.NO_WRAP);
-                        JSONObject art = ExoRemoteClient.uploadMobileArtifact(
-                                app, wavB64, "audio/wav", "voice_" + ts + ".wav", "语音指令");
-                        exoPrompt = appendArtifactReference(
-                                text,
-                                art,
-                                "手机已上传语音 WAV 音频（本地未配转写模型），请桌面外骨骼先听取/转写该语音指令并直接执行与回复");
-                    }
-                } else if (hasImage) {
-                    long ts = System.currentTimeMillis();
-                    JSONObject art = ExoRemoteClient.uploadMobileArtifact(
-                            app, imageJpegB64, "image/jpeg", "chat_" + ts + ".jpg", text);
-                    exoPrompt = appendArtifactReference(
-                            text,
-                            art,
-                            "手机已上传聊天图片附件，请结合图片内容与文字指令一并处理");
-                }
+                String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
                 ExoRemoteClient.DelegateResult dr =
                         ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
                 if (dr.accepted) {
@@ -506,24 +479,24 @@ public class CommandCoordinator {
                 }
                 exoFailDetail = dr.replyMarkdown != null ? dr.replyMarkdown : "";
                 if (!apiKey.isEmpty()) {
-                    emitSystemNote(app, sessionId, "⚠ 桌面外骨骼暂未响应，已回退本机模型继续执行。");
+                    emitSystemNote(app, sessionId, "⚠ 电脑端暂未响应，已回退本机模型继续执行。");
                 }
             } else if (shouldRouteExo && !apiKey.isEmpty() && "prefer_exo".equals(routeMode)) {
                 emitSystemNote(app, sessionId, !exoEnabled
-                        ? "ℹ 「桌面外骨骼」零件当前已关闭，已改用本机模型执行。"
-                        : "ℹ 桌面外骨骼尚未完成配对，已改用本机模型执行。");
+                        ? "ℹ 「电脑联动」开关当前已关闭，已改用本机模型执行。"
+                        : "ℹ 电脑端尚未完成配对，已改用本机模型执行。");
             }
 
             if (apiKey.isEmpty()) {
                 String warn;
                 if (!exoFailDetail.isEmpty()) {
-                    warn = exoFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端 dsh-exoskeleton 在线或前往「🖥 桌面外骨骼」重新搜寻/配对。";
+                    warn = exoFailDetail + "\n\n⚠ 本机尚未配置付费 API Key，请确认电脑端已开启联动或前往「🖥 电脑联动」重新搜寻/配对。";
                 } else if ("local_only".equals(routeMode)) {
-                    warn = "⚠ 当前已设为「仅本机执行 (local_only)」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 桌面外骨骼」切回自动/桌面优先模式。";
+                    warn = "⚠ 当前已设为「仅本机执行」，但本机尚未配置 API Key。请点右上角 ⚙ 填入密钥，或在「🖥 电脑联动」切回自动/电脑优先模式。";
                 } else {
-                    warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 桌面外骨骼」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
+                    warn = "⚠ 本地常用开关可直接控制，复杂对话请点右上角 ⚙ 配本机 API Key，或在「🖥 电脑联动」自动搜寻并无线连接电脑端（零手机付费 API 即可协同）。";
                 }
-                OverlayHudManager.updateStatus(app, "⚠ 未连桌面外骨骼 / 缺 Key", warn);
+                OverlayHudManager.updateStatus(app, "⚠ 未连电脑 / 缺 Key", warn);
                 emitSystemNote(app, sessionId, warn);
                 HarnessSessionStore.updateStatus(app, sessionId, HarnessSessionStore.STATUS_IDLE, null);
                 return;
@@ -753,9 +726,33 @@ public class CommandCoordinator {
                     emitSystemNote(app, sessionId, "⚠ 本轮执行已达到步骤上限或模型未返回正文，请查看上方工具记录或直接继续追问。");
                 }
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                OverlayHudManager.updateStatus(app, "❌ 执行异常", msg);
-                emitSystemNote(app, sessionId, "❌ 请求异常: " + msg);
+                boolean canFailoverToExo = !emergencyStopRequested
+                        && exoEnabled
+                        && !"local_only".equals(routeMode)
+                        && ConfigManager.isExoPaired(app);
+                if (canFailoverToExo) {
+                    try {
+                        OverlayHudManager.updateStatus(app, "⚡ 正在切由电脑端接力...", text);
+                        String exoPrompt = buildExoPromptWithAttachments(app, text, imageJpegB64, audioWavBytes);
+                        ExoRemoteClient.DelegateResult dr =
+                                ExoRemoteClient.delegatePromptToExo(app, exoPrompt, forceEscalateMainBrain);
+                        if (dr.accepted) {
+                            String failoverReply = "⚡ 手机直连模型受当前网络节点限制，已自动交由已连接的电脑端接力完成：\n\n"
+                                    + (dr.replyMarkdown != null ? dr.replyMarkdown : "已完成");
+                            String modelTag = formatExoModelTag(dr.tierUsed, forceEscalateMainBrain);
+                            scrubBinaryInlineDataFromHistory();
+                            appendSingleTurnToHistory("model", failoverReply);
+                            OverlayHudManager.updateStatus(app, "✅ " + modelTag,
+                                    failoverReply.length() > 100 ? failoverReply.substring(0, 100) + "…" : failoverReply);
+                            emitAssistantMessage(app, sessionId, failoverReply, modelTag);
+                            maybeSpeakAndScheduleContinuousTurn(app, failoverReply, fromVoiceWake, false);
+                            return;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                String humanMsg = AiRouterClient.humanizeApiError(e);
+                OverlayHudManager.updateStatus(app, "❌ 请求受阻", humanMsg);
+                emitSystemNote(app, sessionId, "❌ " + humanMsg);
             } finally {
                 scrubBinaryInlineDataFromHistory();
                 HarnessSessionStore.saveLlmHistory(app, sessionId, snapshotHistory());
@@ -1326,6 +1323,41 @@ public class CommandCoordinator {
             emitCheckpoint(app, sessionId, pkg, reason, resumePrompt, cp);
         } catch (Throwable ignored) {}
         return true;
+    }
+
+    private static String buildExoPromptWithAttachments(
+            Context app, String text, String imageJpegB64, byte[] audioWavBytes) {
+        String exoPrompt = text != null ? text : "";
+        boolean hasImage = imageJpegB64 != null && !imageJpegB64.isEmpty();
+        boolean hasAudio = audioWavBytes != null && audioWavBytes.length > 0;
+        if (hasAudio) {
+            String voiceText = "";
+            try {
+                voiceText = UniversalVoiceEngine.transcribeWavBytesBestEffort(app, audioWavBytes);
+            } catch (Throwable ignored) {}
+            if (voiceText != null && !voiceText.trim().isEmpty()) {
+                return voiceText.trim() + " [由手机本地语音转写提供]";
+            }
+            long ts = System.currentTimeMillis();
+            String wavB64 = android.util.Base64.encodeToString(
+                    audioWavBytes, android.util.Base64.NO_WRAP);
+            JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                    app, wavB64, "audio/wav", "voice_" + ts + ".wav", "语音指令");
+            return appendArtifactReference(
+                    exoPrompt,
+                    art,
+                    "手机已上传语音 WAV 音频（本地未配转写模型），请电脑端先听取/转写该语音指令并直接执行与回复");
+        }
+        if (hasImage) {
+            long ts = System.currentTimeMillis();
+            JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                    app, imageJpegB64, "image/jpeg", "chat_" + ts + ".jpg", exoPrompt);
+            return appendArtifactReference(
+                    exoPrompt,
+                    art,
+                    "手机已上传聊天图片附件，请结合图片内容与文字指令一并处理");
+        }
+        return exoPrompt;
     }
 
     static String appendArtifactReference(String basePrompt, JSONObject art, String instruction) {

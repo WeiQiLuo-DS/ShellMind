@@ -3,6 +3,7 @@ package io.github.shellmind;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -15,6 +16,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -73,6 +75,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private static final int REQ_PICK_IMAGE = 2001;
     private static final int REQ_RECORD_AUDIO = 2002;
     private static final int REQ_POST_NOTIFICATIONS = 2003;
+    private static final int REQ_CAPTURE_CAMERA = 2004;
+    private static final int REQ_SCAN_QR = 2005;
+    private static final int CAMERA_MODE_CHAT = 1;
+    private static final int CAMERA_MODE_EXO = 2;
     private static final String[] THINK_LEVELS = {"LOW", "HIGH", "XHIGH"};
     private static final String[] TTS_MODES = {
             ConfigManager.TTS_OFF,
@@ -82,10 +88,10 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     };
     private static final String[][] TABS = {
             {"chat", "💬 AI 助手"},
-            {"assets", "🗂 功能清单"},
+            {"exo", "🖥 电脑联动"},
             {"console", "🎛 快捷开关"},
+            {"assets", "🗂 功能清单"},
             {"memory", "📒 备忘与习惯"},
-            {"exo", "🖥 桌面外骨骼"},
             {"doctor", "🩺 体检与开关"}
     };
 
@@ -116,18 +122,27 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private final List<String> spinnerModelItems = new ArrayList<>();
     private volatile String pendingImageJpegB64 = null;
     private volatile boolean pendingSandboxUploadAfterPick = false;
+    private volatile Uri pendingCameraUri = null;
+    private volatile int pendingCameraMode = 0;
     private volatile boolean startVoiceAfterRecordPerm = false;
     private volatile boolean activityVisible = false;
     private volatile int consecutiveSilentVoiceTimeouts = 0;
     private volatile boolean manualVoiceStop = false;
     private boolean suppressModelSpinnerEvent = false;
     private volatile boolean busy = false;
+    private boolean exoManualDrawerExpanded = false;
+    private boolean exoSettingsOpen = false;
+    private boolean exoAdvancedDrawerOpen = false;
+    private String exoRemoteInputDraft = "";
+    private String exoRoleTargetDraft = "@coordinator";
+    private String exoTicketDraft = "";
+    private String exoLastDynSummary = "";
     private String lastRenderedSessionId = null;
     private long lastRenderedUpdatedAt = -1L;
     private int lastRenderedMsgCount = -1;
     private String lastRenderedStatus = null;
     private String lastTrackedUserPrompt = "";
-    private String exoDialogueFeedCache = "点击「🔄 刷新对话流」拉取 DSH 外骨骼工作台角色协作消息…";
+    private String exoDialogueFeedCache = "点击「🔄 刷新对话流」拉取电脑端角色协作消息…";
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
         PrivilegeExecutor.ensureUserServiceAsync();
@@ -282,6 +297,9 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     private void handleIncomingTabIntent(Intent intent) {
         if (intent != null && intent.hasExtra("tab")) {
             String tab = intent.getStringExtra("tab");
+            if ("tab_exo".equals(tab)) {
+                tab = "exo";
+            }
             if (tab != null && !tab.isEmpty()) {
                 switchTab(tab);
             }
@@ -989,23 +1007,313 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
     }
 
     /**
-     * Tab 4: 🖥 桌面外骨骼 (dsh-exoskeleton 动态端口) 双向远控面板
+     * Tab 2: 🖥 电脑联动 (dsh-exoskeleton 双向无线联动中心)
      */
     private void renderExoTab() {
+        if (ConfigManager.isPartEnabled(this, "exo-remote")) {
+            MobileCompanionServer.ensureStarted(getApplicationContext());
+        }
+        if (!ConfigManager.isExoPaired(this)) {
+            renderExoUnpairedState();
+        } else {
+            renderExoPairedState();
+        }
+    }
+
+    private void renderExoUnpairedState() {
         LinearLayout card = makeCard(theme.card, theme.accent, theme.cornerRadiusDp);
-        card.addView(makeSectionHeader("🖥 桌面外骨骼 · DSH 外骨骼工作台远程联动"));
+        card.addView(makeSectionHeader("🔗 第 1 步：10 秒无线连上你的电脑（同 Wi-Fi 或手机开热点）"));
 
-        TextView tvIntro = new TextView(this);
-        tvIntro.setText("配套开源项目「DSH 外骨骼工作台 (dsh-exoskeleton)」是装在电脑端的多智能体协同外骨骼中枢。连上后无需手机付费 API，既可远程看进度、拍板审批，也可由电脑端主控协同调度手机后台干活。");
-        tvIntro.setTextColor(Color.parseColor("#CBD5E1"));
-        tvIntro.setTextSize(12f);
-        tvIntro.setPadding(0, dp(6), 0, dp(6));
-        card.addView(tvIntro);
+        TextView tvSub = new TextView(this);
+        tvSub.setText("手机和电脑连同一个 Wi-Fi（或手机开热点给电脑）即可无线配对，无需记 IP 或端口。");
+        tvSub.setTextColor(Color.parseColor("#CBD5E1"));
+        tvSub.setTextSize(12f);
+        tvSub.setPadding(0, dp(4), 0, dp(8));
+        card.addView(tvSub);
 
-        Button btnGetExo = makeActionBtn("🌐 获取电脑端「DSH 外骨骼工作台」(GitHub) ↗", "#182234", "#38BDF8");
+        final TextView tvScanStatus = new TextView(this);
+        tvScanStatus.setText("准备就绪：点击下方按钮自动搜寻同网络电脑，或用 6 位配对码直连");
+        tvScanStatus.setTextColor(Color.parseColor("#94A3B8"));
+        tvScanStatus.setTextSize(11.8f);
+        tvScanStatus.setPadding(0, 0, 0, dp(8));
+
+        Button btnAutoFind = makeActionBtn("📡 自动搜寻并连接同网络电脑", theme.accent, "#FFFFFF");
+        LinearLayout.LayoutParams aflp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+        aflp.setMargins(0, 0, 0, dp(8));
+        btnAutoFind.setLayoutParams(aflp);
+        btnAutoFind.setOnClickListener(v -> {
+            tvScanStatus.setText("📡 正在搜寻同 Wi-Fi / 热点局域网中的电脑...");
+            tvScanStatus.setTextColor(Color.parseColor("#FBBF24"));
+            new Thread(() -> {
+                String res = ExoRemoteClient.discoverDesktopExoUrl(getApplicationContext());
+                ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
+                runOnUiThread(() -> {
+                    if (ConfigManager.isExoPaired(MainActivity.this) && ps.authorized) {
+                        Toast.makeText(MainActivity.this, "✅ 已连上电脑！", Toast.LENGTH_SHORT).show();
+                        refreshModelSpinner();
+                        renderActiveTabPanel();
+                        return;
+                    }
+                    String tip = res;
+                    if (ps.reachable && !ps.authorized) {
+                        tip = "🟢 已找到同网络电脑！请在电脑端点「搜寻手机」并输入下方 6 位配对码，或点击「剪贴板导入配对 / 扫码连接」。";
+                    }
+                    tvScanStatus.setText(tip);
+                    tvScanStatus.setTextColor(Color.parseColor(ps.reachable ? "#38BDF8" : "#FBBF24"));
+                    Toast.makeText(MainActivity.this, tip, Toast.LENGTH_LONG).show();
+                });
+            }).start();
+        });
+        card.addView(btnAutoFind);
+        card.addView(tvScanStatus);
+
+        // Clear 6-digit pairing code box
+        LinearLayout codeBox = makeCard("#0F1522", "#26334D", 10);
+        TextView tvCodeTitle = new TextView(this);
+        tvCodeTitle.setText("🔑 6 位数字配对码");
+        tvCodeTitle.setTextColor(Color.parseColor("#E2E8F0"));
+        tvCodeTitle.setTextSize(12.5f);
+        tvCodeTitle.setTypeface(null, Typeface.BOLD);
+        codeBox.addView(tvCodeTitle);
+
+        TextView tvCodeHint = new TextView(this);
+        tvCodeHint.setText("电脑端装了 DSH 外骨骼工作台？在电脑上点搜寻手机、输入这 6 位数字即可，无需查 IP 或端口");
+        tvCodeHint.setTextColor(Color.parseColor("#94A3B8"));
+        tvCodeHint.setTextSize(11.5f);
+        tvCodeHint.setPadding(0, dp(3), 0, dp(6));
+        codeBox.addView(tvCodeHint);
+
+        LinearLayout codeRow = new LinearLayout(this);
+        codeRow.setOrientation(LinearLayout.HORIZONTAL);
+        codeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView tvBigCode = new TextView(this);
+        tvBigCode.setText(ConfigManager.getOrCreateHubPairCode(this));
+        tvBigCode.setTextColor(Color.parseColor("#38BDF8"));
+        tvBigCode.setTextSize(22f);
+        tvBigCode.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tvBigCode.setLetterSpacing(0.18f);
+        tvBigCode.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnRefreshCode = makeActionBtn("刷新", "#1E293B", "#38BDF8");
+        btnRefreshCode.setTextSize(12f);
+        btnRefreshCode.setLayoutParams(new LinearLayout.LayoutParams(dp(68), dp(34)));
+        btnRefreshCode.setOnClickListener(v -> {
+            String nextCode = ConfigManager.regenerateHubPairCode(MainActivity.this);
+            tvBigCode.setText(nextCode);
+            Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
+        });
+        codeRow.addView(tvBigCode);
+        codeRow.addView(btnRefreshCode);
+        codeBox.addView(codeRow);
+        card.addView(codeBox);
+
+        Button btnCopyAiCard = makeActionBtn("📋 复制一句话，连电脑上的任意 AI（Claude / Cursor / 反重力等）", "#172536", "#38BDF8");
+        btnCopyAiCard.setTextSize(12f);
+        LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+        aclp.setMargins(0, dp(8), 0, dp(6));
+        btnCopyAiCard.setLayoutParams(aclp);
+        btnCopyAiCard.setOnClickListener(v -> {
+            if (ConfigManager.isPartEnabled(this, "exo-remote")) {
+                MobileCompanionServer.ensureStarted(getApplicationContext());
+            }
+            copyPlainTextToClipboard("shellmind_ai_onboarding", buildAiOnboardingCardText(this),
+                    "已复制！直接粘贴发送给电脑上的任意 AI 即可无线连接手机");
+        });
+        card.addView(btnCopyAiCard);
+
+        Button btnImportOrScan = makeActionBtn("📥 剪贴板导入配对 / 扫码连接", "#1A2233", "#E2E8F0");
+        btnImportOrScan.setTextSize(12f);
+        LinearLayout.LayoutParams islp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(38));
+        islp.setMargins(0, 0, 0, dp(8));
+        btnImportOrScan.setLayoutParams(islp);
+        btnImportOrScan.setOnClickListener(v -> openImportPairingOrScanDialog());
+        card.addView(btnImportOrScan);
+
+        // Collapsed manual drawer
+        Button btnToggleManual = makeActionBtn(
+                (exoManualDrawerExpanded ? "▴ " : "▾ ") + "手动填写连接地址（仅自动搜寻失败时使用）",
+                "#141824", "#94A3B8");
+        btnToggleManual.setTextSize(11.5f);
+        btnToggleManual.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34)));
+        btnToggleManual.setOnClickListener(v -> {
+            exoManualDrawerExpanded = !exoManualDrawerExpanded;
+            renderActiveTabPanel();
+        });
+        card.addView(btnToggleManual);
+
+        if (exoManualDrawerExpanded) {
+            card.addView(buildManualConnectionForm(false));
+        }
+        layoutTabPanel.addView(card);
+
+        // Preview of 3 ways to collaborate once paired
+        LinearLayout previewCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        previewCard.addView(makeSectionHeader("✨ 连上电脑后，你可以这样双向配合"));
+        String[] ways = {
+                "1️⃣ 手机遥控电脑干活 & 随手拍传电脑\n躺在床头或出门在外，打字/说话指挥电脑做事；拍照或选图直接飞进电脑预览窗口。",
+                "2️⃣ 电脑指挥手机后台隐身查 App\n坐在电脑前对电脑 AI 开口，这台手机会在看不见的后台屏幕里自动查好软件并回传截图，绝不抢手机屏幕。",
+                "3️⃣ 手机日常聊天借用电脑大脑\n无需单独给手机买模型密钥，海外节点受限时自动切换电脑接力回答。"
+        };
+        for (String w : ways) {
+            TextView tvWay = new TextView(this);
+            tvWay.setText(w);
+            tvWay.setTextColor(Color.parseColor("#CBD5E1"));
+            tvWay.setTextSize(12f);
+            tvWay.setPadding(0, dp(7), 0, dp(2));
+            previewCard.addView(tvWay);
+        }
+        layoutTabPanel.addView(previewCard);
+    }
+
+    private void renderExoPairedState() {
+        // Slim green status bar with right toggle ⚙ 连接设置
+        LinearLayout headerStrip = makeCard("#10251B", "#22C55E", theme.cornerRadiusDp);
+        headerStrip.setOrientation(LinearLayout.HORIZONTAL);
+        headerStrip.setGravity(Gravity.CENTER_VERTICAL);
+        headerStrip.setPadding(dp(12), dp(8), dp(10), dp(8));
+
+        TextView tvConnected = new TextView(this);
+        tvConnected.setText("🟢 已连上你的电脑（双向无线联动已就绪）");
+        tvConnected.setTextColor(Color.parseColor("#4ADE80"));
+        tvConnected.setTextSize(12.5f);
+        tvConnected.setTypeface(null, Typeface.BOLD);
+        tvConnected.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnConnSettings = makeActionBtn(exoSettingsOpen ? "✕ 收起" : "⚙ 连接设置", "#183326", "#E2E8F0");
+        btnConnSettings.setTextSize(11.5f);
+        btnConnSettings.setPadding(dp(10), 0, dp(10), 0);
+        btnConnSettings.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)));
+        btnConnSettings.setOnClickListener(v -> {
+            exoSettingsOpen = !exoSettingsOpen;
+            renderActiveTabPanel();
+        });
+        headerStrip.addView(tvConnected);
+        headerStrip.addView(btnConnSettings);
+        layoutTabPanel.addView(headerStrip);
+
+        if (exoSettingsOpen) {
+            LinearLayout cfgCard = makeCard(theme.card, "#38BDF8", theme.cornerRadiusDp);
+            cfgCard.addView(makeSectionHeader("⚙ 连接与配对设置"));
+            cfgCard.addView(buildManualConnectionForm(true));
+            layoutTabPanel.addView(cfgCard);
+        }
+
+        // Card 1: 手机遥控电脑干活 & 随手拍传电脑
+        renderExoRemoteAndPhotoCard();
+
+        // Card 2: 从电脑指挥这台手机后台查 App
+        renderExoPhoneErrandCard();
+
+        // Card 3: 手机日常聊天借用电脑大脑
+        renderExoBrainShareCard();
+
+        // Collapsed Bottom Drawer
+        renderExoAdvancedDrawer();
+    }
+
+    private LinearLayout buildManualConnectionForm(boolean includePairedActions) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(8), 0, 0);
+
+        if (includePairedActions) {
+            LinearLayout topTools = new LinearLayout(this);
+            topTools.setOrientation(LinearLayout.HORIZONTAL);
+            topTools.setPadding(0, 0, 0, dp(6));
+            addFlexBtn(topTools, "📡 重新搜寻电脑", "#152936", "#38BDF8", v -> {
+                Toast.makeText(this, "📡 正在重新搜寻同网络电脑...", Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                    String res = ExoRemoteClient.discoverDesktopExoUrl(getApplicationContext());
+                    runOnUiThread(() -> {
+                        Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
+                        renderActiveTabPanel();
+                    });
+                }).start();
+            });
+            addFlexBtn(topTools, "📥 导入 / 扫码", "#1E293B", "#E2E8F0", v -> openImportPairingOrScanDialog());
+            box.addView(topTools);
+
+            LinearLayout pairBar = new LinearLayout(this);
+            pairBar.setOrientation(LinearLayout.HORIZONTAL);
+            pairBar.setGravity(Gravity.CENTER_VERTICAL);
+            pairBar.setPadding(0, dp(2), 0, dp(6));
+            final TextView tvCodeInline = new TextView(this);
+            tvCodeInline.setText("6 位配对码：" + ConfigManager.getOrCreateHubPairCode(this));
+            tvCodeInline.setTextColor(Color.parseColor("#38BDF8"));
+            tvCodeInline.setTextSize(12.5f);
+            tvCodeInline.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            tvCodeInline.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button btnReCode = makeActionBtn("刷新码", "#1E293B", "#38BDF8");
+            btnReCode.setTextSize(11f);
+            btnReCode.setLayoutParams(new LinearLayout.LayoutParams(dp(64), dp(28)));
+            btnReCode.setOnClickListener(v -> {
+                String nc = ConfigManager.regenerateHubPairCode(MainActivity.this);
+                tvCodeInline.setText("6 位配对码：" + nc);
+            });
+            pairBar.addView(tvCodeInline);
+            pairBar.addView(btnReCode);
+            box.addView(pairBar);
+
+            Button btnCard = makeActionBtn("📋 复制 AI 接入引导卡", "#172536", "#38BDF8");
+            btnCard.setTextSize(11.5f);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
+            clp.setMargins(0, 0, 0, dp(6));
+            btnCard.setLayoutParams(clp);
+            btnCard.setOnClickListener(v -> copyPlainTextToClipboard(
+                    "shellmind_ai_onboarding",
+                    buildAiOnboardingCardText(this),
+                    "已复制 AI 接入引导卡"));
+            box.addView(btnCard);
+        }
+
+        box.addView(makeFieldLabel("电脑端连接地址 (URL)"));
+        EditText etUrl = makeStyledEdit(ConfigManager.getHubUrl(this), "如 http://192.168.1.50:8952/api/workbench-v2", false);
+        box.addView(etUrl);
+
+        box.addView(makeFieldLabel("访问密钥 (Bearer Token)"));
+        EditText etToken = makeStyledEdit(ConfigManager.getHubToken(this), "填入电脑端配对密钥", true);
+        box.addView(etToken);
+
+        box.addView(makeFieldLabel("指定工作区目录 (Workspace，可选)"));
+        EditText etWs = makeStyledEdit(ConfigManager.getHubWorkspace(this), "留空默认当前活跃工作区", false);
+        box.addView(etWs);
+
+        LinearLayout saveRow = new LinearLayout(this);
+        saveRow.setOrientation(LinearLayout.HORIZONTAL);
+        saveRow.setPadding(0, dp(8), 0, 0);
+        addFlexBtn(saveRow, "💾 保存连接参数", theme.accent, "#FFFFFF", v -> {
+            ConfigManager.saveExoPairing(this,
+                    etUrl.getText().toString(), etToken.getText().toString(), etWs.getText().toString());
+            ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+            refreshModelSpinner();
+            Toast.makeText(this, "连接参数已保存", Toast.LENGTH_SHORT).show();
+            renderActiveTabPanel();
+        });
+        if (includePairedActions) {
+            addFlexBtn(saveRow, "🔓 断开配对", "#2D1820", "#F87171", v -> {
+                ConfigManager.saveExoPairing(this, "", "", "");
+                exoSettingsOpen = false;
+                exoAdvancedDrawerOpen = false;
+                refreshModelSpinner();
+                Toast.makeText(this, "已清除本地电脑配对参数", Toast.LENGTH_SHORT).show();
+                renderActiveTabPanel();
+            });
+        }
+        box.addView(saveRow);
+
+        Button btnGetExo = makeActionBtn("🌐 获取电脑端 DSH 外骨骼工作台 ↗", "#182234", "#38BDF8");
+        btnGetExo.setTextSize(11.5f);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        glp.setMargins(0, 0, 0, dp(8));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
+        glp.setMargins(0, dp(8), 0, 0);
         btnGetExo.setLayoutParams(glp);
         btnGetExo.setOnClickListener(v -> {
             String url = "https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton";
@@ -1015,278 +1323,281 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 Toast.makeText(this, "请用浏览器打开: " + url, Toast.LENGTH_LONG).show();
             }
         });
-        card.addView(btnGetExo);
+        box.addView(btnGetExo);
+        return box;
+    }
 
-        final TextView tvStatus = new TextView(this);
-        tvStatus.setText("⏳ 正在探测 DSH 外骨骼工作台...");
-        tvStatus.setTextColor(Color.parseColor("#FBBF24"));
-        tvStatus.setTextSize(12.5f);
-        tvStatus.setPadding(0, dp(6), 0, dp(4));
-        card.addView(tvStatus);
+    private void renderExoRemoteAndPhotoCard() {
+        LinearLayout card = makeCard(theme.card, theme.accent, theme.cornerRadiusDp);
+        card.addView(makeSectionHeader("📱 手机遥控电脑干活 & 随手拍传电脑"));
 
-        final TextView tvLiveSummary = new TextView(this);
-        tvLiveSummary.setText(formatExoLiveStateSummary(null));
-        tvLiveSummary.setTextColor(Color.parseColor("#CBD5E1"));
-        tvLiveSummary.setTextSize(11.5f);
-        tvLiveSummary.setTypeface(Typeface.MONOSPACE);
-        tvLiveSummary.setBackgroundColor(Color.parseColor("#0D111A"));
-        tvLiveSummary.setPadding(dp(10), dp(8), dp(10), dp(8));
-        LinearLayout.LayoutParams lslp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lslp.setMargins(0, dp(2), 0, dp(8));
-        tvLiveSummary.setLayoutParams(lslp);
-        card.addView(tvLiveSummary);
+        TextView tvGuide = new TextView(this);
+        tvGuide.setText("直接在这里打字或说话给电脑派活；或拍下手写草图、白板笔记、报错画面，照片会直接飞进电脑右侧预览窗口并叫醒电脑 AI 处理。");
+        tvGuide.setTextColor(Color.parseColor("#CBD5E1"));
+        tvGuide.setTextSize(12f);
+        tvGuide.setPadding(0, dp(4), 0, dp(8));
+        card.addView(tvGuide);
 
-        if (ConfigManager.isPartEnabled(this, "exo-remote")) {
-            MobileCompanionServer.ensureStarted(getApplicationContext());
-        }
-        LinearLayout companionRow = new LinearLayout(this);
-        companionRow.setOrientation(LinearLayout.HORIZONTAL);
-        companionRow.setGravity(Gravity.CENTER_VERTICAL);
-        companionRow.setPadding(0, dp(2), 0, dp(8));
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(0, 0, 0, dp(8));
 
-        final TextView tvCompanion = new TextView(this);
-        int activeCompanionPort = MobileCompanionServer.getActivePort();
-        String pairCode = ConfigManager.getOrCreateHubPairCode(this);
-        tvCompanion.setText(formatCompanionBanner(activeCompanionPort, pairCode));
-        tvCompanion.setTextColor(Color.parseColor(MobileCompanionServer.isRunning() ? "#38BDF8" : "#94A3B8"));
-        tvCompanion.setTextSize(12f);
-        tvCompanion.setTypeface(null, Typeface.BOLD);
-        tvCompanion.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnRefreshCode = makeActionBtn("刷新", "#1E293B", "#38BDF8");
-        btnRefreshCode.setTextSize(11.5f);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(58), dp(30));
-        rlp.setMarginStart(dp(6));
-        btnRefreshCode.setLayoutParams(rlp);
-        btnRefreshCode.setOnClickListener(v -> {
-            String nextCode = ConfigManager.regenerateHubPairCode(MainActivity.this);
-            int curPort = MobileCompanionServer.getActivePort();
-            tvCompanion.setText(formatCompanionBanner(curPort, nextCode));
-            Toast.makeText(MainActivity.this, "已刷新 6 位配对码: " + nextCode, Toast.LENGTH_SHORT).show();
-        });
-        companionRow.addView(tvCompanion);
-        companionRow.addView(btnRefreshCode);
-        card.addView(companionRow);
-
-        Button btnCopyAiCard = makeActionBtn("📋 复制 AI 接入引导卡", "#172536", "#38BDF8");
-        LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        aclp.setMargins(0, 0, 0, dp(8));
-        btnCopyAiCard.setLayoutParams(aclp);
-        btnCopyAiCard.setOnClickListener(v -> {
-            if (ConfigManager.isPartEnabled(this, "exo-remote")) {
-                MobileCompanionServer.ensureStarted(getApplicationContext());
+        final EditText etRemote = makeStyledEdit(exoRemoteInputDraft,
+                "给电脑下指令，如：帮我跑下测试 / 按刚拍的草图改界面…", false);
+        etRemote.setSingleLine(false);
+        etRemote.setMaxLines(3);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.setMarginEnd(dp(6));
+        etRemote.setLayoutParams(rlp);
+        etRemote.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                exoRemoteInputDraft = s != null ? s.toString() : "";
             }
-            String cardText = buildAiOnboardingCardText(this);
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("shellmind_ai_onboarding", cardText));
-                Toast.makeText(this, "已复制 AI 接入引导卡，可直接发给任意 AI 客户端", Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, "无法访问系统剪贴板", Toast.LENGTH_SHORT).show();
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+
+        final Button btnMicRemote = makeActionBtn("🎙", "#182420", "#4ADE80");
+        btnMicRemote.setTextSize(15f);
+        btnMicRemote.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+        inputRow.addView(etRemote);
+        inputRow.addView(btnMicRemote);
+        card.addView(inputRow);
+
+        // Live dynamic & pending question container inside Card 1
+        final LinearLayout dynBox = makeCard("#0E1420", "#22304A", 10);
+        LinearLayout dynHeader = new LinearLayout(this);
+        dynHeader.setOrientation(LinearLayout.HORIZONTAL);
+        dynHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvDynTitle = new TextView(this);
+        tvDynTitle.setText("📺 电脑当前动态 & 待你拍板");
+        tvDynTitle.setTextColor(Color.parseColor("#38BDF8"));
+        tvDynTitle.setTextSize(12.5f);
+        tvDynTitle.setTypeface(null, Typeface.BOLD);
+        tvDynTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnRefreshDyn = makeActionBtn("🔄 刷新动态", "#182234", "#38BDF8");
+        btnRefreshDyn.setTextSize(11f);
+        btnRefreshDyn.setPadding(dp(10), 0, dp(10), 0);
+        btnRefreshDyn.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)));
+        dynHeader.addView(tvDynTitle);
+        dynHeader.addView(btnRefreshDyn);
+        dynBox.addView(dynHeader);
+
+        final TextView tvDynSummary = new TextView(this);
+        tvDynSummary.setText(exoLastDynSummary.isEmpty() ? "⏳ 正在同步电脑最新状态..." : exoLastDynSummary);
+        tvDynSummary.setTextColor(Color.parseColor("#E2E8F0"));
+        tvDynSummary.setTextSize(12f);
+        tvDynSummary.setPadding(0, dp(6), 0, dp(2));
+        dynBox.addView(tvDynSummary);
+
+        final LinearLayout boxPendingQuestions = new LinearLayout(this);
+        boxPendingQuestions.setOrientation(LinearLayout.VERTICAL);
+        boxPendingQuestions.setVisibility(View.GONE);
+        dynBox.addView(boxPendingQuestions);
+
+        btnMicRemote.setOnClickListener(v -> startExoVoiceRemoteCapture(etRemote, btnMicRemote, tvDynSummary));
+
+        LinearLayout actionRow1 = new LinearLayout(this);
+        actionRow1.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow1.setPadding(0, 0, 0, dp(6));
+        addFlexBtn(actionRow1, "🚀 发给电脑立即执行", theme.accent, "#FFFFFF", v -> {
+            String cmd = etRemote.getText().toString().trim();
+            if (cmd.isEmpty()) {
+                Toast.makeText(this, "请先输入或说出要让电脑执行的指令", Toast.LENGTH_SHORT).show();
+                return;
             }
-        });
-        card.addView(btnCopyAiCard);
-
-        card.addView(makeFieldLabel("桌面端 API Base URL（留空点下方「自动搜寻」或剪贴板导入，自动协商动态端口）"));
-        EditText etUrl = makeStyledEdit(ConfigManager.getHubUrl(this), "尚未配对桌面端（点下方自动搜寻或粘贴配对 JSON）", false);
-        card.addView(etUrl);
-
-        card.addView(makeFieldLabel("Bearer Token（保存在本地沙箱，脱敏导出时自动剥离）"));
-        EditText etToken = makeStyledEdit(ConfigManager.getHubToken(this), "填入桌面端 remote-commander Token", true);
-        card.addView(etToken);
-
-        card.addView(makeFieldLabel("目标 Workspace 路径（可选）"));
-        EditText etWs = makeStyledEdit(ConfigManager.getHubWorkspace(this), "留空默认当前活跃工作区", false);
-        card.addView(etWs);
-
-        LinearLayout pairRow = new LinearLayout(this);
-        pairRow.setOrientation(LinearLayout.HORIZONTAL);
-        pairRow.setPadding(0, dp(8), 0, 0);
-        addFlexBtn(pairRow, "💾 保存连接参数", theme.accent, "#FFFFFF", v -> {
-            ConfigManager.saveExoPairing(this,
-                    etUrl.getText().toString(), etToken.getText().toString(), etWs.getText().toString());
-            ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
-            refreshModelSpinner();
-            Toast.makeText(this, "桌面外骨骼连接参数已保存", Toast.LENGTH_SHORT).show();
-            renderActiveTabPanel();
-        });
-        addFlexBtn(pairRow, "📋 剪贴板导入配对", "#1E293B", "#38BDF8", v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence cs = cm.getPrimaryClip().getItemAt(0).getText();
-                if (cs != null) {
-                    try {
-                        JSONObject j = new JSONObject(cs.toString().trim());
-                        String parsedUrl = j.optString("hubUrl",
-                                j.optString("apiBase", j.optString("url", ConfigManager.getHubUrl(this))));
-                        String parsedToken = j.optString("hubToken", j.optString("token", ""));
-                        ConfigManager.saveExoPairing(this,
-                                parsedUrl,
-                                parsedToken,
-                                j.optString("workspaceDir", ""));
-                        org.json.JSONArray cands = j.optJSONArray("hubUrls");
-                        if (cands == null) cands = j.optJSONArray("candidateUrls");
-                        if (cands != null && cands.length() > 0) {
-                            StringBuilder csv = new StringBuilder();
-                            for (int i = 0; i < cands.length(); i++) {
-                                String u = cands.optString(i, "").trim();
-                                if (!u.isEmpty()) {
-                                    if (csv.length() > 0) csv.append(',');
-                                    csv.append(u);
-                                }
-                            }
-                            ConfigManager.saveHubCandidates(this, csv.toString());
-                        }
-                        ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
-                        refreshModelSpinner();
-                        Toast.makeText(this, "已从剪贴板导入桌面外骨骼配对信息", Toast.LENGTH_SHORT).show();
-                        renderActiveTabPanel();
-                        return;
-                    } catch (Exception ignored) {}
-                }
-            }
-            Toast.makeText(this, "剪贴板未检测到配对 JSON ({\"hubUrl\":...,\"hubToken\":...})", Toast.LENGTH_LONG).show();
-        });
-        card.addView(pairRow);
-
-        Button btnAutoFind = makeActionBtn("📡 自动搜寻同 Wi-Fi / 手机热点电脑", "#152936", "#38BDF8");
-        LinearLayout.LayoutParams aflp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        aflp.setMargins(0, dp(8), 0, dp(4));
-        btnAutoFind.setLayoutParams(aflp);
-        btnAutoFind.setOnClickListener(v -> {
-            tvStatus.setText("📡 正在扫描同 Wi-Fi / 热点局域网中的 DSH 外骨骼工作台...");
+            etRemote.setText("");
+            exoRemoteInputDraft = "";
+            tvDynSummary.setText("⏳ 正在发往电脑立即执行：" + cmd);
             new Thread(() -> {
-                String res = ExoRemoteClient.discoverDesktopExoUrl(getApplicationContext());
-                ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
+                ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
+                        getApplicationContext(), cmd, false);
+                String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
+                HarnessSessionStore.appendTimelineEvent(
+                        getApplicationContext(),
+                        sid,
+                        HarnessSessionStore.TYPE_SYSTEM,
+                        "📱 遥控电脑执行",
+                        dr.replyMarkdown,
+                        dr.accepted,
+                        null);
                 runOnUiThread(() -> {
-                    etUrl.setText(ConfigManager.getHubUrl(MainActivity.this));
-                    tvStatus.setText(res);
-                    tvLiveSummary.setText(formatExoLiveStateSummary(ps));
-                    Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
+                    exoLastDynSummary = dr.replyMarkdown;
+                    tvDynSummary.setText(dr.replyMarkdown);
+                    syncSessionBarFromDiskQuietly();
+                    Toast.makeText(MainActivity.this,
+                            dr.accepted ? "✅ 已发给电脑执行" : "⚠ 发送未成功，请检查电脑连接",
+                            Toast.LENGTH_SHORT).show();
                 });
             }).start();
         });
-        card.addView(btnAutoFind);
-
-        // 快捷远控指令栏
-        card.addView(makeFieldLabel("远程操控桌面端 Agent 会话"));
-        LinearLayout cmdRow = new LinearLayout(this);
-        cmdRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] quickCmds = {"/status", "/continue", "/compact"};
-        for (String qc : quickCmds) {
-            addFlexBtn(cmdRow, "▶ " + qc, "#182030", "#4ADE80", v -> {
-                tvStatus.setText("⏳ 正在发送 " + qc + "...");
-                new Thread(() -> {
-                    String ctxMode = ConfigManager.getExoContextMode(getApplicationContext());
-                    String tier = ConfigManager.getExoPreferredTier(getApplicationContext());
-                    String res = ExoRemoteClient.sendRemoteCommand(
-                            getApplicationContext(), qc, ctxMode, tier, null);
-                    String sid = HarnessSessionStore.ensureActiveSession(getApplicationContext()).id;
-                    boolean ok = !res.startsWith("❌") && !res.startsWith("⚠");
-                    HarnessSessionStore.appendTimelineEvent(
-                            getApplicationContext(),
-                            sid,
-                            HarnessSessionStore.TYPE_SYSTEM,
-                            "🖥 桌面外骨骼 · " + qc,
-                            res,
-                            ok,
-                            null);
-                    runOnUiThread(() -> {
-                        tvStatus.setText(res);
-                        syncSessionBarFromDiskQuietly();
-                    });
-                }).start();
-            });
-        }
-        addFlexBtn(cmdRow, "🧠 升维", "#2A1B3D", "#E879F9", v -> {
-            switchTab("chat");
-            CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, "", null);
-        });
-        card.addView(cmdRow);
-
-        // 急单 / 草稿 / 原型沙盘快捷栏
-        LinearLayout shortcutRow = new LinearLayout(this);
-        shortcutRow.setOrientation(LinearLayout.HORIZONTAL);
-        shortcutRow.setPadding(0, dp(6), 0, 0);
-        addFlexBtn(shortcutRow, "⚡ 发急单", "#2B1D0E", "#FBBF24", v ->
-                dispatchExoQuickPrefixedCommand(
-                        "急单：",
-                        "⚡ 发送桌面外骨骼急单（绕过错峰限流）",
-                        "输入急单指令，或先在顶部输入框写好再点此按钮",
-                        tvStatus));
-        addFlexBtn(shortcutRow, "📝 记草稿", "#13232C", "#38BDF8", v ->
+        addFlexBtn(actionRow1, "📝 记入电脑待办草稿", "#13232C", "#38BDF8", v -> {
+            String draft = etRemote.getText().toString().trim();
+            if (!draft.isEmpty()) {
+                etRemote.setText("");
+                exoRemoteInputDraft = "";
+                sendPrefixedExoCommandAsync("草稿：", draft, tvDynSummary);
+            } else {
                 dispatchExoQuickPrefixedCommand(
                         "草稿：",
-                        "📝 写入桌面蓝图草稿本",
-                        "输入草稿想法或待办条目，直达桌面端草稿本",
-                        tvStatus));
-        addFlexBtn(shortcutRow, "🖼 截屏送沙盘", "#18241C", "#4ADE80", v -> {
-            String attached = pendingImageJpegB64;
-            if (attached != null && !attached.trim().isEmpty()) {
-                pendingImageJpegB64 = null;
-                if (btnAttachImage != null) btnAttachImage.setText("🖼");
-                tvStatus.setText("⏳ 正在上传附图到桌面原型沙盘...");
-                new Thread(() -> uploadArtifactToExoSandbox(
-                        attached, "手机附图", "from_exo_tab", tvStatus)).start();
-                return;
+                        "📝 记入电脑待办草稿",
+                        "输入想记下的想法或待办事项，会直接保存到电脑端",
+                        tvDynSummary);
             }
-            tvStatus.setText("⏳ 正在抓取后台副屏画面并送入桌面原型沙盘...");
-            new Thread(() -> {
-                int activeDid = PrivilegeExecutor.getActiveBgDisplayId();
-                String b64 = (activeDid > 0)
-                        ? PrivilegeExecutor.captureBgDisplayJpegBase64(1080, 78)
-                        : "";
-                if (b64 != null && !b64.trim().isEmpty()) {
-                    uploadArtifactToExoSandbox(b64, "后台副屏截图", "bg_virtual_display", tvStatus);
-                } else {
-                    runOnUiThread(() -> {
-                        tvStatus.setText("ℹ 当前没有活跃的后台虚拟副屏画面，可从相册选图送入桌面沙盘。");
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("🖼 截屏送桌面原型沙盘")
-                                .setMessage("当前没有活跃的后台虚拟副屏画面，是否从手机相册选择一张图片或截图上传到桌面原型沙盘？")
-                                .setPositiveButton("从相册选图上传", (d, w) -> {
-                                    pendingSandboxUploadAfterPick = true;
-                                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
-                                    pick.setType("image/*");
-                                    pick.addCategory(Intent.CATEGORY_OPENABLE);
-                                    startActivityForResult(Intent.createChooser(pick, "选择要送入桌面沙盘的图片"), REQ_PICK_IMAGE);
-                                })
-                                .setNegativeButton("取消", null)
-                                .show();
-                    });
-                }
-            }).start();
         });
-        card.addView(shortcutRow);
+        card.addView(actionRow1);
+
+        LinearLayout actionRow2 = new LinearLayout(this);
+        actionRow2.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow2.setPadding(0, 0, 0, dp(8));
+        addFlexBtn(actionRow2, "📷 拍照飞进电脑窗口", "#162A22", "#4ADE80",
+                v -> launchCameraCapture(CAMERA_MODE_EXO));
+        addFlexBtn(actionRow2, "🖼 选相册图传电脑", "#1E2538", "#CBD5E1", v -> {
+            pendingSandboxUploadAfterPick = true;
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("image/*");
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(Intent.createChooser(pick, "选择要传给电脑的图片"), REQ_PICK_IMAGE);
+        });
+        card.addView(actionRow2);
+        card.addView(dynBox);
         layoutTabPanel.addView(card);
 
-        // 算力通道与四级分层选择卡
-        LinearLayout tierCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
-        tierCard.addView(makeSectionHeader("⚡ 算力通道与四级分层选择"));
-
-        tierCard.addView(makeFieldLabel("算力路由通道"));
-        String curRoute = ConfigManager.getExoRouteMode(this);
-        String[][] routeOptions = {
-                {"auto", "📱 优先本机模型"},
-                {"prefer_exo", "🖥 优先桌面外骨骼（免手机 API）"},
-                {"local_only", "🔒 仅本机执行"}
+        final Runnable refreshAction = () -> {
+            tvDynSummary.setText("⏳ 正在刷新电脑最新动态...");
+            new Thread(() -> {
+                ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
+                String summary = formatHumanExoDynamics(ps);
+                runOnUiThread(() -> {
+                    exoLastDynSummary = summary;
+                    tvDynSummary.setText(summary);
+                    renderPendingQuestionsBox(boxPendingQuestions, ps, tvDynSummary);
+                });
+            }).start();
         };
-        addSelectableChipRow(tierCard, routeOptions, curRoute, val -> {
+        btnRefreshDyn.setOnClickListener(v -> refreshAction.run());
+        refreshAction.run();
+    }
+
+    private void renderExoPhoneErrandCard() {
+        LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        card.addView(makeSectionHeader("💻 从电脑指挥这台手机后台查 App"));
+
+        TextView tvGuide = new TextView(this);
+        tvGuide.setText("不用碰手机！直接坐在电脑前对你的电脑 AI 说下面这类话，这台手机就会在看不见的后台屏幕里自动打开软件查好并把截图传回电脑：");
+        tvGuide.setTextColor(Color.parseColor("#CBD5E1"));
+        tvGuide.setTextSize(12f);
+        tvGuide.setPadding(0, dp(4), 0, dp(8));
+        card.addView(tvGuide);
+
+        final String ex1 = "用我连着的手机在后台打开【某应用】搜一下【关键词】，把结果和截图带回来";
+        final String ex2 = "在手机后台打开指定页面，截张真机画面传回电脑预览窗口核对排版";
+
+        Button btnEx1 = makeActionBtn("📋 示例 1：“" + ex1 + "”", "#151B28", "#93C5FD");
+        btnEx1.setTextSize(11.5f);
+        btnEx1.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        btnEx1.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams e1lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        e1lp.setMargins(0, 0, 0, dp(6));
+        btnEx1.setLayoutParams(e1lp);
+        btnEx1.setOnClickListener(v -> copyPlainTextToClipboard("exo_errand_1", ex1, "已复制示例话术 1，可直接发给电脑 AI"));
+        card.addView(btnEx1);
+
+        Button btnEx2 = makeActionBtn("📋 示例 2：“" + ex2 + "”", "#151B28", "#93C5FD");
+        btnEx2.setTextSize(11.5f);
+        btnEx2.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        btnEx2.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams e2lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        e2lp.setMargins(0, 0, 0, dp(8));
+        btnEx2.setLayoutParams(e2lp);
+        btnEx2.setOnClickListener(v -> copyPlainTextToClipboard("exo_errand_2", ex2, "已复制示例话术 2，可直接发给电脑 AI"));
+        card.addView(btnEx2);
+
+        boolean bgReady = PrivilegeExecutor.isShizukuGranted();
+        if (bgReady) {
+            TextView tvReady = new TextView(this);
+            tvReady.setText("✅ 本机后台隐身屏幕已就绪（查 App 时绝不抢你当前手机屏幕）");
+            tvReady.setTextColor(Color.parseColor("#4ADE80"));
+            tvReady.setTextSize(12f);
+            tvReady.setTypeface(null, Typeface.BOLD);
+            tvReady.setBackgroundColor(Color.parseColor("#11261C"));
+            tvReady.setPadding(dp(10), dp(8), dp(10), dp(8));
+            card.addView(tvReady);
+        } else {
+            Button btnEnableBg = makeActionBtn("👉 去开启后台隐身屏幕（开启后查 App 不抢手机屏幕）", "#291E12", "#FBBF24");
+            btnEnableBg.setTextSize(12f);
+            btnEnableBg.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
+            btnEnableBg.setOnClickListener(v -> {
+                switchTab("console");
+                Toast.makeText(this, "请点击「本机无线调试唤醒」或「纯手机 6 位码配对」激活后台隐身屏幕", Toast.LENGTH_LONG).show();
+            });
+            card.addView(btnEnableBg);
+        }
+        layoutTabPanel.addView(card);
+    }
+
+    private void renderExoBrainShareCard() {
+        LinearLayout card = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        card.addView(makeSectionHeader("🧠 手机日常聊天借用电脑大脑（免手机密钥 · 自动防地区拦截）"));
+
+        TextView tvDesc = new TextView(this);
+        tvDesc.setText("在「💬 AI 助手」聊天时，可自由选择优先使用电脑端大模型，或优先本机并在网络受限时自动切换电脑兜底。");
+        tvDesc.setTextColor(Color.parseColor("#94A3B8"));
+        tvDesc.setTextSize(11.5f);
+        tvDesc.setPadding(0, dp(4), 0, dp(6));
+        card.addView(tvDesc);
+
+        String curRoute = ConfigManager.getExoRouteMode(this);
+        String effectiveChip = "prefer_exo".equals(curRoute) ? "prefer_exo" : "auto";
+        String[][] routeOptions = {
+                {"prefer_exo", "🖥 优先让电脑大脑回答（免手机密钥）"},
+                {"auto", "📱 优先手机密钥（失败自动切电脑兜底）"}
+        };
+        addSelectableChipRow(card, routeOptions, effectiveChip, val -> {
             ConfigManager.setExoRouteMode(MainActivity.this, val);
             refreshModelSpinner();
             renderActiveTabPanel();
         });
+        layoutTabPanel.addView(card);
+    }
 
-        tierCard.addView(makeFieldLabel("桌面外骨骼四级算力档位"));
+    private void renderExoAdvancedDrawer() {
+        Button btnToggleAdv = makeActionBtn(
+                (exoAdvancedDrawerOpen ? "▴ 收起进阶控制" : "▾ 展开进阶控制：找电脑特定角色单聊 / 算力档位 / 连接设置"),
+                "#141824", "#94A3B8");
+        btnToggleAdv.setTextSize(11.5f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+        tlp.setMargins(0, dp(4), 0, dp(6));
+        btnToggleAdv.setLayoutParams(tlp);
+        btnToggleAdv.setOnClickListener(v -> {
+            exoAdvancedDrawerOpen = !exoAdvancedDrawerOpen;
+            renderActiveTabPanel();
+        });
+        layoutTabPanel.addView(btnToggleAdv);
+
+        if (!exoAdvancedDrawerOpen) {
+            return;
+        }
+
+        // 1. 4-tier selector & context mode
+        LinearLayout tierCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        tierCard.addView(makeSectionHeader("⚡ 电脑端算力档位与工作模式"));
+
+        tierCard.addView(makeFieldLabel("算力档位"));
         String curTier = ConfigManager.getExoPreferredTier(this);
         String[][] tierOptions = {
                 {"auto", "🤖 自动分级"},
-                {"l1_web", "💬 L1 免费草稿"},
-                {"errand_no_qa", "⚡ L2 外勤快查"},
-                {"l3_main", "🧠 L3 主脑精思"}
+                {"l1_web", "💬 免费草稿"},
+                {"errand_no_qa", "⚡ 外勤快查"},
+                {"l3_main", "🧠 主脑精思"}
         };
         addSelectableChipRow(tierCard, tierOptions, curTier, val -> {
             ConfigManager.setExoPreferredTier(MainActivity.this, val);
@@ -1305,40 +1616,48 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         });
         layoutTabPanel.addView(tierCard);
 
-        // 🎭 DSH 外骨骼工作台角色直聊 (/dialogue) 卡
+        // 2. Role dialogue (总指挥 / 外勤跑腿 / 独立质检, optional ticketId hidden behind toggle)
         LinearLayout dlgCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
-        dlgCard.addView(makeSectionHeader("🎭 桌面外骨骼角色直聊 (/dialogue)"));
+        dlgCard.addView(makeSectionHeader("🎭 找电脑特定角色单聊"));
 
-        final EditText etTarget = makeStyledEdit("@coordinator", "目标角色或工单（如 @coordinator / @worker.errand）", false);
-        final EditText etTicketId = makeStyledEdit("", "可选工单 ID（如 T-101，可留空）", false);
-        final EditText etDialogueMsg = makeStyledEdit("", "输入发给 DSH 外骨骼工作台角色的消息...", false);
+        String[][] roleChips = {
+                {"@coordinator", "总指挥"},
+                {"@worker.errand", "外勤跑腿"},
+                {"@qa.blackbox", "独立质检"}
+        };
+        addSelectableChipRow(dlgCard, roleChips, exoRoleTargetDraft, val -> {
+            exoRoleTargetDraft = val;
+            renderActiveTabPanel();
+        });
+
+        final EditText etDialogueMsg = makeStyledEdit("", "输入发给该角色的消息...", false);
         etDialogueMsg.setSingleLine(false);
         etDialogueMsg.setMinLines(2);
         etDialogueMsg.setMaxLines(4);
-
-        dlgCard.addView(makeFieldLabel("快捷角色选择"));
-        String[][] roleChips = {
-                {"@coordinator", "@coordinator 主控"},
-                {"@worker.errand", "@worker.errand 外勤"},
-                {"@qa.blackbox", "@qa.blackbox 质检"}
-        };
-        addSelectableChipRow(dlgCard, roleChips, etTarget.getText().toString().trim(), val -> {
-            etTarget.setText(val);
-            etTarget.setSelection(val.length());
-        });
-
-        dlgCard.addView(makeFieldLabel("目标角色 (target)"));
-        dlgCard.addView(etTarget);
-        dlgCard.addView(makeFieldLabel("工单 ID (ticketId，可选)"));
-        dlgCard.addView(etTicketId);
-        dlgCard.addView(makeFieldLabel("消息内容"));
         dlgCard.addView(etDialogueMsg);
+
+        final EditText etTicketId = makeStyledEdit(exoTicketDraft, "可选：指定工单编号（一般留空即可）", false);
+        etTicketId.setVisibility(exoTicketDraft.isEmpty() ? View.GONE : View.VISIBLE);
+        Button btnShowTicket = makeActionBtn(
+                etTicketId.getVisibility() == View.VISIBLE ? "▴ 隐藏可选工单编号" : "▸ 指定工单编号（可选）",
+                "#151822", "#64748B");
+        btnShowTicket.setTextSize(11f);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(28));
+        stlp.setMargins(0, dp(6), 0, dp(4));
+        btnShowTicket.setLayoutParams(stlp);
+        btnShowTicket.setOnClickListener(v -> {
+            boolean vis = etTicketId.getVisibility() == View.VISIBLE;
+            etTicketId.setVisibility(vis ? View.GONE : View.VISIBLE);
+            btnShowTicket.setText(vis ? "▸ 指定工单编号（可选）" : "▴ 隐藏可选工单编号");
+        });
+        dlgCard.addView(btnShowTicket);
+        dlgCard.addView(etTicketId);
 
         final TextView tvDialogueFeed = new TextView(this);
         tvDialogueFeed.setText(exoDialogueFeedCache);
         tvDialogueFeed.setTextColor(Color.parseColor("#CBD5E1"));
         tvDialogueFeed.setTextSize(11.5f);
-        tvDialogueFeed.setTypeface(Typeface.MONOSPACE);
         tvDialogueFeed.setTextIsSelectable(true);
         tvDialogueFeed.setBackgroundColor(Color.parseColor("#0D111A"));
         tvDialogueFeed.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -1347,19 +1666,19 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         dlgBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         dlgBtnRow.setPadding(0, dp(8), 0, dp(8));
         addFlexBtn(dlgBtnRow, "📤 发送消息", theme.accent, "#FFFFFF", v -> {
-            String target = etTarget.getText().toString().trim();
             String ticket = etTicketId.getText().toString().trim();
+            exoTicketDraft = ticket;
             String msg = etDialogueMsg.getText().toString().trim();
             if (msg.isEmpty()) {
                 Toast.makeText(this, "请先输入消息内容", Toast.LENGTH_SHORT).show();
                 return;
             }
-            tvDialogueFeed.setText("⏳ 正在投递至 " + (target.isEmpty() ? "@coordinator" : target) + "...");
+            tvDialogueFeed.setText("⏳ 正在发送给 " + exoRoleTargetDraft + "...");
             new Thread(() -> {
                 JSONObject sendRes = ExoRemoteClient.sendRoleDialogue(
-                        getApplicationContext(), target, msg, ticket, false);
+                        getApplicationContext(), exoRoleTargetDraft, msg, ticket, false);
                 JSONObject listRes = sendRes.optBoolean("ok", false)
-                        ? ExoRemoteClient.fetchRoleDialogue(getApplicationContext(), target, ticket, 30)
+                        ? ExoRemoteClient.fetchRoleDialogue(getApplicationContext(), exoRoleTargetDraft, ticket, 30)
                         : null;
                 String formatted = (listRes != null && listRes.optBoolean("ok", false))
                         ? formatDialogueFeed(listRes)
@@ -1375,12 +1694,12 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             }).start();
         });
         addFlexBtn(dlgBtnRow, "🔄 刷新对话流", "#1E293B", "#38BDF8", v -> {
-            String target = etTarget.getText().toString().trim();
             String ticket = etTicketId.getText().toString().trim();
-            tvDialogueFeed.setText("⏳ 正在拉取 DSH 外骨骼工作台对话流...");
+            exoTicketDraft = ticket;
+            tvDialogueFeed.setText("⏳ 正在拉取角色对话流...");
             new Thread(() -> {
                 JSONObject listRes = ExoRemoteClient.fetchRoleDialogue(
-                        getApplicationContext(), target, ticket, 30);
+                        getApplicationContext(), exoRoleTargetDraft, ticket, 30);
                 String formatted = formatDialogueFeed(listRes);
                 runOnUiThread(() -> {
                     exoDialogueFeedCache = formatted;
@@ -1392,14 +1711,374 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
         dlgCard.addView(tvDialogueFeed);
         layoutTabPanel.addView(dlgCard);
 
-        new Thread(() -> {
-            ExoRemoteClient.ProbeStatus ps = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
-            runOnUiThread(() -> {
-                tvStatus.setText((ps.reachable ? "🟢 " : "⚪ ") + ps.message);
-                tvStatus.setTextColor(Color.parseColor(ps.authorized ? "#4ADE80" : (ps.reachable ? "#38BDF8" : "#94A3B8")));
-                tvLiveSummary.setText(formatExoLiveStateSummary(ps));
-            });
-        }).start();
+        // 3. Connection & Pairing settings inside drawer
+        LinearLayout advConnCard = makeCard(theme.card, theme.border, theme.cornerRadiusDp);
+        advConnCard.addView(makeSectionHeader("🔗 连接与配对参数"));
+        advConnCard.addView(buildManualConnectionForm(true));
+        layoutTabPanel.addView(advConnCard);
+    }
+
+    private void renderPendingQuestionsBox(
+            LinearLayout container, ExoRemoteClient.ProbeStatus ps, TextView tvDynSummary) {
+        container.removeAllViews();
+        if (ps == null || ps.statePayload == null) {
+            container.setVisibility(View.GONE);
+            return;
+        }
+        List<JSONObject> pending = ExoRemoteClient.extractPendingQuestions(ps.statePayload);
+        if (pending.isEmpty()) {
+            container.setVisibility(View.GONE);
+            return;
+        }
+        boolean hasRenderable = false;
+        for (JSONObject q : pending) {
+            if (q == null) continue;
+            final String qid = q.optString("questionId", q.optString("id", "")).trim();
+            String prompt = q.optString("question", q.optString("title", "电脑端有决策需要你拍板")).trim();
+            JSONArray opts = q.optJSONArray("options");
+            if (qid.isEmpty() || opts == null || opts.length() == 0) continue;
+            hasRenderable = true;
+
+            LinearLayout qCard = makeCard("#1C160C", "#F59E0B", 8);
+            TextView tvQ = new TextView(this);
+            tvQ.setText("⏳ 待你拍板：" + prompt);
+            tvQ.setTextColor(Color.parseColor("#FBBF24"));
+            tvQ.setTextSize(12.5f);
+            tvQ.setTypeface(null, Typeface.BOLD);
+            tvQ.setPadding(0, 0, 0, dp(6));
+            qCard.addView(tvQ);
+
+            for (int i = 0; i < opts.length(); i++) {
+                final int oneBased = i + 1;
+                Object rawOpt = opts.opt(i);
+                String optLabel = (rawOpt instanceof JSONObject)
+                        ? ((JSONObject) rawOpt).optString("label",
+                                ((JSONObject) rawOpt).optString("title", "选项 " + oneBased))
+                        : String.valueOf(rawOpt);
+                Button b = makeActionBtn("✅ 点选拍板：" + oneBased + ". " + optLabel, "#166534", "#FFFFFF");
+                b.setTextSize(12f);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+                blp.setMargins(0, dp(4), 0, 0);
+                b.setLayoutParams(blp);
+                b.setOnClickListener(v -> {
+                    b.setEnabled(false);
+                    b.setText("⏳ 正在回传拍板...");
+                    new Thread(() -> {
+                        String res = ExoRemoteClient.decideQuestion(getApplicationContext(), qid, oneBased);
+                        ExoRemoteClient.ProbeStatus nextPs = ExoRemoteClient.probeAndFetchState(getApplicationContext(), false);
+                        String nextSummary = formatHumanExoDynamics(nextPs);
+                        runOnUiThread(() -> {
+                            exoLastDynSummary = nextSummary;
+                            tvDynSummary.setText(nextSummary);
+                            renderPendingQuestionsBox(container, nextPs, tvDynSummary);
+                            Toast.makeText(MainActivity.this, "✅ 已拍板：" + res, Toast.LENGTH_SHORT).show();
+                        });
+                    }).start();
+                });
+                qCard.addView(b);
+            }
+            container.addView(qCard);
+        }
+        container.setVisibility(hasRenderable ? View.VISIBLE : View.GONE);
+    }
+
+    private String formatHumanExoDynamics(ExoRemoteClient.ProbeStatus ps) {
+        if (ps == null) {
+            return "暂未拉取到电脑状态，点击右上角「🔄 刷新动态」同步。";
+        }
+        if (!ps.reachable) {
+            return "⚪ 暂未连上电脑端（请确认电脑和手机在同一 Wi-Fi 或热点下，或点右上角「⚙ 连接设置」重新搜寻）。";
+        }
+        if (!ps.authorized) {
+            return "🟡 已探测到电脑端，但需要更新配对密钥，请点右上角「⚙ 连接设置」重新导入配对。";
+        }
+        String desktopName = ConfigManager.prefs(this).getString("hub_desktop_name", "").trim();
+        String hostText = desktopName.isEmpty() ? "你的电脑" : desktopName;
+        if (ps.statePayload == null) {
+            return "🟢 " + hostText + " 在线，随时待命接收指令。";
+        }
+        JSONObject st = ps.statePayload;
+        JSONArray workers = st.optJSONArray("workers");
+        if (workers == null) workers = st.optJSONArray("members");
+        if (workers == null && st.optJSONObject("swarm") != null) {
+            workers = st.optJSONObject("swarm").optJSONArray("members");
+        }
+        JSONArray tasks = st.optJSONArray("tasks");
+        if (tasks == null) tasks = st.optJSONArray("tickets");
+        int workerCount = workers != null ? workers.length() : 0;
+        int taskCount = tasks != null ? tasks.length() : 0;
+        List<JSONObject> pending = ExoRemoteClient.extractPendingQuestions(st);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("🟢 ").append(hostText).append(" 在线待命中");
+        if (workerCount > 0 || taskCount > 0) {
+            sb.append(" · 协同成员 ").append(workerCount).append(" 位 · 当前任务 ").append(taskCount).append(" 项");
+        }
+        if (!pending.isEmpty()) {
+            sb.append("\n⏳ 有 ").append(pending.size()).append(" 项问题正等你拍板（请看下方按钮）");
+        } else {
+            sb.append("\n✅ 当前没有需要你审批的卡点，可以直接在上方派活或传图。");
+        }
+        return sb.toString();
+    }
+
+    private void startExoVoiceRemoteCapture(EditText etRemote, Button btnMic, TextView tvStatus) {
+        if (UniversalVoiceEngine.isListening()) {
+            manualVoiceStop = true;
+            UniversalVoiceEngine.finishAndCommitNow(this);
+            btnMic.setText("🎙");
+            btnMic.setTextColor(Color.parseColor("#4ADE80"));
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestMicrophonePermission();
+            return;
+        }
+        manualVoiceStop = false;
+        UniversalVoiceEngine.startDirectListening(getApplicationContext(), new UniversalVoiceEngine.VoiceCallback() {
+            @Override public void onListeningStarted(String engineBadge) {
+                runOnUiThread(() -> {
+                    btnMic.setText("⏹");
+                    btnMic.setTextColor(Color.parseColor("#F87171"));
+                    tvStatus.setText("🎙 正在听你说话（" + engineBadge + "）…");
+                });
+            }
+            @Override public void onVolumeLevel(int level0To100) {}
+            @Override public void onPartialTranscript(String partialText) {
+                runOnUiThread(() -> {
+                    if (partialText != null && !partialText.trim().isEmpty()) {
+                        etRemote.setText(partialText.trim());
+                        etRemote.setSelection(etRemote.getText().length());
+                    }
+                });
+            }
+            @Override public void onFinalTranscript(String finalText, String engineBadge) {
+                runOnUiThread(() -> {
+                    btnMic.setText("🎙");
+                    btnMic.setTextColor(Color.parseColor("#4ADE80"));
+                    String clean = finalText != null ? finalText.trim() : "";
+                    if (!clean.isEmpty()) {
+                        exoRemoteInputDraft = clean;
+                        etRemote.setText(clean);
+                        etRemote.setSelection(clean.length());
+                        tvStatus.setText("✅ 已识别语音指令，点击「🚀 发给电脑立即执行」即可发送");
+                    }
+                });
+            }
+            @Override public void onRawAudioReadyForOnePass(byte[] wavBytes, String engineBadge) {
+                runOnUiThread(() -> {
+                    btnMic.setText("🎙");
+                    btnMic.setTextColor(Color.parseColor("#4ADE80"));
+                    tvStatus.setText("⏳ 正在上传语音并转交电脑执行…");
+                });
+                new Thread(() -> {
+                    long ts = System.currentTimeMillis();
+                    String wavB64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP);
+                    JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                            getApplicationContext(), wavB64, "audio/wav", "remote_voice_" + ts + ".wav", "语音遥控指令");
+                    String cmd = CommandCoordinator.appendArtifactReference(
+                            "请听取手机刚录制的语音指令并直接执行与回复",
+                            art,
+                            "手机遥控录音附件");
+                    ExoRemoteClient.DelegateResult dr = ExoRemoteClient.delegatePromptToExo(
+                            getApplicationContext(), cmd, false);
+                    runOnUiThread(() -> {
+                        exoLastDynSummary = dr.replyMarkdown;
+                        tvStatus.setText(dr.replyMarkdown);
+                    });
+                }).start();
+            }
+            @Override public void onSwitchToImeAutoVoice() {
+                runOnUiThread(() -> {
+                    btnMic.setText("🎙");
+                    btnMic.setTextColor(Color.parseColor("#4ADE80"));
+                    etRemote.requestFocus();
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(etRemote, 0);
+                });
+            }
+            @Override public void onVoiceError(String errorMsg) {
+                runOnUiThread(() -> {
+                    btnMic.setText("🎙");
+                    btnMic.setTextColor(Color.parseColor("#4ADE80"));
+                    if (errorMsg != null && !errorMsg.trim().isEmpty()) {
+                        Toast.makeText(MainActivity.this, errorMsg, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void openImportPairingOrScanDialog() {
+        String clipText = readClipboardPlainText();
+        ExoRemoteClient.PairingParseResult clipParsed = ExoRemoteClient.parsePairingPayload(clipText);
+        boolean hasUsableClip = clipParsed != null && clipParsed.ok && !"pairing_code".equals(clipParsed.kind);
+
+        List<String> items = new ArrayList<>();
+        if (hasUsableClip) {
+            items.add("✅ 立即导入剪贴板里的配对信息");
+        } else {
+            items.add("📋 从剪贴板导入配对信息");
+        }
+        items.add("📷 扫码连接电脑（调用扫码器）");
+        items.add("✏ 手动粘贴配对链接 / JSON / 引导卡");
+
+        new AlertDialog.Builder(this)
+                .setTitle("导入电脑配对或扫码连接")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    if (which == 0) {
+                        if (clipText.isEmpty()) {
+                            Toast.makeText(this, "剪贴板为空，请先在电脑端复制配对信息或引导卡", Toast.LENGTH_LONG).show();
+                        } else {
+                            importPairingStringAndRefresh(clipText);
+                        }
+                    } else if (which == 1) {
+                        launchQrScannerWithFallback();
+                    } else {
+                        showManualPairingPasteDialog();
+                    }
+                })
+                .show();
+    }
+
+    private void launchQrScannerWithFallback() {
+        Intent scan = new Intent("com.google.zxing.client.android.SCAN");
+        scan.putExtra("SCAN_MODE", "QR_CODE_MODE");
+        try {
+            startActivityForResult(scan, REQ_SCAN_QR);
+        } catch (ActivityNotFoundException e) {
+            new AlertDialog.Builder(this)
+                    .setTitle("📷 未检测到独立扫码器")
+                    .setMessage("本机未安装支持直接回传结果的扫码应用。你可以用系统相机/微信扫一扫识别电脑二维码后复制链接，再点下方按钮直接粘贴连接。")
+                    .setPositiveButton("✏ 粘贴扫码链接", (d, w) -> showManualPairingPasteDialog())
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打开扫码器失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+            showManualPairingPasteDialog();
+        }
+    }
+
+    private void showManualPairingPasteDialog() {
+        EditText et = makeStyledEdit("", "粘贴配对 JSON、扫码链接或 AI 引导卡内容...", false);
+        et.setSingleLine(false);
+        et.setMinLines(3);
+        new AlertDialog.Builder(this)
+                .setTitle("粘贴电脑配对信息")
+                .setView(et)
+                .setPositiveButton("立即连接", (d, w) -> importPairingStringAndRefresh(et.getText().toString()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importPairingStringAndRefresh(String rawText) {
+        ExoRemoteClient.PairingParseResult parsed = ExoRemoteClient.parsePairingPayload(rawText);
+        if (parsed == null || !parsed.ok) {
+            Toast.makeText(this, parsed != null && !parsed.error.isEmpty()
+                    ? parsed.error : "未识别到有效配对信息", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if ("pairing_code".equals(parsed.kind)) {
+            Toast.makeText(this,
+                    "请在电脑端点击「搜寻手机」并输入本机显示的 6 位配对码: " + ConfigManager.getOrCreateHubPairCode(this),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        ExoRemoteClient.applyPairingPayload(this, parsed);
+        ExoRemoteClient.startOrEnsureMobileWorkerLoop(getApplicationContext());
+        refreshModelSpinner();
+        Toast.makeText(this, "✅ 已导入电脑端配对信息", Toast.LENGTH_SHORT).show();
+        renderActiveTabPanel();
+    }
+
+    private String readClipboardPlainText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).getText();
+                if (cs != null) return cs.toString().trim();
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private void copyPlainTextToClipboard(String label, String text, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text != null ? text : ""));
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "无法访问系统剪贴板", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchCameraCapture(int cameraMode) {
+        Uri uri = CameraCaptureProvider.createCaptureUri(this);
+        if (uri == null) {
+            Toast.makeText(this, "无法创建临时拍照文件路径", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pendingCameraUri = uri;
+        pendingCameraMode = cameraMode;
+        Intent cap = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        cap.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+        cap.setClipData(ClipData.newRawUri("camera_capture", uri));
+        cap.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            startActivityForResult(cap, REQ_CAPTURE_CAMERA);
+        } catch (ActivityNotFoundException e) {
+            pendingCameraUri = null;
+            pendingCameraMode = 0;
+            Toast.makeText(this, "未找到可用的系统相机应用，请改用相册选图", Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            pendingCameraUri = null;
+            pendingCameraMode = 0;
+            Toast.makeText(this, "启动相机失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void promptNoteAndSendToExo(final String imageB64, final String defaultLabel) {
+        final EditText etNote = makeStyledEdit("", "可选：写一句说明（如：按这张草图改界面），留空直接发送", false);
+        etNote.setSingleLine(false);
+        etNote.setMinLines(2);
+        new AlertDialog.Builder(this)
+                .setTitle("📷 传图到电脑预览窗口")
+                .setView(etNote)
+                .setPositiveButton("🚀 发送并唤醒电脑", (d, w) -> {
+                    final String note = etNote.getText().toString().trim();
+                    Toast.makeText(MainActivity.this, "⏳ 正在飞传照片到电脑窗口...", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        JSONObject art = ExoRemoteClient.uploadMobileArtifact(
+                                getApplicationContext(),
+                                imageB64,
+                                defaultLabel,
+                                "",
+                                note.isEmpty() ? defaultLabel : note,
+                                null);
+                        boolean ok = art.optBoolean("ok", false);
+                        if (ok) {
+                            String wakePrompt = CommandCoordinator.appendArtifactReference(
+                                    note.isEmpty() ? "我刚用手机传了一张照片进预览窗口，请查看并处理" : note,
+                                    art,
+                                    "手机现场传图附件");
+                            ExoRemoteClient.sendRoleDialogue(
+                                    getApplicationContext(), "@coordinator", wakePrompt, "", false);
+                        }
+                        String msg = ok
+                                ? "✅ 照片已飞进电脑预览窗口并唤醒总指挥"
+                                : ("⚠ 传图失败: " + art.optString("error", "请检查电脑连接"));
+                        runOnUiThread(() -> {
+                            exoLastDynSummary = msg;
+                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                            if ("exo".equals(activeTab)) renderActiveTabPanel();
+                        });
+                    }).start();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void dispatchExoQuickPrefixedCommand(
@@ -2083,7 +2762,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 btnVoiceInput.setTextColor(Color.parseColor("#4ADE80"));
             }
             if (etInput != null) {
-                etInput.setHint("输入指令或说话（常用操作本地秒执行，复杂任务交给 AI）...");
+                etInput.setHint("说句话或输入指令…");
             }
         });
     }
@@ -2206,6 +2885,7 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
 
     private void openAttachmentMenu() {
         List<String> labels = new ArrayList<>();
+        labels.add("📷 现场拍照（发给 AI）");
         labels.add("🖼 从相册选择图片 / 截图");
         labels.add("📸 立即抓取当前画面");
         labels.add("📐 0 流量自检当前界面排版裁切");
@@ -2217,11 +2897,14 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                 .setTitle("多模态与智能调度工具")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
                     if (which == 0) {
+                        launchCameraCapture(CAMERA_MODE_CHAT);
+                    } else if (which == 1) {
+                        pendingSandboxUploadAfterPick = false;
                         Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
                         pick.setType("image/*");
                         pick.addCategory(Intent.CATEGORY_OPENABLE);
                         startActivityForResult(Intent.createChooser(pick, "选择要发送给 AI 助手的图片"), REQ_PICK_IMAGE);
-                    } else if (which == 1) {
+                    } else if (which == 2) {
                         Toast.makeText(this, "正在抓取并压缩画面...", Toast.LENGTH_SHORT).show();
                         new Thread(() -> {
                             Bitmap bmp = VisionGateway.captureAppOrDeviceScreen(getApplicationContext(), MainActivity.this);
@@ -2238,19 +2921,19 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
                                 }
                             });
                         }).start();
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         switchTab("chat");
                         new Thread(() -> {
                             JSONObject rep = UiLayoutInspector.inspectCurrentActivityJson(MainActivity.this);
                             runOnUiThread(() -> addBubble("📐 UI 几何排版自检",
                                     "```json\n" + rep.toString() + "\n```", false));
                         }).start();
-                    } else if (which == 3) {
+                    } else if (which == 4) {
                         String cur = etInput.getText().toString().trim();
                         etInput.setText("");
                         switchTab("chat");
                         CommandCoordinator.dispatchEscalatedToMainBrainAsync(this, cur);
-                    } else if (which == 4) {
+                    } else if (which == 5) {
                         pendingImageJpegB64 = null;
                         btnAttachImage.setText("🖼");
                         Toast.makeText(this, "已取消图片附件", Toast.LENGTH_SHORT).show();
@@ -2268,13 +2951,15 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             pendingSandboxUploadAfterPick = false;
             new Thread(() -> {
                 VisionGateway.ImagePayload payload = VisionGateway.compressImageToJpegBase64(
-                        getApplicationContext(), uri, null);
+                        getApplicationContext(), uri, null, uploadToSandbox ? 1440 : 1024);
                 if (uploadToSandbox) {
-                    if (payload != null) {
-                        uploadArtifactToExoSandbox(payload.base64, "手机相册附图", "from_gallery", null);
-                    } else {
-                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "图片读取失败", Toast.LENGTH_SHORT).show());
-                    }
+                    runOnUiThread(() -> {
+                        if (payload != null) {
+                            promptNoteAndSendToExo(payload.base64, "手机相册附图");
+                        } else {
+                            Toast.makeText(MainActivity.this, "图片读取失败", Toast.LENGTH_SHORT).show();
+                        }
+                    });
                     return;
                 }
                 runOnUiThread(() -> {
@@ -2290,6 +2975,56 @@ public class MainActivity extends Activity implements CommandCoordinator.UiSink 
             }).start();
         } else if (requestCode == REQ_PICK_IMAGE) {
             pendingSandboxUploadAfterPick = false;
+        } else if (requestCode == REQ_CAPTURE_CAMERA) {
+            final Uri capUri = pendingCameraUri;
+            final int camMode = pendingCameraMode;
+            pendingCameraUri = null;
+            pendingCameraMode = 0;
+            if (resultCode != RESULT_OK) {
+                if (capUri != null) {
+                    File f = CameraCaptureProvider.resolveCaptureFile(getApplicationContext(), capUri);
+                    if (f != null && f.exists()) f.delete();
+                }
+                return;
+            }
+            new Thread(() -> {
+                VisionGateway.ImagePayload payload = null;
+                if (capUri != null) {
+                    payload = VisionGateway.compressImageToJpegBase64(
+                            getApplicationContext(), capUri, null, 1440);
+                }
+                if (payload == null && data != null && data.getExtras() != null) {
+                    Object rawThumb = data.getExtras().get("data");
+                    if (rawThumb instanceof Bitmap) {
+                        payload = VisionGateway.compressImageToJpegBase64(
+                                getApplicationContext(), null, (Bitmap) rawThumb, 1440);
+                    }
+                }
+                if (capUri != null) {
+                    File f = CameraCaptureProvider.resolveCaptureFile(getApplicationContext(), capUri);
+                    if (f != null && f.exists()) f.delete();
+                }
+                final VisionGateway.ImagePayload finalPayload = payload;
+                runOnUiThread(() -> {
+                    if (finalPayload == null) {
+                        Toast.makeText(MainActivity.this, "拍照读取失败，请重试", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (camMode == CAMERA_MODE_EXO) {
+                        promptNoteAndSendToExo(finalPayload.base64, "手机现场拍照");
+                    } else {
+                        pendingImageJpegB64 = finalPayload.base64;
+                        if (btnAttachImage != null) btnAttachImage.setText("🖼✓");
+                        addSystemNote("📷 已拍照并压缩附加（" + finalPayload.width + "x" + finalPayload.height
+                                + ", " + Math.max(1, finalPayload.byteLen / 1024) + "KB），输入描述后点「执行」即可发送。");
+                    }
+                });
+            }).start();
+        } else if (requestCode == REQ_SCAN_QR && resultCode == RESULT_OK && data != null) {
+            String scanned = data.getStringExtra("SCAN_RESULT");
+            if (scanned != null && !scanned.trim().isEmpty()) {
+                importPairingStringAndRefresh(scanned.trim());
+            }
         }
     }
 

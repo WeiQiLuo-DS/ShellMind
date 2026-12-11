@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="ShellMind · 随身外骨骼 v3.2.0 在线交互架构演示：免 Root 安卓随身 AI 管家、纯手机 6 位码 SPAKE2 无线激活、2×2 视频关键帧识图、0-API 语音与桌面外骨骼工作台 (dsh-exoskeleton) 协同" />
-  <title>ShellMind · 随身外骨骼 v3.2.0 · 在线交互架构演示</title>
+  <meta name="description" content="ShellMind · 随身外骨骼 v3.2.1 在线交互架构演示：免 Root 安卓随身 AI 管家、第 2 标签「🖥 电脑联动」双态三卡驾驶舱、📷 拍照飞进电脑窗口、自动电脑大脑兜底、本地语音优先与 2×2 视频关键帧识图" />
+  <title>ShellMind · 随身外骨骼 v3.2.1 · 在线交互架构演示</title>
   <style>
     :root {
       --bg: #070a11;
@@ -440,7 +440,7 @@
 
     /* Input Bar */
     .app-inputbar {
-      padding: 8px 8px;
+      padding: 6px 8px;
       background: #0f1523;
       border-top: 1px solid #1e293b;
       display: flex;
@@ -454,19 +454,19 @@
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 10px;
-      padding: 7px 9px;
-      font-size: 11.8px;
+      padding: 6px 9px;
+      font-size: 11.5px;
       outline: none;
     }
     .app-inputbar input:focus { border-color: var(--gold); }
     .icon-pill {
-      width: 32px;
-      height: 32px;
+      width: 30px;
+      height: 30px;
       border-radius: 9px;
       border: 1px solid var(--border);
       background: var(--bg-card);
       color: var(--text);
-      font-size: 14px;
+      font-size: 13.5px;
       display: grid;
       place-items: center;
       cursor: pointer;
@@ -672,8 +672,8 @@
     <div class="brand">
       <div class="brand-badge">🦴</div>
       <div>
-        <h1>ShellMind · 随身外骨骼 <span>v3.2.0</span></h1>
-        <p id="subtitleText">免 Root 安卓随身外骨骼 AI 助手 · 通用自描述 MCP 伴侣 &amp; DSH 外骨骼工作台 (`dsh-exoskeleton`) 无线协同 · 100% 离线单文件演示</p>
+        <h1>ShellMind · 随身外骨骼 <span>v3.2.1</span></h1>
+        <p id="subtitleText">免 Root 安卓随身 AI 管家 · 第 2 标签「🖥 电脑联动」双态三卡驾驶舱 · 通用自描述 MCP 伴侣 · 100% 离线单文件演示</p>
       </div>
     </div>
     <div class="top-actions">
@@ -695,8 +695,8 @@
       <div class="scenario-list" id="scenarioList"></div>
 
       <div class="philosophy-box">
-        <strong id="lblPhilosophyTitle">v3.2.0 随身外骨骼架构：纯手机激活 + 多模态 + 桌面外骨骼</strong>
-        <span id="lblPhilosophyBody">100% 零商业包名与零固定端口硬编码：支持 Android 11+ 纯手机 6 位码 SPAKE2 通知栏免电脑激活、主界面 🎙 语音直听 + 🗣 连续语音 + 0-API WAV 语音直传、🖼 附图与短视频 2×2 关键帧识图、0 节点副屏视觉兜底、标准 Streamable-HTTP MCP (`/mcp`) 与 DSH 外骨骼工作台 (`dsh-exoskeleton`) 双向协同。</span>
+        <strong id="lblPhilosophyTitle">v3.2.1 随身外骨骼架构：电脑联动三卡驾驶舱 + 自动兜底 + 本地语音优先</strong>
+        <span id="lblPhilosophyBody">第 2 标签升级为「🖥 电脑联动」双态驾驶舱（连接设置折叠、📱 手机遥控电脑 &amp; 📷 拍照飞进电脑窗口、💻 电脑指挥手机后台查 App、🧠 手机聊天借用电脑大脑），支持直连受限自动故障转移电脑大脑与大白话中文报错、本地 ASR 优先与 "🎙 [语音指令]" 标题自愈、以及精简 1 行底部输入栏。</span>
       </div>
     </section>
 
@@ -716,7 +716,7 @@
         <div class="app-topbar">
           <div class="app-title-wrap">
             <span class="dot"></span>
-            <span id="appTitle">ShellMind · 随身外骨骼 v3.2.0</span>
+            <span id="appTitle">ShellMind · 随身外骨骼 v3.2.1</span>
           </div>
           <div class="app-top-btns">
             <button class="mini-btn" id="btnContinuousVoice" onclick="toggleContinuousVoice()" title="开关连续语音对话模式">🗣 连续语音</button>
@@ -738,9 +738,9 @@
 
         <div class="app-inputbar" id="appInputBar">
           <button class="icon-pill" onclick="triggerChatImageToSandbox()" title="聊天发图 / 传桌面外骨骼沙盘" style="color:var(--cyan);">🖼</button>
-          <button class="icon-pill" onclick="triggerMainVoiceInput()" title="主界面直接说话（支持 0-API WAV 直传桌面外骨骼）" style="color:var(--green);">🎙</button>
-          <input id="chatInput" type="text" placeholder="输入指令、粘贴短链或点 🎙 说话..." onkeydown="if(event.key==='Enter')sendChatInput();" />
-          <button class="btn-gold" onclick="sendChatInput()" id="btnSend">发送</button>
+          <button class="icon-pill" onclick="triggerMainVoiceInput()" title="本地 ASR 优先 / 0-API WAV 直传电脑" style="color:var(--green);">🎙</button>
+          <input id="chatInput" type="text" placeholder="说句话或输入指令…" onkeydown="if(event.key==='Enter')sendChatInput();" />
+          <button class="btn-gold" style="padding:6px 10px;" onclick="sendChatInput()" id="btnSend">发送</button>
         </div>
 
         <!-- Floating Voice Pod -->
@@ -774,12 +774,12 @@
       </div>
       <div class="pipeline-log" id="pipelineLog"></div>
       <div class="arch-strip" id="archStrip">
-        <strong>核心模块映射 (`v3.2.0`)：</strong><br />
-        • <code>WirelessAdbPairer</code> (Android 11+ 纯本机 SPAKE2 + TLS 1.3 + 通知栏 6 位码免电脑激活) &amp; <code>SelfAdbReviver</code><br />
+        <strong>核心模块映射 (`v3.2.1`)：</strong><br />
+        • <code>MainActivity</code> (第 2 标签「🖥 电脑联动」双态 3 卡驾驶舱 + 折叠 <code>⚙ 连接设置</code> + 1 行底部输入栏) &amp; <code>WirelessAdbPairer</code><br />
         • <code>MobileCompanionServer</code> (`/mcp` JSON-RPC 2.0 / `/companion/manifest` / `/companion/skill.md` / `DSH_EXOSKELETON_DISCOVER` + `_shellmind._tcp.` mDNS)<br />
-        • <code>ShareLinkResolver</code> (图文/视频流字幕 + <code>MediaMetadataRetriever</code> 2×2 关键帧故事板) &amp; <code>UniversalVoiceEngine</code> (0-API WAV 语音直传)<br />
-        • <code>BgVirtualDisplayManager</code> (`PUBLIC` 副屏 / 0 节点自动截图视觉兜底 / 付款红线) &amp; <code>StockAssistantScaffold</code> (原厂助手闭环回读)<br />
-        • <code>ExoRemoteClient</code> (`dsh-exoskeleton` `_dsh-exoskeleton._tcp.` mDNS / `hubUrl`/`hubUrls`/`hubToken` / 四级路由 / `/remote/mobile/artifact`) &amp; <code>ExoBridgeReceiver</code> (`DUMP`)
+        • <code>AiRouterClient</code> (直连受限自动 Failover 至桌面外骨骼 + 大白话地区限制报错) &amp; <code>UniversalVoiceEngine</code> (本地 ASR 优先 + 0-API WAV 直传)<br />
+        • <code>HarnessSessionStore</code> (`"🎙 [语音指令]"` 标题自愈 / `/compact` / `/export`) &amp; <code>BgVirtualDisplayManager</code> (`PUBLIC` 副屏 / 0 节点视觉兜底)<br />
+        • <code>ExoRemoteClient</code> (`📷 拍照飞进电脑窗口` / `/remote/mobile/artifact` / 四级路由 / `/dialogue`) &amp; <code>ExoBridgeReceiver</code> (`DUMP`)
       </div>
     </section>
   </main>
@@ -797,20 +797,20 @@
       },
       {
         id: 's2',
-        tag: '场景 2 · 通用 MCP & 桌面外骨骼',
-        titleZh: '📋 复制 AI 接入引导卡 + /mcp + DSH 外骨骼工作台协同',
-        titleEn: 'AI Onboarding Card + /mcp + DSH Exoskeleton Collaboration',
-        descZh: '切入「🖥 桌面外骨骼」演练 v3.2.0 标准 /mcp、/companion/manifest、/companion/skill.md 与「📋 复制 AI 接入引导卡」，体验随机动态端口协商、语音/附图直传沙盘与升维交主脑。',
-        descEn: 'Explore v3.2.0 self-describing /mcp, /companion/manifest, /companion/skill.md, AI Onboarding Card, dynamic port negotiation, and DSH Exoskeleton pairing.',
+        tag: '场景 2 · 🖥 电脑联动（第 2 标签）',
+        titleZh: '双态 3 卡驾驶舱：遥控电脑 + 📷 拍照飞进电脑窗口 + /mcp',
+        titleEn: 'Tab #2 PC Link: 3-Card Cockpit + Camera Snapshot + /mcp',
+        descZh: '切入第 2 个标签「🖥 电脑联动」，折叠 ⚙ 连接设置，一眼体验 📱 手机遥控电脑 & 📷 拍照飞进电脑窗口、💻 电脑指挥手机后台查 App、🧠 手机聊天借用电脑大脑与受限自动兜底。',
+        descEn: 'Explore Tab #2 PC Link (v3.2.1): collapsed connection settings + 3 bidirectional cards (PC remote + camera snapshot to PC, PC-driven phone background errands via /mcp, and auto-failover to PC brain).',
         tab: 'exo'
       },
       {
         id: 's3',
-        tag: '场景 3 · 多模态 & 6 位码免电脑激活',
-        titleZh: '📱 本机 6 位码免电脑激活 · 🎬 2×2 视频帧 · 🖼/🎙 直传沙盘',
-        titleEn: 'Pure-Phone 6-Digit Pairing · 2x2 Video Storyboard · Image/Voice to Sandbox',
-        descZh: '一站式演练 Android 11+ 通知栏 6 位无线调试配对、短视频链接 2×2 关键帧识图、以及主界面 🖼 发图 / 🎙 0-API 语音直传桌面外骨骼沙盘。',
-        descEn: 'Interactive simulation of pure-phone SPAKE2 6-digit pairing, 2x2 video keyframe extraction, and chat image/WAV voice forwarding to Desktop Exoskeleton.',
+        tag: '场景 3 · 多模态 / 本地 ASR / Failover',
+        titleZh: '📱 6 位码激活 · 🎬 2×2 视频帧 · 🎙 本地 ASR 标题自愈 · 自动兜底',
+        titleEn: '6-Digit Pairing · 2x2 Video Frames · Local ASR & Auto Failover',
+        descZh: '一站式演练 Android 11+ 通知栏 6 位无线调试配对、2×2 视频关键帧、本地 ASR 优先与 "🎙 [语音指令]" 标题自愈、以及直连受限自动借用电脑大脑。',
+        descEn: 'Interactive simulation of pure-phone SPAKE2 6-digit pairing, 2x2 video keyframes, local ASR priority with voice title healing, and geo-block PC failover.',
         tab: 'chat'
       },
       {
@@ -852,6 +852,8 @@
       companionRunning: true,
       shizukuReady: true,
       continuousVoice: false,
+      pcConnected: true,
+      exoSettingsOpen: false,
       pairCode: '482916',
       exoRoute: 'prefer_exo',
       exoTier: 'auto',
@@ -918,10 +920,10 @@
 
     const TABS = [
       { id: 'chat', zh: '💬 AI 助手', en: '💬 AI Chat' },
+      { id: 'exo', zh: '🖥 电脑联动', en: '🖥 PC Link' },
       { id: 'assets', zh: '🗂 功能清单', en: '🗂 Assets' },
       { id: 'console', zh: '🎛 快捷开关', en: '🎛 Console' },
-      { id: 'memory', zh: '📒 备忘与习惯', en: '📒 Memory' },
-      { id: 'exo', zh: '🖥 桌面外骨骼', en: '🖥 Desktop Exo' }
+      { id: 'memory', zh: '📒 备忘与习惯', en: '📒 Memory' }
     ];
 
     function getActiveSession() {
@@ -1035,32 +1037,88 @@
       renderAll();
     }
 
+    function triggerCameraSnapshotToPc() {
+      const hubUrl = 'http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2/remote/mobile/artifact';
+      state.dialogueFeed.push('[刚刚] 📷 拍照飞进电脑窗口 -> ' + hubUrl + ' (source=camera_snapshot, 960px JPEG)');
+      state.dialogueFeed.push('[刚刚] @coordinator -> human:mobile: 已在电脑窗口弹出你刚拍的照片，正在为你解读并整理要点！');
+      addLog('ExoRemoteClient (📷 拍照飞进电脑窗口)', '相机直拍 JPEG 飞传至桌面端工作窗口 (' + hubUrl + ') -> 200 OK', 'gold');
+      renderAll();
+    }
+
+    function simulatePcCheckPhoneApp() {
+      const mcpUrl = 'http://' + state.companionHost + ':' + state.companionPort + '/mcp';
+      state.dialogueFeed.push('[刚刚] 💻 电脑 AI -> ' + mcpUrl + ': tools/call mobile_search(app="本地生活", query="附近高分评价")');
+      state.dialogueFeed.push('[刚刚] 📱 手机后台副屏 -> 电脑: 已在隐身副屏查好 3 家评分 4.8+ 店铺（未打扰手机主屏幕）。');
+      addLog('MobileCompanionServer (/mcp)', '电脑调用 mobile_search + mobile_snapshot 借手机后台副屏查 App，主屏零抢占', 'cyan');
+      renderAll();
+    }
+
+    function simulateGeoBlockFailover() {
+      state.activeTab = 'chat';
+      const s = getActiveSession();
+      s.messages.push({ role: 'user', meta: '刚刚 · 直连模型受限测试', text: '帮我整理下周的出行规划并对比机票价格' });
+      s.messages.push({
+        role: 'system',
+        meta: 'AiRouterClient · 自动电脑兜底 (Failover)',
+        text: '⚠ 检测到手机直连通道提示地区限制（「当前网络地区暂不支持直连访问该模型」），已自动故障转移至已连上的电脑大脑接力作答！'
+      });
+      s.messages.push({
+        role: 'assistant',
+        meta: '刚刚 · 🧠 已自动切换电脑大脑兜底',
+        text: '已无缝借用电脑端 **DSH 外骨骼工作台** 接力完成：为你生成了 3 套下周出行比价方案，手机端无需任何手动重发。',
+        canEscalate: true
+      });
+      addLog('AiRouterClient (Geo-Block Failover)', '将地区限制错误翻译为大白话中文，并自动故障转移至 DSH 外骨骼工作台 :' + state.desktopHubPort, 'green');
+      renderAll();
+    }
+
+    function togglePcConnection(connected) {
+      state.pcConnected = connected;
+      state.exoSettingsOpen = !connected;
+      addLog(
+        'MainActivity (🖥 电脑联动)',
+        connected
+          ? '已连接电脑 (:' + state.desktopHubPort + ') -> 折叠 ⚙ 连接设置，展示 3 张双向协同驾驶舱卡片'
+          : '切换至未连接态 -> 展示 10 秒配对引导与 ⚙ 连接设置',
+        connected ? 'green' : 'gold'
+      );
+      renderAll();
+    }
+
+    function toggleExoSettings() {
+      state.exoSettingsOpen = !state.exoSettingsOpen;
+      renderAll();
+    }
+
     function triggerMainVoiceInput() {
       state.activeTab = 'chat';
       const s = getActiveSession();
-      const zeroApi = state.exoRoute === 'prefer_exo';
+      const zeroApi = state.exoRoute === 'prefer_exo' && state.pcConnected;
+      if (s.title.startsWith('🎙 [语音') || s.title.startsWith('新对话')) {
+        s.title = zeroApi ? '整理待办发给主控' : '打开静音并记晚上取快递';
+      }
       s.messages.push({
         role: 'user',
-        meta: zeroApi ? '🎙 主界面语音 · 0-API WAV 直传' : '🎙 主界面语音',
+        meta: zeroApi ? '🎙 0-API WAV 直传 · 标题已自愈' : '🎙 本地 ASR 优先 · 标题已自愈',
         text: zeroApi
-          ? '🎙 [WAV 录音 3.2s 已直传桌面外骨骼] "帮我把今天的待办整理发给主控"'
+          ? '🎙 [WAV 录音 3.2s 已直传电脑] "帮我把今天的待办整理发给主控"'
           : '帮我打开静音并记一下晚上 8 点取快递'
       });
       if (zeroApi) {
         s.messages.push({
           role: 'assistant',
           meta: '刚刚 · DSH 外骨骼 · 0-API 语音接力',
-          text: '桌面外骨骼已收到手机直传 WAV 语音并完成转写与派单，手机端 **0 API 密钥消耗**！',
+          text: '电脑端已收到手机直传 WAV 语音并完成转写与派单，手机端 **0 API 密钥消耗**！',
           canEscalate: true
         });
-        addLog('UniversalVoiceEngine -> ExoRemoteClient', '0-API 模式录制 WAV 音频并经 LAN :' + state.desktopHubPort + ' 直传桌面外骨骼处理', 'gold');
+        addLog('UniversalVoiceEngine -> ExoRemoteClient', '0-API 模式录制 WAV 音频直传电脑，同时自愈替换 "🎙 [语音指令]" 占位标题', 'gold');
       } else {
         s.messages.push({
           role: 'assistant',
-          meta: 'FastNluEngine + DualMemoryVault',
-          text: '已将手机调至静音，并写入临时跑腿备忘「晚上 8 点取快递」。'
+          meta: '本地 ASR 优先 + FastNluEngine',
+          text: '已优先通过本机离线语音识别秒转文字，将手机调至静音并写入临时跑腿备忘「晚上 8 点取快递」。'
         });
-        addLog('UniversalVoiceEngine -> FastNluEngine', '主界面 🎙 一步直听完成识别并本地秒执行', 'green');
+        addLog('UniversalVoiceEngine -> HarnessSessionStore', '本地 ASR 优先识别秒执行，并将 "🎙 [语音指令]" 占位标题自愈为真实指令摘要', 'green');
       }
       renderAll();
     }
@@ -1090,27 +1148,31 @@
       } else if (id === 's2') {
         state.stealthMode = false;
         state.companionRunning = true;
+        state.pcConnected = true;
+        state.exoSettingsOpen = false;
         state.activeSessionId = 'sess_exo';
         state.activeTab = 'exo';
-        addLog('MobileCompanionServer (v3.2.0)', '分配空闲动态端口 :' + state.companionPort + '，通过 DSH_EXOSKELETON_DISCOVER UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
+        addLog('MainActivity (Tab #2 🖥 电脑联动)', '默认折叠 ⚙ 连接设置，展示双态 3 卡双向驾驶舱（遥控+拍照飞传 / 电脑查App / 借用电脑大脑）', 'gold');
+        addLog('MobileCompanionServer (v3.2.1)', '分配空闲动态端口 :' + state.companionPort + '，通过 DSH_EXOSKELETON_DISCOVER UDP 与 _shellmind._tcp. mDNS 广播真实地址', 'cyan');
         addLog('Self-Describing /mcp & /companion/*', '暴露 GET /companion/manifest、GET /companion/skill.md 与标准 JSON-RPC 2.0 POST /mcp (8 个扁平工具)', 'green');
-        addLog('MainActivity.buildAiOnboardingCardText', '生成零硬编码「📋 复制 AI 接入引导卡」，指向动态端口 :' + state.companionPort, 'gold');
-        addLog('ExoRemoteClient', '自动发现 DSH 外骨骼工作台动态端口 :' + state.desktopHubPort + '（_dsh-exoskeleton._tcp. mDNS + DSH_EXOSKELETON_FIND_HUB + hubUrls 多路径配对）', 'cyan');
+        addLog('ExoRemoteClient', '自动发现 DSH 外骨骼工作台动态端口 :' + state.desktopHubPort + '（支持直连受限自动 Failover）', 'cyan');
       } else if (id === 's3') {
         state.stealthMode = false;
         state.companionRunning = true;
+        state.pcConnected = true;
         state.activeSessionId = 'sess_multimodal';
         state.activeTab = 'chat';
         const s = getActiveSession();
+        s.title = '🎙 [语音指令]';
         s.messages = [
           {
             role: 'system',
-            meta: 'v3.2.0 新特性互动演练',
-            text: '点击下方快捷按钮，直接体验 📱 本机 6 位码免电脑激活、🎬 视频链接 2×2 关键帧识图、🖼 聊天附图送沙盘 或 🎙 0-API 语音直传！',
+            meta: 'v3.2.1 新特性互动演练',
+            text: '点击下方快捷按钮，直接体验 📱 6 位码激活、🎬 视频 2×2 关键帧、🎙 本地 ASR 优先（自动治愈 "🎙 [语音指令]" 标题）、📷 拍照飞进电脑窗口 或 🛡 直连受限自动借用电脑大脑！',
             v32Actions: true
           }
         ];
-        addLog('v3.2.0 Multimodal & Pure-Phone Showcase', '就绪：支持 WirelessAdbPairer (SPAKE2)、ShareLinkResolver (2×2 视频故事板)、0-API WAV 语音与沙盘附图', 'gold');
+        addLog('v3.2.1 Multimodal, ASR & Failover Showcase', '就绪：支持本地 ASR 优先、"🎙 [语音指令]" 标题自愈、📷 拍照飞进电脑窗口与直连受限 Failover', 'gold');
       } else if (id === 's4') {
         state.stealthMode = false;
         state.activeSessionId = 'sess_hotel';
@@ -1164,7 +1226,7 @@
       s.messages.push({
         role: 'assistant',
         meta: '09:41 · DSH 外骨骼 · 主脑 (L3)',
-        text: '已剥离浅层 L1 草稿并由桌面外骨骼主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` + `ShellMindV32Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.2.0` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
+        text: '已剥离浅层 L1 草稿并由桌面外骨骼主脑重算完成：\n• **单测**：`ShellMindCoreTest` + `ShellMindV31Test` + `ShellMindV32Test` 全量通过（0 失败 / 0 跳过）\n• **构建**：`v3.2.1` 双包签名验签通过\n• **建议**：已同步推送摘要给 `@coordinator` 等待你一键拍板发布。'
       });
       addLog('CommandCoordinator (Escalate)', '剥离 L1 免费草稿，附带结构化原话透传至桌面端 L3 主脑 (tier=l3_main)', 'gold');
       addLog('ExoRemoteClient', '优先尝试非 VPN 物理局域网动态端口 :' + state.desktopHubPort + '，失败时自动经 :' + state.companionPort + ' /companion/outbox 中继', 'green');
@@ -1428,9 +1490,10 @@
             actions = `
               <div class="msg-actions">
                 <button class="btn-gold" onclick="simulatePurePhone6DigitPairing()">📱 本机 6 位码免电脑激活</button>
-                <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="simulateVideo2x2Storyboard()">🎬 视频链接 2×2 关键帧识图</button>
-                <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="triggerChatImageToSandbox()">🖼 聊天发图送桌面外骨骼沙盘</button>
-                <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="triggerMainVoiceInput()">🎙 0-API 语音直传桌面外骨骼</button>
+                <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="simulateVideo2x2Storyboard()">🎬 视频 2×2 关键帧</button>
+                <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="triggerCameraSnapshotToPc()">📷 拍照飞进电脑窗口</button>
+                <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="triggerMainVoiceInput()">🎙 本地 ASR + 标题自愈</button>
+                <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="simulateGeoBlockFailover()">🛡 直连受限自动借电脑大脑</button>
               </div>
             `;
           }
@@ -1521,64 +1584,95 @@
       } else if (state.activeTab === 'exo') {
         const baseUrl = 'http://' + state.companionHost + ':' + state.companionPort;
         const desktopBaseUrl = 'http://' + state.desktopHubHost + ':' + state.desktopHubPort + '/api/workbench-v2';
+        const showSettings = !state.pcConnected || state.exoSettingsOpen;
         body.innerHTML = `
           <div class="ui-card">
             <h4>
-              <span>📡 动态伴侣网关 &amp; 通用 MCP</span>
+              <span>${state.pcConnected ? '🟢 已连接电脑 · 动态端口 :' + state.desktopHubPort : '⚪ 未连接电脑 · 10 秒无线配对'}</span>
               <span style="display:flex;gap:4px;">
-                <button class="mini-btn" onclick="refreshPairCode()">刷新短码</button>
+                <button class="mini-btn ${showSettings ? 'active-toggle' : ''}" onclick="toggleExoSettings()">⚙ 连接设置</button>
+                <button class="mini-btn" onclick="togglePcConnection(${!state.pcConnected})">${state.pcConnected ? '模拟断开' : '10 秒连上'}</button>
               </span>
             </h4>
-            <div style="font-size:12px;">
-              手机伴侣：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (动态端口 :' + state.companionPort + ' · DSH_EXOSKELETON_DISCOVER / mDNS)' : '隐身停用'}</strong><br>
-              桌面外骨骼：<strong style="color:var(--green);">已自动协商动态端口 :${state.desktopHubPort} (_dsh-exoskeleton._tcp.)</strong><br>
-              6 位配对码：<code style="font-size:15px;color:var(--gold-soft);font-weight:700;letter-spacing:2px;">${state.pairCode}</code>
-            </div>
-            <div class="chip-row">
-              <button class="btn-gold" onclick="rerollDynamicPorts()">🎲 模拟换台电脑/手机（随机动态端口）</button>
-            </div>
-            <div class="mono-box" style="font-size:10.5px;">MCP: ${baseUrl}/mcp
+            ${!state.pcConnected ? `
+              <div style="font-size:12px;color:var(--text-dim);">
+                手机和电脑连同一个 Wi-Fi 或手机热点，把下面 <strong style="color:var(--gold-soft);">6 位配对码</strong> 输进电脑端，或点击一键搜寻，10 秒即可无线连上：
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;background:#080b12;border:1px solid var(--border-gold);border-radius:10px;padding:8px 10px;">
+                <code style="font-size:18px;color:var(--gold-soft);font-weight:700;letter-spacing:3px;">${state.pairCode}</code>
+                <button class="btn-gold" onclick="togglePcConnection(true)">📡 模拟 10 秒连上电脑</button>
+              </div>
+            ` : `
+              <div style="font-size:11.5px;color:var(--text-dim);">
+                手机伴侣 <strong style="color:var(--cyan);">:${state.companionPort}</strong> ↔ 桌面外骨骼 <strong style="color:var(--green);">:${state.desktopHubPort}</strong> · 复杂地址与配对码已收纳进 <code>⚙ 连接设置</code>。
+              </div>
+            `}
+            ${showSettings ? `
+              <div style="margin-top:4px;padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:7px;">
+                <div style="font-size:11.5px;">
+                  手机伴侣：<strong style="color:${state.companionRunning ? 'var(--cyan)' : 'var(--red)'};">${state.companionRunning ? '监听中 (:' + state.companionPort + ' · DSH_EXOSKELETON_DISCOVER / mDNS)' : '隐身停用'}</strong><br>
+                  6 位配对码：<code style="font-size:14px;color:var(--gold-soft);font-weight:700;letter-spacing:2px;">${state.pairCode}</code>
+                  <button class="mini-btn" style="margin-left:6px;" onclick="refreshPairCode()">刷新短码</button>
+                  <button class="mini-btn" style="margin-left:4px;" onclick="rerollDynamicPorts()">🎲 换随机端口</button>
+                </div>
+                <div class="mono-box" style="font-size:10.5px;">MCP: ${baseUrl}/mcp
 Skill: ${baseUrl}/companion/skill.md
 DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
-            <div class="chip-row">
-              <button class="btn-gold" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
-              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="openMcpInspector('manifest')">/companion/manifest</button>
-              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="openMcpInspector('skill')">/companion/skill.md</button>
-              <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="openMcpInspector('mcp')">POST /mcp 演练</button>
-            </div>
-            <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 外骨骼工作台 (dsh-exoskeleton)」↗</a>
+                <div class="chip-row">
+                  <button class="btn-gold" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
+                  <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="openMcpInspector('manifest')">/companion/manifest</button>
+                  <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="openMcpInspector('skill')">/companion/skill.md</button>
+                  <button class="mini-btn" style="border-color:var(--purple);color:var(--purple);" onclick="openMcpInspector('mcp')">POST /mcp 演练</button>
+                </div>
+                <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener" style="font-size:11.5px;">🌐 获取电脑端「DSH 外骨骼工作台 (dsh-exoskeleton)」↗</a>
+              </div>
+            ` : ''}
           </div>
-          <div class="ui-card">
-            <h4><span>⚡ 零手机 API 四级算力路由</span></h4>
-            <div class="chip-row">
-              ${[['auto','📱 优先本机'],['prefer_exo','🖥 优先桌面外骨骼（免API）'],['local_only','🔒 仅本机']].map(([k,v]) =>
-                `<button class="choice-chip ${state.exoRoute===k?'active':''}" onclick="state.exoRoute='${k}';addLog('ConfigManager','切换算力路由 -> ${k}','gold');renderAll();">${v}</button>`
-              ).join('')}
+          ${state.pcConnected ? `
+            <div class="ui-card">
+              <h4><span>📱 手机遥控电脑 &amp; 📷 拍照飞进电脑窗口</span></h4>
+              <div class="chip-row">
+                <button class="btn-gold" onclick="triggerCameraSnapshotToPc()">📷 拍照飞进电脑窗口</button>
+                <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','⚡ 发送急单：绕过错峰限流 (urgent=true)','gold');renderAll();">⚡ 发急单</button>
+                <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','📝 记草稿：写入桌面外骨骼蓝图草稿本','cyan');renderAll();">📝 记草稿</button>
+              </div>
+              <div class="chip-row">
+                ${['@coordinator','@worker.errand','@qa.blackbox'].map(r =>
+                  `<button class="choice-chip ${state.exoRole===r?'active':''}" onclick="state.exoRole='${r}';renderAll();">${r}</button>`
+                ).join('')}
+              </div>
+              <div class="mono-box" style="max-height:95px;overflow-y:auto;">${escapeHtml(state.dialogueFeed.join('\n'))}</div>
+              <div style="display:flex;gap:6px;">
+                <input id="dlgInput" type="text" placeholder="躺床上遥控电脑，发给 ${state.exoRole}..." style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:11.5px;" onkeydown="if(event.key==='Enter')sendDialogueMsg();">
+                <button class="btn-gold" onclick="sendDialogueMsg()">发送</button>
+              </div>
             </div>
-            <div class="chip-row">
-              ${[['auto','🤖 自动分级'],['l1_web','💬 L1 免费草稿'],['errand_no_qa','⚡ L2 外勤快查'],['l3_main','🧠 L3 主脑精思']].map(([k,v]) =>
-                `<button class="choice-chip ${state.exoTier===k?'active':''}" onclick="state.exoTier='${k}';addLog('ConfigManager','切换桌面外骨骼档位 -> ${k}','cyan');renderAll();">${v}</button>`
-              ).join('')}
+            <div class="ui-card">
+              <h4><span>💻 电脑指挥手机后台查 App 示例</span></h4>
+              <div style="font-size:11.5px;color:var(--text-dim);">电脑 AI 助手通过通用 <code>/mcp</code> 让手机在看不见的后台副屏查应用（例如：<code>mobile_search("本地生活", "附近高分评价")</code>），全程不抢占你的主屏幕。</div>
+              <div class="chip-row">
+                <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="simulatePcCheckPhoneApp()">▶ 演练电脑调手机后台查 App</button>
+                <button class="mini-btn" onclick="openMcpInspector('card')">📋 复制 AI 接入引导卡</button>
+              </div>
             </div>
-            <div class="chip-row" style="margin-top:6px;">
-              <button class="mini-btn" style="border-color:var(--gold);color:var(--gold-soft);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','⚡ 发送急单：绕过错峰限流 (urgent=true)','gold');renderAll();">⚡ 发急单</button>
-              <button class="mini-btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="addLog('ExoRemoteClient.sendRemoteCommand','📝 记草稿：写入桌面外骨骼蓝图草稿本','cyan');renderAll();">📝 记草稿</button>
-              <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="triggerChatImageToSandbox()">🖼 截屏送沙盘</button>
+            <div class="ui-card">
+              <h4><span>🧠 手机聊天借用电脑大脑</span></h4>
+              <div style="font-size:11.5px;color:var(--text-dim);">手机免填密钥直接借用电脑算力；若手机直连遇到地区限制，还会<strong>自动故障转移</strong>至电脑大脑兜底！</div>
+              <div class="chip-row">
+                ${[['auto','📱 优先本机'],['prefer_exo','🖥 优先借电脑大脑（免API）'],['local_only','🔒 仅本机']].map(([k,v]) =>
+                  `<button class="choice-chip ${state.exoRoute===k?'active':''}" onclick="state.exoRoute='${k}';addLog('ConfigManager','切换算力路由 -> ${k}','gold');renderAll();">${v}</button>`
+                ).join('')}
+              </div>
+              <div class="chip-row">
+                ${[['auto','🤖 自动分级'],['l1_web','💬 L1 免费草稿'],['errand_no_qa','⚡ L2 外勤快查'],['l3_main','🧠 L3 主脑精思']].map(([k,v]) =>
+                  `<button class="choice-chip ${state.exoTier===k?'active':''}" onclick="state.exoTier='${k}';addLog('ConfigManager','切换桌面外骨骼档位 -> ${k}','cyan');renderAll();">${v}</button>`
+                ).join('')}
+              </div>
+              <div class="chip-row">
+                <button class="mini-btn" style="border-color:var(--green);color:var(--green);" onclick="simulateGeoBlockFailover()">🛡 演练直连受限自动借电脑大脑</button>
+              </div>
             </div>
-          </div>
-          <div class="ui-card">
-            <h4><span>🎭 桌面外骨骼角色直聊 (/dialogue)</span></h4>
-            <div class="chip-row">
-              ${['@coordinator','@worker.errand','@qa.blackbox'].map(r =>
-                `<button class="choice-chip ${state.exoRole===r?'active':''}" onclick="state.exoRole='${r}';renderAll();">${r}</button>`
-              ).join('')}
-            </div>
-            <div class="mono-box" style="max-height:110px;overflow-y:auto;">${escapeHtml(state.dialogueFeed.join('\n'))}</div>
-            <div style="display:flex;gap:6px;">
-              <input id="dlgInput" type="text" placeholder="发给 ${state.exoRole}..." style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:#090d16;color:var(--text);font-size:11.5px;" onkeydown="if(event.key==='Enter')sendDialogueMsg();">
-              <button class="btn-gold" onclick="sendDialogueMsg()">发送</button>
-            </div>
-          </div>
+          ` : ''}
         `;
       }
       body.scrollTop = body.scrollHeight;
@@ -1614,7 +1708,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
       return JSON.stringify({
         ok: true,
         name: 'ShellMind',
-        version: '3.2.0',
+        version: '3.2.1',
         contractVersion: 2,
         port: state.companionPort,
         desktopHubPort: state.desktopHubPort,
@@ -1652,7 +1746,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
         'description: Operate the user\'s paired Android device in an isolated offscreen virtual display via ShellMind\'s universal MCP and companion HTTP endpoints.',
         '---',
         '',
-        '# ShellMind (Pocket Exoskeleton) Mobile Companion (v3.2.0)',
+        '# ShellMind (Pocket Exoskeleton) Mobile Companion (v3.2.1)',
         '',
         '## Live Endpoints',
         '- Active HTTP Port: `' + state.companionPort + '`',
@@ -1684,7 +1778,7 @@ DSH Exoskeleton Hub: ${desktopBaseUrl}</div>
         '// Target dynamic endpoint: ' + baseUrl + '/mcp (service: dsh-exoskeleton)',
         '// 1) POST /mcp  -> initialize',
         '--> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
-        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.2.0"}}}',
+        '<-- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"ShellMind","version":"3.2.1"}}}',
         '',
         '// 2) POST /mcp  -> notifications/initialized',
         '--> {"jsonrpc":"2.0","method":"notifications/initialized"}',

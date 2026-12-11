@@ -5,6 +5,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Looper;
 import android.util.Base64;
@@ -56,9 +58,27 @@ public class VisionGateway {
     }
 
     public static ImagePayload compressImageToJpegBase64(Context ctx, Uri uriOrNull, Bitmap bmpOrNull) {
+        return compressImageToJpegBase64(ctx, uriOrNull, bmpOrNull, 1024);
+    }
+
+    public static ImagePayload compressImageToJpegBase64(
+            Context ctx, Uri uriOrNull, Bitmap bmpOrNull, int maxEdgePx) {
+        int capEdge = Math.max(256, maxEdgePx);
         Bitmap src = bmpOrNull;
         try {
+            int exifRotationDeg = 0;
             if (src == null && uriOrNull != null && ctx != null) {
+                try (InputStream exifIs = ctx.getContentResolver().openInputStream(uriOrNull)) {
+                    if (exifIs != null) {
+                        ExifInterface exif = new ExifInterface(exifIs);
+                        int orient = exif.getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                        if (orient == ExifInterface.ORIENTATION_ROTATE_90) exifRotationDeg = 90;
+                        else if (orient == ExifInterface.ORIENTATION_ROTATE_180) exifRotationDeg = 180;
+                        else if (orient == ExifInterface.ORIENTATION_ROTATE_270) exifRotationDeg = 270;
+                    }
+                } catch (Throwable ignored) {}
+
                 BitmapFactory.Options bounds = new BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
                 try (InputStream is = ctx.getContentResolver().openInputStream(uriOrNull)) {
@@ -66,7 +86,7 @@ public class VisionGateway {
                 }
                 int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
                 int sample = 1;
-                while (maxDim / sample > 2048) {
+                while (maxDim / sample > Math.max(2048, capEdge * 2)) {
                     sample *= 2;
                 }
                 BitmapFactory.Options opts = new BitmapFactory.Options();
@@ -77,12 +97,20 @@ public class VisionGateway {
             }
             if (src == null) return null;
 
+            if (exifRotationDeg != 0) {
+                Matrix m = new Matrix();
+                m.postRotate(exifRotationDeg);
+                Bitmap rotated = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+                if (rotated != src && bmpOrNull == null) src.recycle();
+                src = rotated;
+            }
+
             int w = src.getWidth();
             int h = src.getHeight();
             int maxSide = Math.max(w, h);
             Bitmap scaled = src;
-            if (maxSide > 1024) {
-                float ratio = 1024f / maxSide;
+            if (maxSide > capEdge) {
+                float ratio = (float) capEdge / maxSide;
                 int nw = Math.max(1, Math.round(w * ratio));
                 int nh = Math.max(1, Math.round(h * ratio));
                 scaled = Bitmap.createScaledBitmap(src, nw, nh, true);
@@ -95,7 +123,7 @@ public class VisionGateway {
             int outW = scaled.getWidth();
             int outH = scaled.getHeight();
             if (scaled != src) scaled.recycle();
-            if (bmpOrNull == null) src.recycle();
+            if (bmpOrNull == null || exifRotationDeg != 0) src.recycle();
             return new ImagePayload(b64, "image/jpeg", outW, outH, jpeg.length);
         } catch (Throwable e) {
             SelfDiagnostics.log("VISION", "compress err: " + e.getMessage());

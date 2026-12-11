@@ -102,6 +102,66 @@ public class AiRouterClient {
         return ModelProfileManager.PROTO_OPENAI.equals(proto);
     }
 
+    /**
+     * Converts raw HTTP/JSON or network exceptions into concise plain-Chinese messages
+     * without leaking raw JSON payloads or stack traces to end users.
+     */
+    public static String humanizeApiError(Throwable err) {
+        if (err == null) {
+            return "模型请求暂时失败，请稍后重试。";
+        }
+        StringBuilder rawSb = new StringBuilder();
+        Throwable cur = err;
+        int depth = 0;
+        while (cur != null && depth++ < 4) {
+            if (cur.getMessage() != null) {
+                rawSb.append(' ').append(cur.getMessage());
+            }
+            cur = cur.getCause();
+        }
+        String raw = rawSb.toString().trim();
+        String low = raw.toLowerCase(Locale.ROOT);
+
+        if (low.contains("user location is not supported") || low.contains("failed_precondition")) {
+            return "当前网络节点不支持直连该模型服务（地区受限），请切换网络节点、改用国内模型接口，或连接电脑端联动接力回答。";
+        }
+        if (low.contains("http 401") || low.contains("http 403")
+                || low.contains("unauthenticated") || low.contains("permission_denied")
+                || low.contains("invalid api key") || low.contains("api_key_invalid")
+                || low.contains("incorrect api key")) {
+            return "模型密钥（API Key）无效或没有访问权限，请点右上角 ⚙ 检查密钥设置。";
+        }
+        if (low.contains("http 429") || low.contains("resource_exhausted")
+                || low.contains("rate limit") || low.contains("quota")) {
+            return "模型接口请求过于频繁或额度已用完，请稍后再试或切换其他模型。";
+        }
+        if (low.contains("http 500") || low.contains("http 502")
+                || low.contains("http 503") || low.contains("http 504")
+                || low.contains("unavailable") || low.contains("overloaded")
+                || low.contains("bad gateway")) {
+            return "模型服务当前繁忙或暂时不可用，请稍后重试或切换备用模型。";
+        }
+        if (low.contains("http 400") || low.contains("invalid_argument")) {
+            return "当前请求参数或附件格式不被该模型支持，请简化内容或切换模型后重试。";
+        }
+        if (err instanceof IOException
+                || low.contains("timeout") || low.contains("timed out")
+                || low.contains("failed to connect") || low.contains("unable to resolve host")
+                || low.contains("network is unreachable") || low.contains("connection reset")) {
+            return "网络连接超时或无法连上模型服务器，请检查手机网络或代理设置后重试。";
+        }
+
+        int braceIdx = raw.indexOf('{');
+        String cleaned = (braceIdx >= 0 ? raw.substring(0, braceIdx) : raw)
+                .replace("{", "")
+                .replace("}", "")
+                .trim();
+        if (cleaned.isEmpty() || cleaned.toLowerCase(Locale.ROOT).startsWith("http ")) {
+            return "模型请求遇到异常，请检查网络与接口配置后重试。";
+        }
+        return "模型请求异常：" + cleaned;
+    }
+
     public static String resolveAdaptiveThinking(Context ctx, String explicitLevel, String latestUserText) {
         return resolveAdaptiveThinking(ctx, explicitLevel, latestUserText, 1);
     }

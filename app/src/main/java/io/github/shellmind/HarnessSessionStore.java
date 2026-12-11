@@ -787,7 +787,7 @@ public class HarnessSessionStore {
         }
     }
 
-    private static String deriveAutoTitle(String rawBody) {
+    static String deriveAutoTitle(String rawBody) {
         if (rawBody == null) return "";
         String clean = rawBody.trim();
         if (clean.startsWith("🧠 [升维交主脑] ")) {
@@ -795,9 +795,15 @@ public class HarnessSessionStore {
         } else if (clean.startsWith("🖼 [附图片] ")) {
             clean = clean.substring("🖼 [附图片] ".length()).trim();
         }
+        if ("🎙 [语音指令]".equals(clean) || clean.startsWith("🎙 [语音")) {
+            return "";
+        }
         if (clean.isEmpty()) clean = rawBody.trim();
+        if ("🎙 [语音指令]".equals(clean) || clean.startsWith("🎙 [语音")) {
+            return "";
+        }
         clean = clean.replaceAll("\\s+", " ").trim();
-        if (clean.isEmpty()) return "";
+        if (clean.isEmpty() || isPlaceholderTitle(clean)) return "";
 
         StringBuilder out = new StringBuilder();
         int nonWsCount = 0;

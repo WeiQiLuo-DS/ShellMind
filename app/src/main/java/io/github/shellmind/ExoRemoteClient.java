@@ -108,6 +108,40 @@ public class ExoRemoteClient {
         }
     }
 
+    public static class PairingParseResult {
+        public final boolean ok;
+        public final String kind;
+        public final String hubUrl;
+        public final String hubToken;
+        public final String workspaceDir;
+        public final String desktopName;
+        public final String pairingCode;
+        public final List<String> candidateUrls;
+        public final String error;
+
+        public PairingParseResult(
+                boolean ok,
+                String kind,
+                String hubUrl,
+                String hubToken,
+                String workspaceDir,
+                String desktopName,
+                String pairingCode,
+                List<String> candidateUrls,
+                String error
+        ) {
+            this.ok = ok;
+            this.kind = kind != null ? kind : "";
+            this.hubUrl = hubUrl != null ? hubUrl : "";
+            this.hubToken = hubToken != null ? hubToken : "";
+            this.workspaceDir = workspaceDir != null ? workspaceDir : "";
+            this.desktopName = desktopName != null ? desktopName : "";
+            this.pairingCode = pairingCode != null ? pairingCode : "";
+            this.candidateUrls = candidateUrls != null ? candidateUrls : Collections.emptyList();
+            this.error = error != null ? error : "";
+        }
+    }
+
     static boolean isPrivateLanOrLoopbackHost(String host) {
         return isLocalOrVirtualLanHost(host);
     }
@@ -1532,41 +1566,258 @@ public class ExoRemoteClient {
         return out;
     }
 
-    private static JSONObject extractOpenQuestion(JSONObject state) {
-        if (state == null) return null;
+    static List<JSONObject> extractPendingQuestions(JSONObject state) {
+        List<JSONObject> out = new ArrayList<>();
+        if (state == null) return out;
+        Set<String> seenIds = new LinkedHashSet<>();
         JSONObject q = state.optJSONObject("openQuestion");
-        if (q != null) return q;
-        JSONArray questions = state.optJSONArray("questions");
-        if (questions != null && questions.length() > 0) {
-            return questions.optJSONObject(0);
+        if (q != null) {
+            String qid = q.optString("questionId", q.optString("id", "")).trim();
+            if (!qid.isEmpty()) seenIds.add(qid);
+            out.add(q);
         }
-        JSONArray events = state.optJSONArray("events");
-        if (events != null) {
-            for (int i = events.length() - 1; i >= 0; i--) {
-                JSONObject ev = events.optJSONObject(i);
-                if (ev != null && "question.opened".equals(ev.optString("type"))) {
-                    return ev.optJSONObject("payload") != null ? ev.optJSONObject("payload") : ev;
+        JSONArray questions = state.optJSONArray("questions");
+        if (questions != null) {
+            for (int i = 0; i < questions.length(); i++) {
+                JSONObject qi = questions.optJSONObject(i);
+                if (qi == null) continue;
+                String status = qi.optString("status", "").trim().toLowerCase(java.util.Locale.ROOT);
+                if ("answered".equals(status) || "resolved".equals(status) || "closed".equals(status)) continue;
+                String qid = qi.optString("questionId", qi.optString("id", "")).trim();
+                if (!qid.isEmpty() && !seenIds.add(qid)) continue;
+                out.add(qi);
+            }
+        }
+        if (out.isEmpty()) {
+            JSONArray events = state.optJSONArray("events");
+            if (events != null) {
+                for (int i = events.length() - 1; i >= 0; i--) {
+                    JSONObject ev = events.optJSONObject(i);
+                    if (ev != null && "question.opened".equals(ev.optString("type"))) {
+                        out.add(ev.optJSONObject("payload") != null ? ev.optJSONObject("payload") : ev);
+                        break;
+                    }
                 }
             }
         }
-        return null;
+        return out;
+    }
+
+    private static JSONObject extractOpenQuestion(JSONObject state) {
+        List<JSONObject> list = extractPendingQuestions(state);
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    static PairingParseResult parsePairingPayload(String rawInput) {
+        if (rawInput == null || rawInput.trim().isEmpty()) {
+            return new PairingParseResult(false, "", "", "", "", "", "", null, "输入内容为空");
+        }
+        String trimmed = rawInput.trim();
+        if (trimmed.matches("^\\d{6}$")) {
+            return new PairingParseResult(true, "pairing_code", "", "", "", "", trimmed, null, "");
+        }
+
+        // 1. JSON payload from dsh-exoskeleton / companion pair
+        if (trimmed.startsWith("{")) {
+            try {
+                JSONObject j = new JSONObject(trimmed);
+                String rawUrl = firstNonEmpty(
+                        j.optString("hubUrl", ""),
+                        j.optString("apiBase", ""),
+                        j.optString("url", ""),
+                        j.optString("companionUrl", ""));
+                String hubToken = firstNonEmpty(
+                        j.optString("hubToken", ""),
+                        j.optString("token", ""),
+                        j.optString("bearerToken", ""));
+                String workspace = firstNonEmpty(
+                        j.optString("workspaceDir", ""),
+                        j.optString("workspace", ""));
+                String desktopName = j.optString("desktopName", "").trim();
+                String pairingCode = firstNonEmpty(
+                        j.optString("pairingCode", ""),
+                        j.optString("code", ""));
+                Set<String> cands = new LinkedHashSet<>();
+                String normPrimary = normalizeExoBaseUrl(rawUrl);
+                if (!normPrimary.isEmpty()) cands.add(normPrimary);
+                for (String arrKey : new String[]{"hubUrls", "candidateUrls", "urls"}) {
+                    JSONArray arr = j.optJSONArray(arrKey);
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            String norm = normalizeExoBaseUrl(arr.optString(i, ""));
+                            if (!norm.isEmpty()) cands.add(norm);
+                        }
+                    }
+                }
+                if (normPrimary.isEmpty() && !cands.isEmpty()) {
+                    normPrimary = cands.iterator().next();
+                }
+                if (normPrimary.isEmpty() && hubToken.isEmpty() && cands.isEmpty() && pairingCode.isEmpty()) {
+                    return new PairingParseResult(false, "json", "", "", "", "", "", null, "JSON 中未包含连接地址或密钥");
+                }
+                return new PairingParseResult(true, "json", normPrimary, hubToken, workspace, desktopName,
+                        pairingCode, new ArrayList<>(cands), "");
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Single URL or custom scheme URI (http(s)://.../remote/ui, .../skill.md?token=..., shellmind://, dsh-exoskeleton://)
+        if (!trimmed.contains("\n") && (trimmed.startsWith("http://") || trimmed.startsWith("https://")
+                || trimmed.startsWith("dsh-exoskeleton://") || trimmed.startsWith("shellmind://"))) {
+            PairingParseResult uriRes = parseSinglePairingUri(trimmed);
+            if (uriRes != null && uriRes.ok) {
+                return uriRes;
+            }
+        }
+
+        // 3. Multi-line AI Bootstrap Card markdown (37-companion-pair.js buildRemoteAiBootstrapCard)
+        Set<String> cardUrls = new LinkedHashSet<>();
+        String extractedToken = "";
+        String extractedWs = "";
+        String extractedCode = "";
+
+        Matcher bearerMatcher = Pattern.compile("(?i)Authorization\\s*:\\s*Bearer\\s+([^\\s`\"'<>]+)").matcher(trimmed);
+        if (bearerMatcher.find()) {
+            String tok = bearerMatcher.group(1).trim();
+            if (!tok.isEmpty() && !tok.startsWith("<")) {
+                extractedToken = tok;
+            }
+        }
+        Matcher urlMatcher = Pattern.compile("https?://[^\\s\\)\\]\"'<>]+").matcher(trimmed);
+        while (urlMatcher.find()) {
+            String foundUrl = urlMatcher.group();
+            PairingParseResult sub = parseSinglePairingUri(foundUrl);
+            if (sub != null && sub.ok) {
+                if (!sub.hubUrl.isEmpty()) cardUrls.add(sub.hubUrl);
+                cardUrls.addAll(sub.candidateUrls);
+                if (extractedToken.isEmpty() && !sub.hubToken.isEmpty()) extractedToken = sub.hubToken;
+                if (extractedWs.isEmpty() && !sub.workspaceDir.isEmpty()) extractedWs = sub.workspaceDir;
+                if (extractedCode.isEmpty() && !sub.pairingCode.isEmpty()) extractedCode = sub.pairingCode;
+            }
+        }
+        if (!cardUrls.isEmpty() || !extractedToken.isEmpty()) {
+            String primary = cardUrls.isEmpty() ? "" : cardUrls.iterator().next();
+            return new PairingParseResult(true, "bootstrap_card", primary, extractedToken, extractedWs,
+                    "", extractedCode, new ArrayList<>(cardUrls), "");
+        }
+
+        return new PairingParseResult(false, "", "", "", "", "", "", null,
+                "未识别到有效配对信息（支持配对 JSON、QR 扫码链接或 AI 引导卡）");
+    }
+
+    private static PairingParseResult parseSinglePairingUri(String rawUri) {
+        try {
+            String trimmed = rawUri.trim();
+            String query = "";
+            String fragment = "";
+            int hashIdx = trimmed.indexOf('#');
+            String noFrag = hashIdx >= 0 ? trimmed.substring(0, hashIdx) : trimmed;
+            if (hashIdx >= 0 && hashIdx + 1 < trimmed.length()) {
+                fragment = trimmed.substring(hashIdx + 1);
+            }
+            int qIdx = noFrag.indexOf('?');
+            String basePart = qIdx >= 0 ? noFrag.substring(0, qIdx) : noFrag;
+            if (qIdx >= 0 && qIdx + 1 < noFrag.length()) {
+                query = noFrag.substring(qIdx + 1);
+            }
+
+            java.util.Map<String, String> params = new java.util.LinkedHashMap<>();
+            parseQueryIntoMap(query, params);
+            parseQueryIntoMap(fragment, params);
+
+            String token = firstNonEmpty(params.get("hubToken"), params.get("token"), params.get("auth"));
+            String ws = firstNonEmpty(params.get("workspaceDir"), params.get("workspace"));
+            String desktopName = firstNonEmpty(params.get("desktopName"), params.get("name"));
+            String pairCode = firstNonEmpty(params.get("pairingCode"), params.get("code"));
+            String explicitHub = firstNonEmpty(params.get("hubUrl"), params.get("apiBase"), params.get("url"));
+
+            Set<String> cands = new LinkedHashSet<>();
+            String normHub = normalizeExoBaseUrl(explicitHub);
+            if (!normHub.isEmpty()) cands.add(normHub);
+            if (basePart.startsWith("http://") || basePart.startsWith("https://")) {
+                String normSelf = normalizeExoBaseUrl(basePart);
+                if (!normSelf.isEmpty()) {
+                    if (normHub.isEmpty()) normHub = normSelf;
+                    cands.add(normSelf);
+                }
+            }
+            if (normHub.isEmpty() && token.isEmpty() && pairCode.isEmpty()) {
+                return null;
+            }
+            return new PairingParseResult(true, "uri", normHub, token, ws, desktopName, pairCode,
+                    new ArrayList<>(cands), "");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void parseQueryIntoMap(String rawQuery, java.util.Map<String, String> out) {
+        if (rawQuery == null || rawQuery.trim().isEmpty()) return;
+        for (String pair : rawQuery.split("&")) {
+            if (pair == null || pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            try {
+                if (eq > 0) {
+                    String k = java.net.URLDecoder.decode(pair.substring(0, eq), "UTF-8").trim();
+                    String v = java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim();
+                    if (!k.isEmpty() && !v.isEmpty()) out.put(k, v);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String firstNonEmpty(String... vals) {
+        if (vals == null) return "";
+        for (String v : vals) {
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        }
+        return "";
+    }
+
+    static void applyPairingPayload(Context ctx, PairingParseResult parsed) {
+        if (ctx == null || parsed == null || !parsed.ok) return;
+        String urlToSave = !parsed.hubUrl.isEmpty() ? parsed.hubUrl : null;
+        String tokenToSave = !parsed.hubToken.isEmpty() ? parsed.hubToken : null;
+        String wsToSave = !parsed.workspaceDir.isEmpty() ? parsed.workspaceDir : null;
+        ConfigManager.saveExoPairing(ctx, urlToSave, tokenToSave, wsToSave);
+        if (!parsed.desktopName.isEmpty()) {
+            ConfigManager.prefs(ctx).edit().putString("hub_desktop_name", parsed.desktopName).apply();
+        }
+        if (!parsed.candidateUrls.isEmpty()) {
+            mergeAndSaveCandidateUrls(ctx, parsed.candidateUrls);
+        }
     }
 
     static String normalizeExoBaseUrl(String url) {
         if (url == null) return "";
         String trimmed = url.trim();
         if (trimmed.isEmpty()) return "";
+        int hashIdx = trimmed.indexOf('#');
+        if (hashIdx >= 0) trimmed = trimmed.substring(0, hashIdx);
+        int qIdx = trimmed.indexOf('?');
+        if (qIdx >= 0) trimmed = trimmed.substring(0, qIdx);
         if (!trimmed.contains("://")) {
             trimmed = "http://" + trimmed;
         }
         while (trimmed.endsWith("/")) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
-        if (trimmed.endsWith("/remote")) {
-            trimmed = trimmed.substring(0, trimmed.length() - "/remote".length());
-        }
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        String[] stripSuffixes = {
+                "/remote/skill.md", "/remote/mcp", "/remote/ui",
+                "/companion/skill.md", "/skill.md", "/mcp", "/ui", "/remote"
+        };
+        boolean stripped = true;
+        while (stripped) {
+            stripped = false;
+            for (String sfx : stripSuffixes) {
+                if (trimmed.endsWith(sfx)) {
+                    trimmed = trimmed.substring(0, trimmed.length() - sfx.length());
+                    while (trimmed.endsWith("/")) {
+                        trimmed = trimmed.substring(0, trimmed.length() - 1);
+                    }
+                    stripped = true;
+                    break;
+                }
+            }
         }
         try {
             URL u = new URL(trimmed);

@@ -107,14 +107,14 @@ public class UniversalVoiceEngine {
         if (extRec != null) {
             return "系统语音静默直连 (" + shortPkgLabel(extRec.getPackageName()) + ")";
         }
+        if (iflySpeechAvailable) {
+            return "讯飞直连 + 系统/本地VAD兜底";
+        }
         if (hasApiKey) {
             return "无抢焦原生直听 (VAD + 一步音频直调)";
         }
         if (exoReady) {
-            return "无抢焦原生直听 (0-API 桌面外骨骼语音直传)";
-        }
-        if (iflySpeechAvailable) {
-            return "讯飞后台直连 + 输入法兜底";
+            return "无抢焦原生直听 (0-API 电脑联动语音直传)";
         }
         return "输入法语音面板 (" + shortImeName(defaultIme) + ")";
     }
@@ -169,18 +169,24 @@ public class UniversalVoiceEngine {
 
         // AUTO 零抢焦直听策略（严禁在可静默收音时弹出输入法遮挡画面）：
         // 1. 优先不弹键盘的系统级 RecognitionService（如部分厂商自带系统语音服务）
+        final Runnable vadOrImeFallback = canUseVad
+                ? () -> startCloudMicVad(app, cb)
+                : () -> triggerImeAutoVoicePanel(app, cb, null);
         if (extRec != null) {
-            startExternalSystemRecognizer(app, extRec, cb, canUseVad ? () -> startCloudMicVad(app, cb) : () -> triggerImeAutoVoicePanel(app, cb, null));
+            Runnable extFallback = iflyAvailable
+                    ? () -> startIflytekDirectBinder(app, cb, vadOrImeFallback)
+                    : vadOrImeFallback;
+            startExternalSystemRecognizer(app, extRec, cb, extFallback);
             return;
         }
-        // 2. 有本地 API Key 或已配对桌面外骨骼时，0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听（全程保持 FLAG_NOT_FOCUSABLE）
+        // 2. 优先本机讯飞直连 ASR（0.2s 本地/端云直出中文文本，不走海外模型节点）
+        if (iflyAvailable) {
+            startIflytekDirectBinder(app, cb, vadOrImeFallback);
+            return;
+        }
+        // 3. 有本地 API Key 或已配对电脑联动时，0ms 启动本进程原生麦克风 / 蓝牙 VAD 直听
         if (canUseVad) {
             startCloudMicVad(app, cb);
-            return;
-        }
-        // 3. 离线/无 Key 环境：先试讯飞后台直连，最后才回落输入法面板
-        if (iflyAvailable) {
-            startIflytekDirectBinder(app, cb, () -> triggerImeAutoVoicePanel(app, cb, null));
             return;
         }
         triggerImeAutoVoicePanel(app, cb, null);

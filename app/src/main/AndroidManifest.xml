@@ -47,6 +47,9 @@
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
     </queries>
 
     <application
@@ -196,6 +199,12 @@
         <receiver
             android:name=".WirelessAdbPairReceiver"
             android:exported="false" />
+
+        <provider
+            android:name=".CameraCaptureProvider"
+            android:authorities="${applicationId}.camerafileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

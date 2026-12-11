@@ -214,71 +214,72 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
         android:paddingTop="8dp"
         android:paddingBottom="10dp"
         android:background="@color/sm_surface">
 
         <Button
             android:id="@+id/btnUndoQuick"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:minWidth="0dp"
             android:text="↩"
             android:textColor="#FBBF24"
-            android:textSize="16sp"
+            android:textSize="15sp"
             android:textStyle="bold"
             android:background="@drawable/bg_pill"
-            android:layout_marginEnd="6dp"/>
+            android:layout_marginEnd="4dp"/>
 
         <Button
             android:id="@+id/btnAttachImage"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:minWidth="0dp"
             android:text="🖼"
             android:textColor="#38BDF8"
-            android:textSize="15sp"
+            android:textSize="14.5sp"
             android:background="@drawable/bg_pill"
-            android:layout_marginEnd="6dp"/>
+            android:layout_marginEnd="4dp"/>
 
         <Button
             android:id="@+id/btnVoiceInput"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:minWidth="0dp"
             android:text="🎙"
             android:textColor="#4ADE80"
-            android:textSize="15sp"
+            android:textSize="14.5sp"
             android:background="@drawable/bg_pill"
-            android:layout_marginEnd="6dp"/>
+            android:layout_marginEnd="4dp"/>
 
         <EditText
             android:id="@+id/etInput"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minHeight="42dp"
+            android:minHeight="38dp"
             android:maxLines="4"
             android:layout_weight="1"
-            android:hint="输入指令或说话（常用操作本地秒执行，复杂任务交给 AI）..."
+            android:hint="说句话或输入指令…"
             android:textColor="@color/sm_text"
             android:textColorHint="@color/sm_muted"
             android:textSize="13.5sp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="9dp"
-            android:paddingBottom="9dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
             android:background="@drawable/bg_input"
-            android:layout_marginEnd="8dp"/>
+            android:layout_marginEnd="6dp"/>
 
         <Button
             android:id="@+id/btnSend"
-            android:layout_width="68dp"
-            android:layout_height="42dp"
+            android:layout_width="58dp"
+            android:layout_height="38dp"
+            android:minWidth="0dp"
             android:text="执行"
             android:textColor="#FFFFFF"
-            android:textSize="13.5sp"
+            android:textSize="13sp"
             android:textStyle="bold"/>
     </LinearLayout>
 </LinearLayout>

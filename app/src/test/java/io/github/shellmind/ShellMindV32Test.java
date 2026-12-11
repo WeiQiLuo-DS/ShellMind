@@ -208,7 +208,7 @@ public class ShellMindV32Test {
 
     @Test
     public void visionFallbackAndDynamicVersionInPingAndMcp() throws Exception {
-        assertEquals("3.2.0", BuildConfig.VERSION_NAME);
+        assertEquals("3.2.1", BuildConfig.VERSION_NAME);
 
         // 0-node snapshot triggers visionFallback
         JSONObject zeroNodeOut = new JSONObject();
@@ -440,6 +440,62 @@ public class ShellMindV32Test {
         assertTrue(allTools.contains("continuous_voice_mode"));
         assertTrue(allTools.contains("exo_route_mode"));
         assertTrue(allTools.contains("exo_tier"));
+    }
+
+    @Test
+    public void humanizeApiErrorPlainChineseForLocationBlocked() {
+        String msg = AiRouterClient.humanizeApiError(new RuntimeException(
+                "HTTP 400: {\"error\":{\"message\":\"User location is not supported for the API use.\",\"status\":\"FAILED_PRECONDITION\"}}"));
+        assertTrue("Expected plain Chinese mentioning node or region, got: " + msg,
+                msg.contains("节点") || msg.contains("地区"));
+        assertFalse("Unexpected raw JSON brace in: " + msg, msg.contains("{"));
+        assertFalse("Unexpected raw status code in: " + msg, msg.contains("FAILED_PRECONDITION"));
+    }
+
+    @Test
+    public void harnessSessionStoreVoicePlaceholderAndAutoTitleOnRealText() throws Exception {
+        assertEquals("", HarnessSessionStore.deriveAutoTitle("🎙 [语音指令]"));
+        Path tempDir = Files.createTempDirectory("shellmind-v321-title-");
+        File rootDir = tempDir.toFile();
+        try {
+            HarnessSessionStore.SessionMeta session =
+                    HarnessSessionStore.createNewSession(rootDir, "🎙 [语音指令]");
+            assertEquals("🎙 [语音指令]", session.title);
+
+            HarnessSessionStore.appendTimelineEvent(
+                    rootDir,
+                    session.id,
+                    HarnessSessionStore.TYPE_USER,
+                    "用户",
+                    "帮我整理今天的工作待办",
+                    true,
+                    null);
+
+            HarnessSessionStore.SessionMeta active = HarnessSessionStore.ensureActiveSession(rootDir);
+            assertEquals(session.id, active.id);
+            assertEquals("帮我整理今天的工作待办", active.title);
+        } finally {
+            try (Stream<Path> walk = Files.walk(tempDir)) {
+                walk.sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    @Test
+    public void exoRemoteParsePairingPayloadHandlesJsonAndSixDigitCode() {
+        ExoRemoteClient.PairingParseResult jsonResult = ExoRemoteClient.parsePairingPayload(
+                "{\"hubUrl\":\"https://192.168.50.10:9001/api/workbench-v2\",\"hubToken\":\"tok_123\"}");
+        assertTrue(jsonResult.ok);
+        assertEquals("json", jsonResult.kind);
+        assertEquals("https://192.168.50.10:9001/api/workbench-v2", jsonResult.hubUrl);
+        assertEquals("tok_123", jsonResult.hubToken);
+
+        ExoRemoteClient.PairingParseResult codeResult = ExoRemoteClient.parsePairingPayload("654321");
+        assertTrue(codeResult.ok);
+        assertEquals("pairing_code", codeResult.kind);
+        assertEquals("654321", codeResult.pairingCode);
     }
 
     private static final class HttpResp {
